@@ -1,5 +1,23 @@
+pub mod import;
+
+use self::import::ImportState;
+use crate::api::{Sayo, Set};
+use anyhow::{Context, Result, ensure};
+use rosu_map::section::{events::Events, metadata::Metadata};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tempfile::NamedTempFile;
+use zip::ZipArchive;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Package {
@@ -30,6 +48,116 @@ impl Package {
     }
 }
 
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Status {
+    Queued,
+    Running,
+    Done,
+    Canceled,
+    Installed,
+    Failed(String),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub map: Set,
+    pub kind: Package,
+    pub path: PathBuf,
+    pub status: Status,
+    pub bytes: u64,
+    pub total: u64,
+    #[serde(default)]
+    pub check_lazer: bool,
+    // Only new completions can trigger an import, never restored history.
+    #[serde(skip)]
+    pub import: ImportState,
+    #[serde(skip)]
+    pub fallback: bool,
+    #[serde(skip)]
+    pub transfer: Transfer,
+    #[serde(skip)]
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl Job {
+    pub fn new(map: Set, kind: Package, dir: &Path) -> Self {
+        Self {
+            path: kind.path(dir, map.sid),
+            map,
+            kind,
+            status: Status::Queued,
+            bytes: 0,
+            total: 0,
+            check_lazer: false,
+            import: ImportState::default(),
+            fallback: false,
+            transfer: Default::default(),
+            cancel: Default::default(),
+        }
+    }
+    pub fn active(&self) -> bool {
+        matches!(self.status, Status::Queued | Status::Running)
+    }
+    pub fn reset(&mut self) {
+        self.cancel = Default::default();
+        self.import = ImportState::default();
+        self.status = Status::Queued;
+        self.bytes = 0;
+        self.total = 0;
+    }
+    pub fn cancel(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if self.status == Status::Queued {
+            self.status = Status::Canceled
+        }
+    }
+
+    pub fn finish(&mut self, result: Result<Option<Receipt>>, auto_import: bool) {
+        if self.status != Status::Running {
+            return;
+        }
+        let canceled = self.cancel.load(Ordering::Relaxed);
+        self.status = match result {
+            Ok(None) => Status::Installed,
+            Ok(Some(receipt)) => {
+                self.bytes = receipt.bytes;
+                self.total = receipt.bytes;
+                if self.map.artist.is_empty() && !receipt.title.is_empty() {
+                    self.map.title = receipt.title;
+                    self.map.artist = receipt.artist;
+                    self.map.creator = receipt.creator;
+                }
+                // A cancellation can race with an already committed file.
+                if auto_import && !canceled {
+                    self.import = ImportState::Pending;
+                }
+                Status::Done
+            }
+            Err(_) if canceled => Status::Canceled,
+            Err(e) => Status::Failed(format!("{e:#}")),
+        };
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Library {
+    #[serde(default = "crate::preferences::Preferences::upgraded")]
+    pub settings: crate::preferences::Preferences,
+    pub dir: PathBuf,
+    pub lazer: Option<PathBuf>,
+    pub auto_import: bool,
+    pub profile: crate::profile::Preferences,
+    pub tapping: crate::tapping::Preferences,
+    pub kind: Package,
+    pub jobs: Vec<Job>,
+    pub favorites: Vec<Set>,
+    pub concurrency: usize,
+    pub data_dir: Option<PathBuf>,
+    pub catalog: crate::batch::Options,
+    pub fallback: bool,
+}
+
 fn portable() -> Option<PathBuf> {
     std::env::var_os("OSUFUN_HOME")
         .map(PathBuf::from)
@@ -43,4 +171,472 @@ pub fn cache_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("osuFun")
         .join("cache")
+}
+fn library_path() -> PathBuf {
+    if let Some(home) = portable() {
+        return home.join("library.json");
+    }
+    dirs::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("osuFun")
+        .join("library.json")
+}
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            settings: Default::default(),
+            dir: portable().map(|p| p.join("downloads")).unwrap_or_else(|| {
+                dirs::download_dir()
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("osuFun")
+            }),
+            lazer: crate::preferences::environment::default_client(),
+            auto_import: false,
+            profile: Default::default(),
+            tapping: Default::default(),
+            kind: Package::Full,
+            jobs: vec![],
+            favorites: vec![],
+            concurrency: 4,
+            data_dir: None,
+            catalog: Default::default(),
+            fallback: true,
+        }
+    }
+}
+impl Library {
+    pub fn load() -> Result<Self> {
+        let path = library_path();
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let mut lib: Self = serde_json::from_reader(File::open(path)?)?;
+        if lib.lazer.is_none() {
+            lib.lazer = crate::preferences::environment::default_client()
+        }
+        lib.concurrency = lib.concurrency.clamp(1, 5);
+        lib.catalog.mode = lib.catalog.mode.min(3);
+        lib.profile.mode = lib.profile.mode.filter(|&m| m < 4);
+        lib.tapping.validate();
+        lib.settings.validate();
+        for job in &mut lib.jobs {
+            if job.active() {
+                job.status = Status::Canceled;
+            }
+            job.check_download_on_load();
+        }
+        Ok(lib)
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = library_path();
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let mut tmp = NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut tmp, self)?;
+        tmp.persist(path)?;
+        Ok(())
+    }
+
+    pub fn enqueue(&mut self, maps: impl IntoIterator<Item = Set>, check_lazer: bool) -> usize {
+        self.enqueue_as(maps, check_lazer, self.kind)
+    }
+    pub fn enqueue_as(
+        &mut self,
+        maps: impl IntoIterator<Item = Set>,
+        check_lazer: bool,
+        kind: Package,
+    ) -> usize {
+        let mut paths: HashMap<_, _> = self
+            .jobs
+            .iter()
+            .enumerate()
+            .map(|(i, j)| (j.path.clone(), i))
+            .collect();
+        let mut added = 0;
+        for map in maps {
+            let mut job = Job::new(map, kind, &self.dir);
+            job.check_lazer = check_lazer;
+            if let Some(i) = paths.get(&job.path) {
+                let old = &mut self.jobs[*i];
+                if old.active() || (old.status == Status::Done && old.path.is_file()) {
+                    continue;
+                }
+                *old = job;
+            } else {
+                paths.insert(job.path.clone(), self.jobs.len());
+                self.jobs.push(job);
+            }
+            added += 1;
+        }
+        added
+    }
+}
+
+fn batch_len(paths: &[PathBuf]) -> Result<usize> {
+    let mut length = 0;
+    for (i, path) in paths.iter().enumerate() {
+        length += path.to_string_lossy().encode_utf16().count() + 3;
+        if length > 28_000 {
+            ensure!(i > 0, "文件路径太长，无法交给 lazer");
+            return Ok(i);
+        }
+    }
+    Ok(paths.len())
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Receipt {
+    pub bytes: u64,
+    pub title: String,
+    pub artist: String,
+    pub creator: String,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Transfer {
+    pub direct: bool,
+    pub retries: u8,
+    pub speed_mib: u32,
+}
+type Locks = HashMap<u32, Weak<Mutex<()>>>;
+
+#[derive(Clone)]
+pub struct Downloader {
+    pub api: Sayo,
+    locks: Arc<Mutex<Locks>>,
+    next_slice: Arc<Mutex<Instant>>,
+}
+
+impl Downloader {
+    pub fn new(api: Sayo) -> Self {
+        Self {
+            api,
+            locks: Default::default(),
+            next_slice: Arc::new(Mutex::new(Instant::now())),
+        }
+    }
+
+    // Preview and downloads of different package types share a per-set lock.
+    pub fn fetch(&self, job: &Job, mut progress: impl FnMut(u64, u64)) -> Result<Receipt> {
+        let sid = job.map.sid;
+        let lock = {
+            let mut locks = self.locks.lock().unwrap();
+            locks.retain(|_, v| v.strong_count() > 0);
+            let lock = locks.get(&sid).and_then(Weak::upgrade).unwrap_or_default();
+            locks.insert(sid, Arc::downgrade(&lock));
+            lock
+        };
+        let _guard = lock.lock().unwrap();
+        let check = || {
+            ensure!(!job.cancel.load(Ordering::Relaxed), "已取消");
+            Ok::<_, anyhow::Error>(())
+        };
+        check()?;
+        if job.path.is_file() {
+            let f = File::open(&job.path)?;
+            return validate(&f, sid).context("目标处已有无效文件，请先移动该文件");
+        }
+        let dir = job.path.parent().context("无效下载路径")?;
+        fs::create_dir_all(dir)?;
+        for attempt in 0..=job.transfer.retries {
+            if attempt > 0 {
+                Self::wait(job, Duration::from_secs(1 << (attempt - 1)))?;
+            }
+            check()?;
+            match self.attempt(job, dir, &mut progress) {
+                Err(e) if attempt < job.transfer.retries && retryable(&e) => continue,
+                result => return result,
+            }
+        }
+        unreachable!()
+    }
+    fn wait(job: &Job, duration: Duration) -> Result<()> {
+        let end = Instant::now() + duration;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            ensure!(!job.cancel.load(Ordering::Relaxed), "已取消");
+            std::thread::sleep(left.min(Duration::from_millis(80)));
+        }
+        Ok(())
+    }
+    fn source(&self, job: &Job, direct: bool) -> reqwest::Result<reqwest::blocking::Response> {
+        let sid = job.map.sid;
+        let request = if direct {
+            let req = self.api.0.get(format!("https://osu.direct/api/d/{sid}"));
+            if job.kind == Package::Full {
+                req
+            } else {
+                req.query(&[("noVideo", "1")])
+            }
+        } else {
+            self.api.0.get(format!(
+                "https://dl.sayobot.cn/beatmaps/download/{}/{sid}",
+                job.kind.slug()
+            ))
+        };
+        request
+            .timeout(Duration::from_secs(900))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| e.without_url())
+    }
+    fn attempt(
+        &self,
+        job: &Job,
+        dir: &Path,
+        progress: &mut impl FnMut(u64, u64),
+    ) -> Result<Receipt> {
+        let sid = job.map.sid;
+        let check = || {
+            ensure!(!job.cancel.load(Ordering::Relaxed), "已取消");
+            Ok::<_, anyhow::Error>(())
+        };
+        let mut tmp = NamedTempFile::new_in(dir)?;
+        let mut direct = job.transfer.direct;
+        let mut response = match self.source(job, direct) {
+            Ok(r) => r,
+            Err(err)
+                if job.check_lazer
+                    && job.fallback
+                    && err
+                        .status()
+                        .is_none_or(|s| s.is_server_error() || s.as_u16() == 404) =>
+            {
+                check()?;
+                direct = !direct;
+                self.source(job, direct)
+                    .context("两个下载源均未能提供此谱面")?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let total = response.content_length().unwrap_or(0);
+        let mut n = 0u64;
+        let mut buf = [0u8; 65536];
+        let mut last = Instant::now();
+        loop {
+            check()?;
+            let len = response.read(&mut buf)?;
+            if len == 0 {
+                break;
+            }
+            if job.transfer.speed_mib > 0 {
+                let wait = {
+                    let mut next = self.next_slice.lock().unwrap();
+                    let now = Instant::now();
+                    *next = (*next).max(now)
+                        + Duration::from_secs_f64(
+                            len as f64 / (job.transfer.speed_mib as f64 * 1048576.),
+                        );
+                    *next - now
+                };
+                Self::wait(job, wait)?;
+            }
+            tmp.write_all(&buf[..len])?;
+            n += len as u64;
+            if last.elapsed() >= Duration::from_millis(100) {
+                progress(n, total);
+                last = Instant::now();
+            }
+        }
+        ensure!(n > 0 && (total == 0 || total == n), "下载不完整，请重试");
+        tmp.flush()?;
+        if direct && job.kind != Package::Full {
+            check()?;
+            tmp = filter_archive(tmp, job.kind, dir)?;
+        }
+        let receipt = validate(tmp.as_file(), sid)?;
+        check()?;
+        tmp.persist_noclobber(&job.path)?;
+        Ok(receipt)
+    }
+}
+
+fn retryable(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+        e.status().map_or_else(
+            || e.is_connect() || e.is_timeout() || e.is_body(),
+            |s| s.is_server_error() || s.as_u16() == 408,
+        )
+    }) || e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::UnexpectedEof
+        )
+    })
+}
+
+// The backup mirror has no native Mini format. Keep charts, music, samples
+// and per-difficulty backgrounds without extracting any file into the game.
+fn filter_archive(source: NamedTempFile, kind: Package, dir: &Path) -> Result<NamedTempFile> {
+    let mut zip = ZipArchive::new(source.as_file())?;
+    let mut backgrounds = HashSet::new();
+    if kind == Package::Mini {
+        let charts = zip
+            .file_names()
+            .enumerate()
+            .filter_map(|(i, name)| name.to_ascii_lowercase().ends_with(".osu").then_some(i))
+            .collect::<Vec<_>>();
+        ensure!(charts.len() <= 512, "压缩包内谱面过多");
+        for i in charts {
+            let mut bytes = Vec::new();
+            zip.by_index(i)?
+                .take(16 * 1024 * 1024 + 1)
+                .read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= 16 * 1024 * 1024, "谱面文件过大");
+            let events: Events = rosu_map::from_bytes(&bytes)?;
+            backgrounds.insert(events.background_file.replace('\\', "/").to_lowercase());
+        }
+    }
+    let out = NamedTempFile::new_in(dir)?;
+    let mut writer = zip::ZipWriter::new(out);
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i)?;
+        if entry.is_dir() || entry.enclosed_name().is_none() {
+            continue;
+        }
+        let name = entry.name().replace('\\', "/").to_lowercase();
+        let ext = name.rsplit('.').next().unwrap_or_default();
+        let keep = if kind == Package::Mini {
+            matches!(ext, "osu" | "mp3" | "ogg" | "wav" | "flac" | "m4a" | "aac")
+                || backgrounds.contains(&name)
+        } else {
+            !matches!(
+                ext,
+                "mp4" | "avi" | "mkv" | "webm" | "flv" | "wmv" | "mov" | "mpeg" | "mpg" | "m4v"
+            )
+        };
+        if keep {
+            writer.raw_copy_file(entry)?;
+        }
+    }
+    Ok(writer.finish()?)
+}
+
+fn validate(file: &File, sid: u32) -> Result<Receipt> {
+    let mut zip = ZipArchive::new(file).context("服务器未返回有效的 .osz 文件")?;
+    let i = zip
+        .file_names()
+        .position(|s| s.to_ascii_lowercase().ends_with(".osu"))
+        .context("压缩包中缺少 .osu 文件")?;
+    let mut chart = zip.by_index(i)?;
+    ensure!(
+        chart.size() > 0 && chart.size() <= 16 * 1024 * 1024,
+        "谱面文件大小异常"
+    );
+    let mut buf = Vec::new();
+    (&mut chart)
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut buf)?;
+    ensure!(buf.len() as u64 == chart.size(), "谱面文件不完整");
+    let meta: Metadata = rosu_map::from_bytes(&buf)?;
+    ensure!(
+        !meta.title.is_empty() || !meta.artist.is_empty(),
+        "谱面缺少歌曲信息"
+    );
+    ensure!(
+        meta.beatmap_set_id <= 0 || meta.beatmap_set_id as u32 == sid,
+        "谱面集 ID 与下载请求不符"
+    );
+    Ok(Receipt {
+        bytes: file.metadata()?.len(),
+        title: meta.title,
+        artist: meta.artist,
+        creator: meta.creator,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn batch_package_does_not_change_default_or_existing_jobs() {
+        let mut library = Library::default();
+        library.enqueue_as([Set::from_id(50)], true, Package::Mini);
+        library.enqueue([Set::from_id(51)], false);
+        assert_eq!(library.jobs[0].kind, Package::Mini);
+        assert_eq!(library.jobs[1].kind, Package::Full);
+        assert_eq!(library.kind, Package::Full);
+    }
+    #[test]
+    fn dedup_and_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library {
+            dir: dir.path().to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(lib.enqueue([Set::from_id(1), Set::from_id(1)], true), 1);
+        lib.jobs[0].cancel();
+        assert_eq!(lib.enqueue([Set::from_id(1)], true), 1);
+        assert!(!lib.jobs[0].cancel.load(Ordering::Relaxed));
+        assert_eq!(lib.jobs.len(), 1);
+        lib.kind = Package::Mini;
+        assert_eq!(lib.enqueue([Set::from_id(1)], true), 1);
+        assert_eq!(lib.jobs.len(), 2);
+    }
+
+    #[test]
+    fn reject_html_and_leave_existing_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = Job::new(Set::from_id(1), Package::Mini, dir.path());
+        fs::write(&job.path, b"<html>").unwrap();
+        let dl = Downloader::new(Sayo::new().unwrap());
+        assert!(dl.fetch(&job, |_, _| {}).is_err());
+        assert_eq!(fs::read(&job.path).unwrap(), b"<html>");
+    }
+    #[test]
+    fn split_large_import_without_splitting_paths() {
+        let paths = vec![PathBuf::from(r"C:\谱面 文件夹\873811 - mini.osz"); 1500];
+        let n = batch_len(&paths).unwrap();
+        assert!(n > 0 && n < paths.len());
+        assert_eq!(batch_len(&paths[..n]).unwrap(), n);
+        assert_eq!(batch_len(&paths[n..]).unwrap(), paths.len() - n);
+    }
+    #[test]
+    fn backup_mini_keeps_referenced_assets_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = NamedTempFile::new_in(temp.path()).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        for name in [
+            "sample.osu",
+            "music.mp3",
+            "BG.JPG",
+            "story.osb",
+            "film.avi",
+            "other.jpg",
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            if name == "sample.osu" {
+                zip.write_all(b"osu file format v14\n[Metadata]\nTitle:Test\nBeatmapSetID:111\n[Events]\n0,0,\"bg.jpg\",0,0\n").unwrap();
+            } else {
+                zip.write_all(b"test").unwrap();
+            }
+        }
+        let filtered = filter_archive(zip.finish().unwrap(), Package::Mini, temp.path()).unwrap();
+        assert_eq!(validate(filtered.as_file(), 111).unwrap().title, "Test");
+        let archive = ZipArchive::new(filtered.as_file()).unwrap();
+        assert_eq!(
+            archive.file_names().collect::<HashSet<_>>(),
+            HashSet::from(["sample.osu", "music.mp3", "BG.JPG"])
+        );
+    }
+    #[test]
+    fn check_archive_set_id_and_metadata() {
+        let tmp = NamedTempFile::new().unwrap();
+        let mut archive = zip::ZipWriter::new(tmp.as_file());
+        archive
+            .start_file("sample.osu", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive
+            .write_all(
+                b"osu file format v14\n[Metadata]\nTitle:sample\nArtist:name\nBeatmapSetID:8\n",
+            )
+            .unwrap();
+        archive.finish().unwrap();
+        assert_eq!(validate(tmp.as_file(), 8).unwrap().title, "sample");
+        assert!(validate(tmp.as_file(), 7).is_err());
+    }
 }
