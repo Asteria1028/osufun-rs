@@ -47,10 +47,11 @@ UI 测试使用 GPUI Kit 的内存窗口，覆盖两种尺寸的首次引导、�
 
 普通单元测试会在临时目录验证本机成绩保存、刷新、去重、离线计算和错误版本拒绝。运行 `cargo test --locked local_recent_scores -- --ignored --nocapture` 可只读验证实际成绩和本机 PP。运行 `cargo test --locked local_score_modes -- --ignored --nocapture` 可检查四个模式与官网缓存的合并结果。
 
-在安装了 lazer 的本机，可执行 `cargo test --locked local_library -- --ignored --nocapture` 验证实际目录和有效 SID 数量。将 `OSUFUN_TEST_CONFIG` 环境变量指向旧下载器的配置文件后，执行 `cargo test --locked live_check -- --ignored --nocapture` 可进行只读查缺测试。可通过 `OSUFUN_TEST_SINCE` 设置测试起始日期。
+在安装了 lazer 的本机，可执行 `cargo test --locked local_library -- --ignored --nocapture` 验证实际目录和有效 SID 数量。将 `OSUFUN_TEST_CONFIG` 环境变量指向含 `client_id` 和 `client_secret` 的 API v2 JSON 文件后，执行 `cargo test --locked live_check -- --ignored --nocapture` 可进行只读查缺测试。可通过 `OSUFUN_TEST_SINCE` 设置测试起始日期。无需真实凭据即可用 `cargo test --locked batch::` 验证模拟授权、令牌续期、游标分页和时间范围。
 
 ## 接口与资源
 
+- osu! API v2 的[客户端凭据授权](https://osu.ppy.sh/docs/index.html#client-credentials-grant)和[谱面集搜索](https://osu.ppy.sh/docs/index.html#search-beatmapset)。[官网日期筛选](https://github.com/ppy/osu-web/blob/master/app/Libraries/Search/BeatmapsetSearch.php)不包含 Qualified，批量补图会单独遍历该状态。
 - [Sayobot 列表](https://www.showdoc.cc/SoulDee?page_id=3969517351482508)、[详情 V2](https://www.showdoc.cc/SoulDee?page_id=3969427612758520) 和 [静态资源与下载](https://www.showdoc.cc/SoulDee?page_id=3969242108165986)
 - [osu!lazer 桌面端的文件导入入口](https://github.com/ppy/osu/blob/master/osu.Desktop/Program.cs)
 - [官方难度计算器](https://github.com/ppy/osu/blob/master/osu.Game/Rulesets/Difficulty/DifficultyCalculator.cs) 与 [标准模式表现分计算器](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu/Difficulty/OsuPerformanceCalculator.cs)
