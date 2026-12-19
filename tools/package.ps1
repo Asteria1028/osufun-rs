@@ -1,0 +1,109 @@
+#Requires -Version 7.0
+# Assemble a Windows x64 ZIP from an explicit list of files. No user data.
+$ErrorActionPreference = 'Stop'
+Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+$originalFlags = $env:CARGO_ENCODED_RUSTFLAGS
+try {
+    # Apply remaps to dependencies too. Cargo's encoded form preserves spaces
+    # in the user's home and checkout paths.
+    $buildFlags = @()
+    if ($originalFlags) { $buildFlags += $originalFlags.Split([char]31) }
+    elseif ($env:RUSTFLAGS) { $buildFlags += $env:RUSTFLAGS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) }
+    foreach ($prefix in @($env:USERPROFILE, $env:CARGO_HOME, $env:RUSTUP_HOME, $PWD.Path)) {
+        if (!$prefix) { continue }
+        $buildFlags += "--remap-path-prefix=$prefix=/build"
+        $buildFlags += "--remap-path-prefix=$($prefix.Replace('\','/'))=/build"
+    }
+    $env:CARGO_ENCODED_RUSTFLAGS = $buildFlags -join [char]31
+    cargo build --locked --release
+    if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+    $platform = 'x86_64-pc-windows-msvc'
+    $meta = cargo metadata --locked --format-version 1 --filter-platform $platform | ConvertFrom-Json -AsHashtable
+    if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed' }
+    $packages = @{}
+    foreach ($pkg in $meta.packages) {
+        $packages["$($pkg.name) v$($pkg.version)"] = $pkg
+        if ($pkg.id -eq $meta.resolve.root) { $version = $pkg.version }
+    }
+    $common = @{}
+    foreach ($pkg in $meta.packages) { $common[$pkg.name] = Split-Path -LiteralPath $pkg.manifest_path }
+    $tree = cargo tree --locked --target $platform --edges normal --prefix none --format '{p}'
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot list dependencies' }
+    $dependencies = $tree | ForEach-Object { $_ -replace ' \(\*\)$','' -replace ' \(proc-macro\)$','' } | Sort-Object -Unique
+    $text = [Text.StringBuilder]::new()
+    $licenses = [Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
+    [void]$text.AppendLine("osu!fun $version — Windows x64")
+    [void]$text.AppendLine('Third-party Rust packages and upstream license files. See LICENSE-LUCIDE for icons.')
+    [void]$text.AppendLine('For each package, including MPL-2.0 components, the versioned link provides its corresponding source archive.')
+    [void]$text.AppendLine('Numbers reference shared notices at the end. Package metadata and source archives provide additional notices.')
+    $count = 0
+    foreach ($line in $dependencies) {
+        if ($line.StartsWith('osufun v')) { continue }
+        $pkg = $packages[$line]
+        if (!$pkg -or !$pkg.source.StartsWith('registry+')) { throw "Unexpected dependency $line" }
+        $folder = Split-Path -LiteralPath $pkg.manifest_path
+        $files = @([IO.Directory]::EnumerateFiles($folder) | Where-Object {
+            [IO.Path]::GetFileName($_) -match '^(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT|UNLICENSE)(?:[. _-]|$)'
+        } | Sort-Object)
+        $contents = foreach ($file in $files) { [IO.File]::ReadAllText($file).Trim() }
+        if (!$contents) {
+            # Some crates ship just a license expression in Cargo.toml.
+            if ($pkg.license -match 'Apache-2.0') {
+                $dir = $common['anyhow']
+                $contents = [IO.File]::ReadAllText((Join-Path $dir 'LICENSE-APACHE')).Trim()
+            } elseif ($pkg.license -eq 'MPL-2.0') {
+                $dir = $common['option-ext']
+                $contents = [IO.File]::ReadAllText((Join-Path $dir 'LICENSE.txt')).Trim()
+            } elseif ($pkg.name -eq 'rust-i18n-support') {
+                $dir = $common['rust-i18n']
+                $contents = [IO.File]::ReadAllText((Join-Path $dir 'LICENSE')).Trim()
+            } elseif ($pkg.license -eq 'MIT') {
+                $dir = $common['rosu-map']
+                $mit = [IO.File]::ReadAllText((Join-Path $dir 'LICENSE'))
+                $contents = 'MIT License' + [Environment]::NewLine + $mit.Substring($mit.IndexOf('Permission is hereby granted')).Trim()
+            } else { throw "Check license for $line" }
+        }
+        $numbers = foreach ($body in $contents) {
+            if (!$licenses.ContainsKey($body)) { $licenses[$body] = $licenses.Count + 1 }
+            $licenses[$body]
+        }
+        [void]$text.AppendLine()
+        [void]$text.AppendLine("$line    $($pkg.license)    [$($numbers -join ', ')]")
+        [void]$text.AppendLine("https://crates.io/api/v1/crates/$($pkg.name)/$($pkg.version)/download")
+        if (!$files) {
+            $names = ($pkg.authors -join ', ') -replace '\s*<[^>]*>',''
+            [void]$text.AppendLine("Upstream    $($pkg.repository)    $names")
+        }
+        $count++
+    }
+    foreach ($entry in ($licenses.GetEnumerator() | Sort-Object Value)) {
+        [void]$text.AppendLine()
+        [void]$text.AppendLine("============== [$($entry.Value)] ==============")
+        [void]$text.AppendLine($entry.Key)
+    }
+    $release = (Resolve-Path -LiteralPath 'target/release').Path
+    $notices = Join-Path $release 'THIRD-PARTY-NOTICES.txt'
+    [IO.File]::WriteAllText($notices,$text.ToString(),[Text.UTF8Encoding]::new($true))
+    $bundle = Join-Path $release "osufun-$version-windows-x64.zip"
+    $exe = Join-Path $release 'osufun.exe'
+    $include = @($exe, 'README.md', "osuFun-$version-使用说明.txt", 'LICENSE-LUCIDE', $notices)
+    Compress-Archive -LiteralPath $include -DestinationPath $bundle -CompressionLevel Optimal -Force
+    $zip = [IO.Compression.ZipFile]::OpenRead($bundle)
+    try {
+        if ($zip.Entries.Count -ne $include.Count) { throw 'Unexpected ZIP contents' }
+        foreach ($file in $include) {
+            $stream = $zip.GetEntry([IO.Path]::GetFileName($file)).Open()
+            try {
+                if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash -LiteralPath $file).Hash) {
+                    throw "ZIP verification failed for $file"
+                }
+            } finally { $stream.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+    Write-Output "Verified $($include.Count) files and collected notices for $count crates."
+    Write-Output $bundle
+    Get-FileHash -LiteralPath $bundle -Algorithm SHA256 | Select-Object -ExpandProperty Hash
+} finally {
+    $env:CARGO_ENCODED_RUSTFLAGS = $originalFlags
+    Pop-Location
+}
