@@ -1,0 +1,163 @@
+name: Desktop packages
+
+# Package changes exercise both builds. Only a matching pushed vX.Y.Z tag publishes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - .github/workflows/release.yml
+      - tools/ci/**
+      - tools/installer/**
+      - tools/linux/**
+      - tools/package.ps1
+      - tools/package-linux.sh
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: 3
+  CARGO_INCREMENTAL: 0
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  OSUFUN_REQUIRE_ADAPTERS: 1
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: metadata
+        run: python3 tools/ci/release.py >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Prepare NSIS and the official rulesets
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS install failed' }
+          }
+          python tools/ci/fetch.py windows
+      - name: Build matching setup and ZIP, test install, upgrade and uninstall
+        shell: pwsh
+        run: |
+          ./tools/package.ps1 -Installer -AlsoZip
+          ./tools/installer/test.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          if-no-files-found: error
+          path: |
+            target/release/osufun-*-windows-x64-setup.exe
+            target/release/osufun-*-windows-x64.zip
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - name: Install Ubuntu 22.04 build and test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git python3 xz-utils \
+            build-essential binutils clang cmake pkg-config libfontconfig-dev libwayland-dev \
+            libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libasound2-dev \
+            libvulkan1 libudev-dev libdbus-1-dev libicu70 libunwind8 libgssapi-krb5-2 \
+            zlib1g squashfs-tools desktop-file-utils dpkg-dev file libfuse2 \
+            xvfb xauth x11-utils fonts-noto-cjk mesa-vulkan-drivers
+          curl --proto '=https' -fsSL --retry 3 https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Prepare AppImage tools and the official rulesets
+        run: python3 tools/ci/fetch.py linux
+      - name: Package and verify the minimum Linux environment
+        run: |
+          bash tools/package-linux.sh
+          bash tools/ci/check-linux.sh target/release/osufun
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          if-no-files-found: error
+          path: |
+            target/release/osufun-*-linux-x86_64.AppImage
+            target/release/osufun-*-linux-x86_64.tar.gz
+            target/release/osufun_*_amd64.deb
+
+  verify:
+    needs: [version, windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Verify the five versioned files
+        run: |
+          python3 tools/ci/release.py packages
+          cd packages && sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: checksums
+          path: packages/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [version, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Publish verified desktop packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "v$VERSION"
+          cd packages
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "osu!fun $GITHUB_REF_NAME" \
+            "osufun-$VERSION-windows-x64-setup.exe" "osufun-$VERSION-windows-x64.zip" \
+            "osufun-$VERSION-linux-x86_64.AppImage" "osufun-$VERSION-linux-x86_64.tar.gz" \
+            "osufun_${VERSION}_amd64.deb" SHA256SUMS
