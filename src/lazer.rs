@@ -1,5 +1,6 @@
 //! Resolve the actual storage root and read snapshots of lazer's Realm.
-//! No Realm runtime, lock files, migration, mmap, or writes to game storage.
+//! Indexing and score tracking stay read-only. Explicit library changes are isolated in cleanup.
+pub mod cleanup;
 pub mod scores;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -81,7 +82,7 @@ fn header(file: &mut File) -> Result<Header> {
     let version = bytes[20 + (bytes[23] & 1) as usize];
     ensure!(
         version == 24,
-        "未支持的 Realm 格式版本 {version}，已停止下载"
+        "未支持的 Realm 格式版本 {version}，已停止读取"
     );
     Ok(bytes)
 }
