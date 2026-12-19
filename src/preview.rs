@@ -552,7 +552,20 @@ SliderMultiplier:1
             let media = Media::load(&job.path, diff).unwrap();
             assert_eq!(media.chart.mode, mode);
             assert!(media.chart.duration > 10000. && media.background.is_some());
-            let mut decoder = Decoder::try_from(Cursor::new(media.audio.unwrap())).unwrap();
+            let audio = media.audio.unwrap();
+            if mode == 0 && std::env::var_os("OSUFUN_TEST_AUDIO").is_some() {
+                let stream = Audio::open(audio.clone(), 0., Mods::default(), true, true).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(4);
+                while stream.position.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                assert!(
+                    stream.position.load(Ordering::Relaxed) > 0,
+                    "audio stream stalled"
+                );
+                println!("muted audio stream is advancing");
+            }
+            let mut decoder = Decoder::try_from(Cursor::new(audio)).unwrap();
             decoder.try_seek(Duration::from_secs(5)).unwrap();
             assert!(decoder.next().is_some());
             let cases: &[_] = if mode == 0 {

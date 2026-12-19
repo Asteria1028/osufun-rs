@@ -23,7 +23,7 @@ cargo build --release --locked
 sudo apt-get update
 sudo apt-get install -y build-essential clang cmake pkg-config libfontconfig-dev \
   libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev \
-  libasound2-dev libvulkan1 libudev-dev libdbus-1-dev fonts-noto-cjk squashfs-tools
+  libasound2-dev libasound2-plugins libvulkan1 libudev-dev libdbus-1-dev fonts-noto-cjk squashfs-tools
 cargo run --locked
 ```
 
@@ -31,7 +31,7 @@ cargo run --locked
 
 使用 `bash tools/package-linux.sh` 生成 `.tar.gz`。装有 `dpkg-dev` 时还会生成 DEB，装有 [appimagetool](https://github.com/AppImage/appimagetool) 时会生成 AppImage。离线打包可用 `APPIMAGE_RUNTIME_FILE` 指定本地的 x86_64 runtime。输出目录为 Cargo 的 `release` 目录，生成的文件不会自动上传。打包时应选用目标发行版中最早的兼容构建环境。例如在 Ubuntu 26.04 上生成的可执行文件可能需要 glibc 2.43。
 
-`cargo test --locked --features ui-tests` 在内存窗口运行。测试真实导入时，仅在独立 Linux 测试账号或隔离的 HOME 下使用空曲库，将测试用游戏放到 `~/Applications/osu.AppImage`，运行 `OSUFUN_TEST_LINUX_IMPORT=873811,1,3 cargo test --locked linux_import_round_trip -- --ignored --nocapture`。该测试会下载三套谱面、启动客户端并轮询测试曲库，需有图形会话。
+`cargo test --locked --features ui-tests` 在内存窗口运行。测试真实导入时，仅在独立 Linux 测试账号或隔离的 HOME 下使用空曲库，将测试用游戏放到 `~/Applications/osu.AppImage`，运行 `OSUFUN_TEST_LINUX_IMPORT=873811,1,3 cargo test --locked linux_import_round_trip -- --ignored --nocapture`。该测试会下载三套谱面、启动客户端并轮询测试曲库，需有图形会话。另设 `OSUFUN_TEST_FLATPAK=1` 可在安装了用户级 Flatpak 的独立账号中验证沙箱导入。
 
 ## 打包
 
@@ -57,7 +57,7 @@ cargo test --locked live_search -- --ignored
 cargo test --locked live_preview -- --ignored
 ```
 
-最后两条会连接 Sayobot 做分页、模式筛选、实际下载、四模式解析及音频定位测试。测试文件写入临时目录，不会启动游戏或向曲库导入谱面。
+运行最后一条时设置 `OSUFUN_TEST_AUDIO=1` 可用静音输出检查音频流是否正常推进。最后两条会连接 Sayobot 做分页、模式筛选、实际下载、四模式解析及音频定位测试。测试文件写入临时目录，不会启动游戏或向曲库导入谱面。
 
 在安装了官方规则集的本机运行 `cargo test --locked local_official_rulesets -- --ignored --nocapture` 可验证四种模式。运行 `cargo test --locked live_profile -- --ignored --nocapture` 会查询本机玩家的公开资料并计算最新成绩，需要官网或缓存里有可用记录。
 

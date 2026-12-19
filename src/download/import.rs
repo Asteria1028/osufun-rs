@@ -441,7 +441,7 @@ mod tests {
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
-#[ignore = "Opt-in real AppImage import. Use a disposable Linux HOME and data directory"]
+#[ignore = "Opt-in Linux game import. Use a disposable Linux HOME and data directory"]
 fn linux_import_round_trip() -> anyhow::Result<()> {
     use crate::{
         api::{Sayo, Set},
@@ -464,22 +464,30 @@ fn linux_import_round_trip() -> anyhow::Result<()> {
         auto_import: true,
         ..Library::default()
     };
+    let home = dirs::home_dir().unwrap();
+    let data = if std::env::var_os("OSUFUN_TEST_FLATPAK").is_some() {
+        lib.lazer = crate::platform::flatpak_client();
+        home.join(".var/app/sh.ppy.osu/data/osu")
+    } else {
+        anyhow::ensure!(
+            lib.lazer
+                .as_deref()
+                .is_some_and(|p| p.extension().is_some_and(|x| x == "AppImage")),
+            "Install a test AppImage in ~/Applications first"
+        );
+        dirs::data_local_dir().unwrap().join("osu")
+    };
+    anyhow::ensure!(
+        lib.lazer.as_ref().is_some_and(|p| p.starts_with(&home))
+            && data.starts_with(&home)
+            && !data.join("client.realm").try_exists()?
+            && !data.join("storage.ini").try_exists()?,
+        "Use a disposable home with a private client and an empty test library"
+    );
     let loc = Location {
         exe: lib.lazer.clone(),
         manual: None,
     };
-    let data = dirs::data_local_dir().unwrap().join("osu");
-    anyhow::ensure!(
-        !data.join("client.realm").exists(),
-        "Use an empty test HOME, never a player's library"
-    );
-    anyhow::ensure!(
-        lib.lazer
-            .as_deref()
-            .is_some_and(|p| p.starts_with(dirs::home_dir().unwrap())
-                && p.extension().is_some_and(|x| x == "AppImage")),
-        "Install a test AppImage in ~/Applications first"
-    );
     let downloader = Downloader::new(Sayo::new()?);
     for (batch, group) in [(false, &ids[..1]), (true, &ids[1..])] {
         lib.enqueue_as(
@@ -500,7 +508,7 @@ fn linux_import_round_trip() -> anyhow::Result<()> {
         let pending = lib.take_import(ImportRequest::Pending).unwrap();
         assert_eq!(pending.paths.len(), group.len());
         let results = pending.send();
-        assert!(results.values().all(Result::is_ok));
+        assert!(results.values().all(Result::is_ok), "{results:?}");
         lib.finish_import(results);
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {

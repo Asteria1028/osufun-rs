@@ -37,7 +37,7 @@ Section: games
 Priority: optional
 Maintainer: osu!fun contributors <noreply@users.noreply.github.com>
 Depends: ${deps#shlibs:Depends=}, libvulkan1, libwayland-client0
-Recommends: fonts-noto-cjk, xdg-desktop-portal, squashfs-tools
+Recommends: fonts-noto-cjk, xdg-desktop-portal, squashfs-tools, libasound2-plugins
 Homepage: https://github.com/Asteria1028/osufun-rs
 Description: Beatmap browser and companion tools for osu!lazer
 EOF
@@ -45,7 +45,9 @@ EOF
 fi
 if command -v appimagetool >/dev/null; then
     options=()
-    if [[ -n "${APPIMAGE_RUNTIME_FILE:-}" ]]; then options+=(--runtime-file "$APPIMAGE_RUNTIME_FILE"); fi
+    if [[ -n "${APPIMAGE_RUNTIME_FILE:-}" ]]; then
+        options+=(--runtime-file "$APPIMAGE_RUNTIME_FILE")
+    fi
     ARCH=x86_64 VERSION="$version" appimagetool "${options[@]}" "$app" "$out/$name.AppImage"
 fi
 echo "Packages written to $out"
