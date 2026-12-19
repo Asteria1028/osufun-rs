@@ -35,22 +35,10 @@ impl Location {
         if let Some(root) = &self.manual {
             return resolve_root(root);
         }
-        let standard = dirs::config_dir()
-            .context("找不到系统配置目录")?
-            .join("osu");
-        // A missing external drive must not cause us to silently use an old library.
-        if standard.join("storage.ini").is_file() || standard.join("client.realm").is_file() {
-            return resolve_root(&standard);
-        }
-        if let Some(parent) = self.exe.as_deref().and_then(Path::parent) {
-            for root in [
-                parent.to_owned(),
-                parent.join("data"),
-                parent.join("current"),
-            ] {
-                if root.join("client.realm").is_file() || root.join("storage.ini").is_file() {
-                    return resolve_root(&root);
-                }
+        // A missing external drive must not silently select another library.
+        for root in crate::platform::data_roots(self.exe.as_deref()) {
+            if root.join("storage.ini").is_file() || root.join("client.realm").is_file() {
+                return resolve_root(&root);
             }
         }
         bail!("未发现 lazer 曲库，请选择包含 client.realm 的数据目录")

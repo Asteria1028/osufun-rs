@@ -1,8 +1,5 @@
 use crate::{lazer::Location, profile};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 #[derive(Debug, Default)]
 pub struct Environment {
@@ -13,25 +10,11 @@ pub struct Environment {
     pub player: String,
 }
 
-pub fn default_client() -> Option<PathBuf> {
-    let parent = dirs::data_local_dir()?.join("osulazer");
-    [parent.join("osu!.exe"), parent.join("current/osu!.exe")]
-        .into_iter()
-        .find(|p| p.is_file())
-}
-
-pub fn rules_root(exe: &Path) -> Option<PathBuf> {
-    if !exe.is_absolute() || !exe.is_file() || !exe.file_name()?.eq_ignore_ascii_case("osu!.exe") {
-        return None;
-    }
-    let parent = exe.parent()?;
-    [parent.join("current"), parent.to_owned()]
-        .into_iter()
-        .find(|p| p.join("osu!.exe").is_file() && p.join("osu.Game.dll").is_file())
-}
+use crate::platform::{self, CORECLR, DOTNET};
+pub use crate::platform::{default_client, rules_root};
 
 fn runtime(base: &Path) -> Option<String> {
-    if !base.join("dotnet.exe").is_file() {
+    if !base.join(DOTNET).is_file() {
         return None;
     }
     let patch = fs::read_dir(base.join("shared/Microsoft.NETCore.App"))
@@ -44,7 +27,7 @@ fn runtime(base: &Path) -> Option<String> {
                 .strip_prefix("10.0.")?
                 .parse::<u32>()
                 .ok()?;
-            f.path().join("coreclr.dll").is_file().then_some(version)
+            f.path().join(CORECLR).is_file().then_some(version)
         })
         .max()?;
     Some(format!("10.0.{patch}"))
@@ -52,20 +35,15 @@ fn runtime(base: &Path) -> Option<String> {
 
 impl Environment {
     pub fn detect(loc: &Location) -> Self {
-        let client = loc.exe.as_ref().is_some_and(|p| {
-            p.is_file()
-                && p.file_name()
-                    .is_some_and(|f| f.eq_ignore_ascii_case("osu!.exe"))
-        });
+        let client = loc.exe.as_deref().is_some_and(platform::valid_client);
         let root = loc.exe.as_deref().and_then(rules_root);
         #[cfg(windows)]
         let version = root
             .as_ref()
-            .and_then(|p| super::windows::file_version(&p.join("osu.Game.dll")));
+            .and_then(|p| platform::file_version(&p.join("osu.Game.dll")));
         #[cfg(not(windows))]
         let version = None;
-        let runtime = std::env::var_os("ProgramFiles")
-            .and_then(|dir| runtime(&PathBuf::from(dir).join("dotnet")));
+        let runtime = platform::dotnet_root().as_deref().and_then(runtime);
         let rules = cfg!(lazer_calculator)
             && root.as_ref().is_some_and(|dir| {
                 [
@@ -96,6 +74,7 @@ impl Environment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     #[test]
     fn detect_migrated_client_and_highest_runtime_without_launching() {
         let tmp = tempfile::tempdir().unwrap();

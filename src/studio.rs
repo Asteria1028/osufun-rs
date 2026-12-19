@@ -303,14 +303,14 @@ impl Studio {
             studio.message("本地记录无法读取，本次更改不会覆盖原文件", cx);
         }
         studio.refresh_index(cx);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let weak = cx.weak_entity();
             window.on_window_should_close(cx, move |window, cx| {
                 let tray = weak
                     .upgrade()
                     .is_some_and(|s| s.read(cx).library.settings.tray);
-                !(tray && crate::preferences::windows::to_tray(window))
+                !(tray && crate::platform::to_tray(window, cx))
             });
         }
         if studio.library.settings.onboarded || !writable {
@@ -554,7 +554,7 @@ impl Studio {
             multiple: false,
             prompt: Some(
                 if exe {
-                    "选择 osu!lazer 的 osu!.exe"
+                    crate::platform::CLIENT_PICKER
                 } else {
                     "选择下载目录"
                 }
@@ -570,11 +570,8 @@ impl Studio {
                         return;
                     }
                     if exe {
-                        if !path
-                            .file_name()
-                            .is_some_and(|n| n.eq_ignore_ascii_case("osu!.exe"))
-                        {
-                            s.message("请选择 lazer 安装目录下的 osu!.exe", cx);
+                        if !crate::platform::valid_client(&path) {
+                            s.message(crate::platform::CLIENT_HINT, cx);
                             return;
                         }
                         s.library.lazer = Some(path);

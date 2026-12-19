@@ -103,10 +103,7 @@ impl Hub {
             update_status: None,
             updating: false,
             binding: None,
-            #[cfg(windows)]
-            login: crate::preferences::windows::login_enabled(),
-            #[cfg(not(windows))]
-            login: false,
+            login: crate::platform::login_enabled(),
         }
     }
 }
@@ -334,7 +331,7 @@ impl Studio {
                     s.bulk.summary = None;
                     s.hub.key_status = Some(
                         if save {
-                            "已保存到 Windows 凭据管理器"
+                            "已保存到系统凭据管理器"
                         } else if vault {
                             "已从凭据管理器移除"
                         } else {
@@ -403,8 +400,7 @@ impl Studio {
         cx.notify()
     }
     pub fn set_login(&mut self, on: bool, cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        match crate::preferences::windows::set_login(on) {
+        match crate::platform::set_login(on) {
             Ok(()) => self.hub.login = on,
             Err(e) => self.message(format!("无法修改登录启动，{e}"), cx),
         }

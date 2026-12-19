@@ -6,6 +6,7 @@ mod cache;
 mod download;
 mod lazer;
 mod performance;
+mod platform;
 mod playfield;
 mod preferences;
 mod preview;
@@ -48,6 +49,8 @@ fn main() {
         .detach();
         gpui_kit::open_window(
             WindowOptions {
+                #[cfg(target_os = "linux")]
+                app_id: Some("osufun".into()),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(930.), px(600.))),
                 ..TitleBar::window_options()
@@ -61,4 +64,6 @@ fn main() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+    #[cfg(not(windows))]
+    crate::platform::release_rules();
 }

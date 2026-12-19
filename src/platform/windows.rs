@@ -111,7 +111,7 @@ unsafe extern "system" fn callback(
     }
 }
 
-pub fn to_tray(window: &Window) -> bool {
+pub fn to_tray(window: &Window, _: &gpui_kit::App) -> bool {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return false;
     };
@@ -147,4 +147,56 @@ pub fn to_tray(window: &Window) -> bool {
         ShowWindow(hwnd, SW_HIDE);
         true
     }
+}
+
+use std::{path::PathBuf, process::Command};
+pub const CLIENT_PICKER: &str = "选择 osu!lazer 的 osu!.exe";
+pub const CLIENT_HINT: &str = "请选择已安装的 osu!.exe";
+pub const DOTNET: &str = "dotnet.exe";
+pub const CORECLR: &str = "coreclr.dll";
+pub const CLIENT_NAME: &str = "osu!.exe";
+
+pub fn valid_client(path: &Path) -> bool {
+    path.is_absolute()
+        && path.is_file()
+        && path
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(CLIENT_NAME))
+}
+
+pub fn default_client() -> Option<PathBuf> {
+    let parent = dirs::data_local_dir()?.join("osulazer");
+    [
+        parent.join(CLIENT_NAME),
+        parent.join("current").join(CLIENT_NAME),
+    ]
+    .into_iter()
+    .find(|p| valid_client(p))
+}
+
+pub(super) fn storage_paths(_: Option<&Path>) -> Vec<PathBuf> {
+    dirs::config_dir()
+        .map(|root| root.join("osu"))
+        .into_iter()
+        .collect()
+}
+
+pub fn rules_root(exe: &Path) -> Option<PathBuf> {
+    if !valid_client(exe) {
+        return None;
+    }
+    let parent = exe.parent()?;
+    [parent.join("current"), parent.to_owned()]
+        .into_iter()
+        .find(|p| p.join(CLIENT_NAME).is_file() && p.join("osu.Game.dll").is_file())
+}
+
+pub fn dotnet_root() -> Option<PathBuf> {
+    std::env::var_os("ProgramFiles").map(|dir| PathBuf::from(dir).join("dotnet"))
+}
+
+pub(super) fn import_command(exe: &Path, paths: &[PathBuf]) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.args(paths);
+    cmd
 }

@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 pub mod environment;
-#[cfg(windows)]
-pub mod windows;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Engine {

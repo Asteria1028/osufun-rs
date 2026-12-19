@@ -2,7 +2,6 @@ use super::{Job, Library, Status, batch_len};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    process::Command,
 };
 
 // Allow long date-based queues to make progress without starting the launcher
@@ -177,7 +176,7 @@ impl Library {
 
 impl ImportBatch {
     pub fn send(self) -> ImportResults {
-        self.send_with(|exe, paths| Command::new(exe).args(paths).spawn().map(|_| ()))
+        self.send_with(crate::platform::launch)
     }
 
     fn send_with(
@@ -185,14 +184,9 @@ impl ImportBatch {
         mut launch: impl FnMut(&Path, &[PathBuf]) -> std::io::Result<()>,
     ) -> ImportResults {
         let mut results = ImportResults::new();
-        let Some(exe) = self.exe.filter(|p| {
-            p.is_absolute()
-                && p.file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("osu!.exe"))
-                && p.is_file()
-        }) else {
+        let Some(exe) = self.exe.filter(|p| crate::platform::valid_client(p)) else {
             for path in self.paths {
-                results.insert(path, Err("请在设置 → osu!lazer 中选择 osu!.exe".into()));
+                results.insert(path, Err(crate::platform::CLIENT_HINT.into()));
             }
             return results;
         };
@@ -416,8 +410,13 @@ mod tests {
         );
         assert!(!lib.auto_import_due(false));
 
-        let exe = root.path().join("osu!.exe");
+        let exe = root.path().join(crate::platform::CLIENT_NAME);
         fs::write(&exe, []).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         lib.lazer = Some(exe.clone());
         for job in &lib.jobs[..2] {
             fs::write(&job.path, []).unwrap();
@@ -438,4 +437,90 @@ mod tests {
         assert_eq!(lib.jobs[1].import, ImportState::Sent);
         assert!(matches!(lib.jobs[2].import, ImportState::Failed(_)));
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "Opt-in real AppImage import. Use a disposable Linux HOME and data directory"]
+fn linux_import_round_trip() -> anyhow::Result<()> {
+    use crate::{
+        api::{Sayo, Set},
+        download::{Downloader, Package},
+        lazer::{Index, Location},
+    };
+    use std::time::{Duration, Instant};
+    let Some(sids) = std::env::var_os("OSUFUN_TEST_LINUX_IMPORT") else {
+        anyhow::bail!("Set OSUFUN_TEST_LINUX_IMPORT to three comma-separated test SIDs");
+    };
+    let ids = sids
+        .to_string_lossy()
+        .split(',')
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(ids.len(), 3);
+    let dir = tempfile::tempdir()?;
+    let mut lib = Library {
+        dir: dir.path().join("测试 downloads"),
+        auto_import: true,
+        ..Library::default()
+    };
+    let loc = Location {
+        exe: lib.lazer.clone(),
+        manual: None,
+    };
+    let data = dirs::data_local_dir().unwrap().join("osu");
+    anyhow::ensure!(
+        !data.join("client.realm").exists(),
+        "Use an empty test HOME, never a player's library"
+    );
+    anyhow::ensure!(
+        lib.lazer
+            .as_deref()
+            .is_some_and(|p| p.starts_with(dirs::home_dir().unwrap())
+                && p.extension().is_some_and(|x| x == "AppImage")),
+        "Install a test AppImage in ~/Applications first"
+    );
+    let downloader = Downloader::new(Sayo::new()?);
+    for (batch, group) in [(false, &ids[..1]), (true, &ids[1..])] {
+        lib.enqueue_as(
+            group.iter().copied().map(Set::from_id),
+            batch,
+            Package::Mini,
+        );
+        for job in lib
+            .jobs
+            .iter_mut()
+            .filter(|job| group.contains(&job.map.sid))
+        {
+            job.status = Status::Running;
+            let receipt = downloader.fetch(job, |_, _| {})?;
+            job.finish(Ok(Some(receipt)), lib.auto_import);
+        }
+        assert!(lib.auto_import_due(false));
+        let pending = lib.take_import(ImportRequest::Pending).unwrap();
+        assert_eq!(pending.paths.len(), group.len());
+        let results = pending.send();
+        assert!(results.values().all(Result::is_ok));
+        lib.finish_import(results);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Ok(root) = loc.resolve()
+                && root == data
+                && let Ok(found) = Index::default().load(&root)
+                && group.iter().all(|sid| found.contains(sid))
+            {
+                println!(
+                    "batch={batch}, confirmed {} SIDs in client.realm",
+                    group.len()
+                );
+                break;
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "Import was not confirmed in the test library"
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    Ok(())
 }

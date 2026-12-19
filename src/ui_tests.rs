@@ -108,9 +108,19 @@ fn cleanup_preview_selection_and_cancel(cx: &mut TestAppContext) {
             let last = window.find(("tab", 5usize));
             assert!(last.visible() && first.bottom() < last.bounds().top());
             assert!(last.bounds().right() <= px(200.) && last.bounds().bottom() <= px(height));
-            let close = window.find("close");
-            assert!(close.visible() && close.bounds().right() <= px(width));
-            window.hover("close", cx);
+            // An X11 window manager or Wayland compositor can own the title bar.
+            if !cfg!(target_os = "linux")
+                || matches!(
+                    window.window_decorations(),
+                    gpui_kit::Decorations::Client { .. }
+                )
+            {
+                let close = window.find("close");
+                assert!(close.visible() && close.bounds().right() <= px(width));
+                window.hover("close", cx);
+            } else {
+                assert!(window.find("open-settings").visible());
+            }
             let theme = gpui_kit::component::Theme::global(cx);
             assert_eq!(theme.danger_foreground.to_rgb(), gpui_kit::rgb(0xffffff));
             assert!(theme.danger.to_rgb().g < 0.3);

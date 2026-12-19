@@ -125,9 +125,13 @@ fn path_picker(exe: bool, path: Option<&std::path::Path>, cx: &mut Context<Studi
     } else {
         "下载目录"
     };
-    let path = path
-        .map(|p| p.display().to_string())
-        .unwrap_or("请选择已安装的 osu!.exe".into());
+    let path = path.map(|p| p.display().to_string()).unwrap_or_else(|| {
+        if exe {
+            crate::platform::CLIENT_HINT.into()
+        } else {
+            "请选择下载目录".into()
+        }
+    });
     col().gap(px(8.)).child(strong(title, 13., MUTED)).child(
         row()
             .gap(px(8.))
@@ -338,7 +342,7 @@ impl Studio {
                 if self.library.catalog.vault {
                     (
                         "清除 API v2 凭据？".into(),
-                        "将从 Windows 凭据管理器中移除本工具保存的 OAuth 凭据。按日期补图需要重新配置。"
+                        "将从 系统凭据管理器中移除本工具保存的 OAuth 凭据。按日期补图需要重新配置。"
                             .into(),
                         "移除凭据",
                     )
@@ -654,8 +658,8 @@ impl Studio {
                     .child(rule())
                     .child(toggle(
                         "login",
-                        "登录 Windows 时启动",
-                        "仅为当前 Windows 账号启用",
+                        "登录系统时启动",
+                        "仅为当前用户启用",
                         self.hub.login,
                         cx,
                         |s, on, cx| s.set_login(on, cx),
@@ -664,7 +668,11 @@ impl Studio {
                     .child(toggle(
                         "tray",
                         "关闭窗口时最小化到托盘",
-                        "点击托盘图标恢复，设置左下角电源按钮可完全退出",
+                        if cfg!(target_os = "linux") {
+                            "桌面不支持托盘时最小化到任务栏，可在设置左下角退出"
+                        } else {
+                            "点击托盘图标恢复，设置左下角电源按钮可完全退出"
+                        },
                         p.tray,
                         cx,
                         |s, on, _| s.library.settings.tray = on,
@@ -748,7 +756,19 @@ impl Studio {
         .child(block(I::FolderOpen,"客户端与数据")
             .child(path_picker(true,self.library.lazer.as_deref(),cx))
             .child(row().gap(px(12.)).child(text(if player.is_empty(){"暂未识别本机账号".to_owned()}else{format!("本机账号   {player}")},12.,MUTED))
-                .child(space()).child(button("client-default").px(px(10.)).bg(rgb(CARD)).child("查找默认客户端")
+                .child(space())
+                .map(|row| {
+                    #[cfg(target_os="linux")]
+                    let row = row.child(button("flatpak-client").px(px(10.)).bg(rgb(CARD)).child("使用 Flatpak")
+                        .on_click(cx.listener(|s,_,_,cx|{
+                            if s.bulk.scan.is_some(){return}
+                            if let Some(path)=crate::platform::flatpak_client(){
+                                s.library.lazer=Some(path);s.save(cx);s.refresh_index(cx);
+                            }else{s.message("未找到 Flatpak 版 sh.ppy.osu",cx)}
+                        })));
+                    row
+                })
+                .child(button("client-default").px(px(10.)).bg(rgb(CARD)).child("查找默认客户端")
                 .on_click(cx.listener(|s,_,_,cx|{
                     if s.bulk.scan.is_some(){return}
                     if let Some(path)=crate::preferences::environment::default_client(){
@@ -762,7 +782,7 @@ impl Studio {
                 action("pp-test",I::Play,if self.hub.testing{"计算中…"}else{"测试计算"},false)
                     .on_click(cx.listener(|s,_,_,cx|s.test_calculator(cx)))))
             .child(rule())
-            .child(setting(".NET 10 运行时","请使用 Windows x64 版本。缺少组件时，自动模式会使用 Rust 估算。",
+            .child(setting(".NET 10 运行时","使用当前系统的 .NET 10 运行时。缺少组件时，自动模式会使用 Rust 估算。",
                 external("dotnet","微软下载页","https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0"))))
     }
 }
@@ -904,7 +924,7 @@ impl Studio {
         } else if let Some(status) = self.hub.key_status.as_ref() {
             status.clone()
         } else if api.vault {
-            "已保存到 Windows 凭据管理器".into()
+            "已保存到 系统凭据管理器".into()
         } else if let Some(path) = api.config_path() {
             format!("已关联 {}", path.display())
         } else {
@@ -1333,7 +1353,7 @@ impl Studio {
         .child(block(I::ShieldCheck,"数据与隐私")
             .child(text("查重和成绩分析只读访问曲库。仅在你确认清理或撤销后更新本地曲库。游戏成绩不会上传，官网查询仅获取公开玩家资料。",13.,MUTED))
             .child(text("谱面与封面使用 Sayobot，下载包也可使用 osu.direct。API v2 凭据只用于官网授权，按日期补图和测试配置使用公开读取权限。",13.,MUTED))
-            .child(text("设置与下载历史默认保存到 %APPDATA%\\osuFun，缓存保存在 %LOCALAPPDATA%\\osuFun\\cache。",13.,MUTED)))
+            .child(text(if cfg!(target_os="linux"){"设置与历史默认保存在 ~/.config/osuFun，缓存保存在 ~/.cache/osuFun/cache，可通过 XDG 目录更改。"}else{"设置与下载历史默认保存到 %APPDATA%\\osuFun，缓存保存在 %LOCALAPPDATA%\\osuFun\\cache。"},13.,MUTED)))
         .child(block(I::Info,"运行诊断")
             .child(text(diagnostics.clone(),13.,MUTED))
             .child(setting("复制诊断信息","不包含用户名、路径、密钥或成绩",

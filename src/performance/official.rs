@@ -3,9 +3,8 @@
 use super::*;
 use std::{
     io::{Read, Write},
-    os::windows::process::CommandExt,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
@@ -45,15 +44,11 @@ fn run<T: serde::de::DeserializeOwned>(
     )?;
     // A set with many difficulties can exceed the pipe buffer before try_wait.
     let output = dir.join("result.json");
-    let host = std::path::PathBuf::from(std::env::var_os("ProgramFiles").context("无法定位 .NET")?)
-        .join("dotnet/dotnet.exe");
-    let mut child = Command::new(host)
+    let mut child = crate::platform::dotnet()?
         .arg(adapter)
-        .arg(root)
+        .arg(&root)
         .arg(dir)
         .current_dir(dir)
-        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
-        .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(fs::File::create(&output)?)
         .stderr(Stdio::null())

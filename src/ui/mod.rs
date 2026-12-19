@@ -422,8 +422,18 @@ impl Studio {
     }
 
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let titlebar = TitleBar::new();
+        #[cfg(target_os = "linux")]
+        let titlebar = {
+            let tray = self.library.settings.tray;
+            titlebar.on_close_window(move |_, w, cx| {
+                if !(tray && crate::platform::to_tray(w, cx)) {
+                    w.remove_window();
+                }
+            })
+        };
         if self.tab == Tab::Welcome || !self.library.settings.onboarded {
-            return TitleBar::new()
+            return titlebar
                 .h(px(64.))
                 .pl(px(24.))
                 .bg(rgb(PANEL))
@@ -494,7 +504,7 @@ impl Studio {
                     .py(px(2.)),
                 )
             });
-        TitleBar::new()
+        titlebar
             .h(px(58.))
             .pl(px(20.))
             .bg(rgb(PANEL))
