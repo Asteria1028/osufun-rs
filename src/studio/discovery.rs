@@ -194,6 +194,7 @@ impl Studio {
 #[derive(Default)]
 pub struct GridScroll {
     pub handle: UniformListScrollHandle,
+    pub return_to_top: bool,
     columns: usize,
     row_height: f32,
 }

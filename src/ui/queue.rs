@@ -570,17 +570,19 @@ impl Studio {
             .bg(rgb(PANEL))
             .border_l_1()
             .border_color(rgb(LINE))
-            .child(scroll_frame(
-                "settings-bar",
-                &self.settings_scroll,
-                col()
-                    .id("queue-settings")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .lock_scroll_axis()
-                    .track_scroll(&self.settings_scroll)
-                    .child(settings.flex_shrink_0()),
-            ))
+            .child(
+                self.scroll_frame(
+                    "settings-bar",
+                    &self.settings_scroll,
+                    col()
+                        .id("queue-settings")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .lock_scroll_axis()
+                        .track_scroll(&self.settings_scroll)
+                        .child(settings.flex_shrink_0()),
+                ),
+            )
     }
 
     pub(super) fn queue(&self, pane: f32, width: f32, cx: &mut Context<Self>) -> Div {
@@ -690,21 +692,23 @@ impl Studio {
             );
         } else {
             list = list
-                .child(scroll_frame(
-                    "jobs-bar",
-                    &self.jobs_scroll,
-                    uniform_list(
-                        "jobs",
-                        jobs.len(),
-                        cx.processor(|s, range: Range<usize>, _, cx| {
-                            range
-                                .map(|i| s.job_row(s.library.jobs.len() - 1 - i, cx))
-                                .collect()
-                        }),
-                    )
-                    .track_scroll(&self.jobs_scroll)
-                    .size_full(),
-                ))
+                .child(
+                    self.scroll_frame(
+                        "jobs-bar",
+                        &self.jobs_scroll,
+                        uniform_list(
+                            "jobs",
+                            jobs.len(),
+                            cx.processor(|s, range: Range<usize>, _, cx| {
+                                range
+                                    .map(|i| s.job_row(s.library.jobs.len() - 1 - i, cx))
+                                    .collect()
+                            }),
+                        )
+                        .track_scroll(&self.jobs_scroll)
+                        .size_full(),
+                    ),
+                )
                 .child(
                     row()
                         .gap(px(10.))

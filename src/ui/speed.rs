@@ -520,7 +520,7 @@ impl Studio {
                             .child(history),
                     ),
             );
-        scroll_frame(
+        self.scroll_frame(
             "speed-bar",
             &self.speed_scroll,
             col()

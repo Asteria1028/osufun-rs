@@ -358,7 +358,7 @@ impl Studio {
                     )),
             )
             .child(
-                scroll_frame(
+                self.scroll_frame(
                     "difficulty-bar",
                     &self.inspector().scroll,
                     col()

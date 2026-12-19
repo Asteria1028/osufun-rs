@@ -42,6 +42,40 @@ pub const KEY_LABELS: [&str; 11] = [
 ];
 pub const NAV_KEYS: usize = 7;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scrolling {
+    pub smooth: bool,
+    pub speed_percent: u16,
+    pub duration_ms: u16,
+    pub bounce: bool,
+}
+
+impl Default for Scrolling {
+    fn default() -> Self {
+        Self {
+            smooth: true,
+            speed_percent: 100,
+            duration_ms: 180,
+            bounce: false,
+        }
+    }
+}
+
+impl Scrolling {
+    pub const SPEEDS: [u16; 5] = [50, 75, 100, 150, 200];
+    pub const DURATIONS: [u16; 5] = [100, 140, 180, 240, 320];
+
+    fn validate(&mut self) {
+        if !Self::SPEEDS.contains(&self.speed_percent) {
+            self.speed_percent = Self::default().speed_percent;
+        }
+        if !Self::DURATIONS.contains(&self.duration_ms) {
+            self.duration_ms = Self::default().duration_ms;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -50,6 +84,7 @@ pub struct Preferences {
     pub accent: usize,
     pub palette: usize,
     pub animations: bool,
+    pub scroll: Scrolling,
     pub tray: bool,
     pub shortcuts: [String; DEFAULT_KEYS.len()],
     pub retention: Retention,
@@ -79,6 +114,7 @@ impl Default for Preferences {
             accent: 0,
             palette: 0,
             animations: true,
+            scroll: Scrolling::default(),
             tray: false,
             shortcuts: DEFAULT_KEYS.map(String::from),
             image_mib: 128,
@@ -111,6 +147,7 @@ impl Preferences {
         }
     }
     pub fn validate(&mut self) {
+        self.scroll.validate();
         if self.start >= 5 {
             self.start = 0
         }
@@ -186,6 +223,33 @@ mod tests {
         let restored: Library = serde_json::from_slice(&serde_json::to_vec(&new).unwrap()).unwrap();
         assert!(restored.settings.retention.automatic && restored.settings.onboarded);
         assert_eq!(restored.settings.start, 3);
+    }
+    #[test]
+    fn scroll_defaults_and_saved_presets() {
+        let old: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.scroll, Scrolling::default());
+        let mut p: Preferences = serde_json::from_str(
+            r#"{"scroll":{"smooth":false,"duration_ms":0,"speed_percent":65535}}"#,
+        )
+        .unwrap();
+        p.validate();
+        assert_eq!(
+            p.scroll,
+            Scrolling {
+                smooth: false,
+                ..Default::default()
+            }
+        );
+        p.scroll = Scrolling {
+            speed_percent: 150,
+            duration_ms: 240,
+            bounce: true,
+            smooth: true,
+        };
+        let mut restored: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        restored.validate();
+        assert_eq!(restored.scroll, p.scroll);
     }
     #[test]
     fn image_budget_preserves_existing_cover_preferences() {

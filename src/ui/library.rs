@@ -97,12 +97,12 @@ impl Studio {
             )
             .when(discover && self.feed.items.len() > api::PAGE_SIZE, |b| {
                 b.child(
-                    tool("scroll-top", I::ArrowUp, "回到顶部").on_click(cx.listener(
-                        |s, _, _, cx| {
-                            s.discover_grid.top();
+                    tool("scroll-top", I::ArrowUp, "回到顶部")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.discover_grid.return_to_top = true;
                             cx.notify();
-                        },
-                    )),
+                        }))
+                        .test_support(),
                 )
             })
             .when(!compact && self.tab == Tab::Discover, |el| {
@@ -525,7 +525,13 @@ impl Studio {
         .with_width_from_item(Some(grid.first_item() / cols))
         .size_full()
         .track_scroll(&grid.handle);
-        let viewport = scroll_frame(bar, &grid.handle, list);
+        let viewport = scroll::frame(
+            bar,
+            &grid.handle,
+            list,
+            self.library.settings.scroll,
+            std::mem::take(&mut grid.return_to_top),
+        );
         if discover && let Some(error) = &self.feed.error {
             let hint = error.clone();
             return col().flex_1().min_h_0().child(viewport).child(

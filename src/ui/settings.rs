@@ -280,22 +280,24 @@ impl Studio {
                     .flex_1()
                     .min_h_0()
                     .child(title.mr(px(20.)))
-                    .child(scroll_frame(
-                        "settings-page-bar",
-                        &self.hub.scroll,
-                        col()
-                            .id("settings-page-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .lock_scroll_axis()
-                            .track_scroll(&self.hub.scroll)
-                            .child(motion::enter(
-                                ("category-page", active as usize),
-                                page.mr(px(20.)).pb(px(26.)),
-                                6.,
-                                0,
-                            )),
-                    )),
+                    .child(
+                        self.scroll_frame(
+                            "settings-page-bar",
+                            &self.hub.scroll,
+                            col()
+                                .id("settings-page-scroll")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .lock_scroll_axis()
+                                .track_scroll(&self.hub.scroll)
+                                .child(motion::enter(
+                                    ("category-page", active as usize),
+                                    page.mr(px(20.)).pb(px(26.)),
+                                    6.,
+                                    0,
+                                )),
+                        ),
+                    ),
             );
         row()
             .flex_1()
@@ -575,7 +577,7 @@ impl Studio {
                     .on_click(cx.listener(|s,_,w,cx|{w.focus(&s.focus,cx);s.settings_page(Section::Lazer,cx)})).test_support())
                 .child(action("guide-start",I::ArrowRight,"开始使用",true).h(px(42.)).px(px(21.))
                     .on_click(cx.listener(|s,_,w,cx|{w.focus(&s.focus,cx);s.finish_guide(cx)})).test_support()));
-        scroll_frame(
+        self.scroll_frame(
             "guide-scroll-bar",
             &self.hub.guide_scroll,
             col()

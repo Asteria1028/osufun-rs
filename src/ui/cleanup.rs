@@ -416,7 +416,7 @@ impl Studio {
                         }),
                     ),
             )
-            .child(scroll_frame("cleanup-options-scroll", &c.form, body))
+            .child(self.scroll_frame("cleanup-options-scroll", &c.form, body))
     }
 
     fn cleanup_row(&self, index: usize, wide: bool, cx: &mut Context<Self>) -> Div {
@@ -738,26 +738,28 @@ impl Studio {
             );
         } else {
             let wide = width - pane >= 710.;
-            list = list.child(scroll_frame(
-                "clean-results-bar",
-                &c.list,
-                uniform_list(
-                    "clean-results",
-                    c.rows.len(),
-                    cx.processor(move |s, range: Range<usize>, _, cx| {
-                        range
-                            .filter_map(|i| {
-                                s.cleanup
-                                    .rows
-                                    .get(i)
-                                    .map(|&index| s.cleanup_row(index, wide, cx))
-                            })
-                            .collect()
-                    }),
-                )
-                .track_scroll(&c.list)
-                .size_full(),
-            ));
+            list = list.child(
+                self.scroll_frame(
+                    "clean-results-bar",
+                    &c.list,
+                    uniform_list(
+                        "clean-results",
+                        c.rows.len(),
+                        cx.processor(move |s, range: Range<usize>, _, cx| {
+                            range
+                                .filter_map(|i| {
+                                    s.cleanup
+                                        .rows
+                                        .get(i)
+                                        .map(|&index| s.cleanup_row(index, wide, cx))
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&c.list)
+                    .size_full(),
+                ),
+            );
         }
         let disabled = c.scanning || c.error.is_some() || c.rows.is_empty();
         let footer = col()

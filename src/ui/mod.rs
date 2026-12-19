@@ -4,6 +4,7 @@ mod detail;
 mod library;
 mod motion;
 mod queue;
+mod scroll;
 mod settings;
 mod speed;
 mod viewer;
@@ -103,7 +104,7 @@ fn col() -> Div {
 
 // The bar must be a sibling of the viewport. As a child of the moving content
 // it would inherit the scroll offset and get clipped when dragged down.
-fn scroll_frame(
+fn with_scrollbar(
     id: &'static str,
     handle: &(impl ScrollbarHandle + Clone),
     viewport: impl IntoElement,

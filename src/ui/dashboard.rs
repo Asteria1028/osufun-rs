@@ -516,7 +516,7 @@ impl Studio {
         )
         .track_scroll(&d.list)
         .size_full();
-        left.child(scroll_frame("play-scroll", &d.list, list).mr(px(-12.)))
+        left.child(self.scroll_frame("play-scroll", &d.list, list).mr(px(-12.)))
     }
 }
 
@@ -1027,7 +1027,7 @@ impl Studio {
                     .child(self.chart_card(p, a))
                     .child(self.plots_card(p, a)),
             );
-        scroll_frame(
+        self.scroll_frame(
             "play-detail-bar",
             &d.detail,
             col()
