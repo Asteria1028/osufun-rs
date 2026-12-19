@@ -79,7 +79,7 @@ impl Studio {
                 button(("profile-mode", i))
                     .px(px(if narrow { 8. } else { 12. }))
                     .text_color(rgb(if on { ACCENT } else { MUTED }))
-                    .when(on, |b| b.bg(rgb(SOFT)))
+                    .child(motion::selection(on, SOFT))
                     .when(!narrow, |b| {
                         b.child(Icon::new(mode_icon(i as u8)).size(px(15.)))
                     })
@@ -119,7 +119,7 @@ impl Studio {
                                     .px(px(if narrow { 6. } else { 10. }))
                                     .h(px(28.))
                                     .text_color(rgb(if on { MINT } else { MUTED }))
-                                    .when(on, |b| b.bg(rgb(RAISED)))
+                                    .child(motion::selection(on, RAISED))
                                     .child(label)
                                     .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
                                     .on_click(cx.listener(move |s, _, w, cx| {
@@ -290,7 +290,12 @@ impl Studio {
                                     MUTED,
                                 )),
                         )
-                        .child(bar_track(st.level.progress as f32 / 100., PINK, 5.)),
+                        .child(bar_track(
+                            "level",
+                            st.level.progress as f32 / 100.,
+                            PINK,
+                            5.,
+                        )),
                 );
             if !compact {
                 let grades = &st.grade_counts;
@@ -371,7 +376,8 @@ impl Studio {
                 .h(px(71.))
                 .border_1()
                 .border_color(rgb(if selected { PINK } else { LINE }))
-                .bg(rgb(if selected { 0x332131 } else { PANEL }))
+                .bg(rgb(PANEL))
+                .child(motion::selection(selected, 0x332131))
                 .when(!selected, |b| b.hover(|h| h.bg(rgb(CARD))))
                 .child(
                     row()
@@ -685,14 +691,17 @@ impl Studio {
                 row()
                     .items_baseline()
                     .gap(px(6.))
-                    .child(
+                    .child(motion::enter(
+                        "pp-result",
                         strong(
                             format!("{:.0}", a.pp),
                             if narrow { 34. } else { 40. },
                             ACCENT,
                         )
                         .line_height(px(48.)),
-                    )
+                        5.,
+                        0,
+                    ))
                     .child(strong("PP", 17., ACCENT))
                     .child(space())
                     .when(self.library.settings.fc, |r| {
@@ -721,7 +730,7 @@ impl Studio {
                 col()
                     .gap(px(5.))
                     .when(self.library.settings.fc, |c| {
-                        c.child(bar_track(percentage as f32, ACCENT, 7.))
+                        c.child(bar_track("performance", percentage as f32, ACCENT, 7.))
                     })
                     .child(
                         row()
@@ -805,11 +814,12 @@ impl Studio {
                 row()
                     .gap(px(7.))
                     .child(strong(name, 12., color).w(px(39.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(bar_track(n as f32 / total as f32, color, 9.)),
-                    )
+                    .child(div().flex_1().child(bar_track(
+                        name,
+                        n as f32 / total as f32,
+                        color,
+                        9.,
+                    )))
                     .child(strong(grouped(n as u64), 12., INK).w(px(49.)).text_right())
             }));
         if p.ruleset_id == 0 && p.lazer() {
@@ -1001,7 +1011,12 @@ impl Studio {
                 .overflow_y_scroll()
                 .lock_scroll_axis()
                 .track_scroll(&d.detail)
-                .child(main),
+                .child(motion::enter(
+                    ("score", d.selected.unwrap_or(0)),
+                    main,
+                    7.,
+                    0,
+                )),
         )
     }
 

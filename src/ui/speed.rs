@@ -132,7 +132,8 @@ impl Studio {
                     .py(px(10.))
                     .flex_1()
                     .gap(px(12.))
-                    .child(
+                    .child(motion::spring(
+                        "press",
                         row()
                             .min_w(px(52.))
                             .px(px(8.))
@@ -155,7 +156,10 @@ impl Studio {
                                 27.,
                                 if on { BG } else { color },
                             )),
-                    )
+                        if on { 1. } else { 0. },
+                        None,
+                        |el, t| el.top(px(3. * t)),
+                    ))
                     .child(
                         col()
                             .gap(px(1.))
@@ -174,6 +178,7 @@ impl Studio {
                     ),
             )
             .child(bar_track(
+                ("key-share", i),
                 tap.counts[i] as f32 / tap.total().max(1) as f32,
                 color,
                 4.,
@@ -212,9 +217,8 @@ impl Studio {
                         button(("duration", i))
                             .px(px(17.))
                             .h(px(32.))
-                            .when(sec == prefs.seconds, |b| {
-                                b.bg(rgb(SOFT)).text_color(rgb(ACCENT))
-                            })
+                            .child(motion::selection(sec == prefs.seconds, SOFT))
+                            .when(sec == prefs.seconds, |b| b.text_color(rgb(ACCENT)))
                             .when(sec != prefs.seconds, |b| b.text_color(rgb(MUTED)))
                             .child(format!("{sec} 秒"))
                             .on_click(cx.listener(move |s, _, w, cx| {
@@ -293,7 +297,12 @@ impl Studio {
                     .child(icon(I::Timer, 17., MUTED))
                     .child(strong(format!("{remaining:.1} s"), 17., INK)),
             )
-            .child(bar_track(tap.elapsed / prefs.seconds as f32, ACCENT, 4.))
+            .child(bar_track(
+                "test-time",
+                tap.elapsed / prefs.seconds as f32,
+                ACCENT,
+                4.,
+            ))
             .child(
                 row()
                     .h(px(104.))
@@ -426,7 +435,7 @@ impl Studio {
                             .child(row().child(text(name, 13., MUTED)).child(space()).child(
                                 strong(val.map_or("—".into(), |v| format!("{v:.1}%")), 17., hex),
                             ))
-                            .child(bar_track(val.unwrap_or(0.) / 100., hex, 6.))
+                            .child(bar_track(name, val.unwrap_or(0.) / 100., hex, 6.))
                     }),
             )
             .child(text(

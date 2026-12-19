@@ -88,7 +88,7 @@ fn settings_and_onboarding(cx: &mut TestAppContext) {
                 ..Default::default()
             };
             lib.settings.start = 2;
-            lib.settings.animations = false;
+            lib.settings.animations = width > 1100.;
             let content = cx.new(|cx| {
                 let mut s = Studio::from_library(window, cx, Ok(lib), false);
                 s.hub.cache_root = temp.path().join("cache");

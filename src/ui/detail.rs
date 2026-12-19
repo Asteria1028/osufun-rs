@@ -65,13 +65,7 @@ pub(super) fn stats(diff: &Difficulty, bpm: f32) -> Div {
                                 .h(px(4.))
                                 .rounded_full()
                                 .bg(rgb(RAISED))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .rounded_full()
-                                        .bg(rgb(star))
-                                        .w(relative((val / 10.).clamp(0., 1.))),
-                                ),
+                                .child(motion::fill_bar(name, val / 10., star)),
                         )
                 }),
             ),
@@ -238,7 +232,9 @@ impl Studio {
                             })),
                     ),
             )
-            .when(self.show_options, |el| el.child(self.packages(cx)))
+            .when(self.show_options, |el| {
+                el.child(motion::enter("package-picker", self.packages(cx), -6., 0))
+            })
     }
 
     pub(super) fn star_badge(&self, index: usize, diff: &Difficulty, compare: bool) -> Div {
@@ -307,7 +303,8 @@ impl Studio {
                 } else {
                     transparent_black().into()
                 })
-                .bg(rgb(if on { SOFT } else { CARD }))
+                .bg(rgb(CARD))
+                .child(motion::selection(on, SOFT))
                 .rounded(px(9.))
                 .cursor_pointer()
                 .when(!on, |el| el.hover(|s| s.bg(rgb(RAISED))))

@@ -40,7 +40,8 @@ impl Studio {
                             .px(px(if compact { 8. } else { 12. }))
                             .gap(px(5.))
                             .text_color(rgb(MUTED))
-                            .when(active, |b| b.text_color(rgb(ACCENT)).bg(rgb(SOFT)))
+                            .child(motion::selection(active, SOFT))
+                            .when(active, |b| b.text_color(rgb(ACCENT)))
                             .child(Icon::new(i).size(px(16.)))
                             .child(label)
                             .on_click(cx.listener(move |s, _, _, cx| {
@@ -63,7 +64,7 @@ impl Studio {
                             .px(px(if compact { 7. } else { 10. }))
                             .gap(px(5.))
                             .text_color(rgb(if on { INK } else { MUTED }))
-                            .when(on, |b| b.bg(rgb(RAISED)))
+                            .child(motion::selection(on, RAISED))
                             .when(!compact && mode.is_some(), |b| {
                                 b.child(Icon::new(mode_icon(mode.unwrap())).size(px(15.)))
                             })
@@ -343,7 +344,14 @@ impl Studio {
                     })
                     .border_1()
                     .border_color(rgb(if selected { PINK } else { INK }))
-                    .when(selected, |el| el.child(icon(I::Check, 16., INK))),
+                    .when(selected, |el| {
+                        el.child(motion::enter(
+                            "marked",
+                            div().child(icon(I::Check, 16., INK)),
+                            3.,
+                            0,
+                        ))
+                    }),
             );
         }
         let m = map.clone();
@@ -370,7 +378,14 @@ impl Studio {
                     .h(px(24.))
                     .child(icon(I::PenTool, 12., FAINT))
                     .child(text(map.creator.clone(), 12., MUTED).flex_1().truncate())
-                    .when(fav, |el| el.child(icon(I::Heart, 14., PINK)))
+                    .when(fav, |el| {
+                        el.child(motion::enter(
+                            "saved",
+                            div().child(icon(I::Heart, 14., PINK)),
+                            4.,
+                            0,
+                        ))
+                    })
                     .when(!self.selecting, |el| {
                         el.child(
                             tool(
@@ -476,7 +491,15 @@ impl Studio {
                             .pb(px(16.))
                             .items_stretch()
                             .gap(px(16.))
-                            .children(chunk.iter().map(|m| s.card(m, height, cx)))
+                            .children(chunk.iter().enumerate().map(|(column, m)| {
+                                let card = s.card(m, height, cx);
+                                motion::enter(
+                                    ("grid-item", m.sid as usize),
+                                    card,
+                                    5.,
+                                    column as u64 * 23,
+                                )
+                            }))
                             .children((chunk.len()..cols).map(|_| {
                                 div().flex_1().border_2().border_color(transparent_black())
                             }))
@@ -532,7 +555,12 @@ impl Studio {
                     .child(self.filters(width, cx))
                     .child(self.grid(width, cx))
                     .when(self.selecting || self.tab == Tab::Favorites, |el| {
-                        el.child(self.selection_bar(cx))
+                        el.child(motion::enter(
+                            "selection-bar",
+                            self.selection_bar(cx),
+                            10.,
+                            0,
+                        ))
                     }),
             )
             .child(self.detail_pane(pane, height, cx))

@@ -90,7 +90,7 @@ fn choices(
                 .h(px(29.))
                 .px(px(10.))
                 .text_color(rgb(if index == i { ACCENT } else { MUTED }))
-                .when(i == index, |b| b.bg(rgb(SOFT)))
+                .child(motion::selection(i == index, SOFT))
                 .child(label)
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus, cx);
@@ -202,7 +202,7 @@ impl Studio {
                     .px(px(13.))
                     .gap(px(12.))
                     .justify_start()
-                    .when(on, |b| b.bg(rgb(SOFT)))
+                    .child(motion::selection(on, SOFT))
                     .child(icon(section_icon(section), 17., color))
                     .child(strong(section.title(), 14., color))
                     .child(space())
@@ -289,9 +289,11 @@ impl Studio {
                             .overflow_y_scroll()
                             .lock_scroll_axis()
                             .track_scroll(&self.hub.scroll)
-                            .child(fade(
+                            .child(motion::enter(
                                 ("category-page", active as usize),
                                 page.mr(px(20.)).pb(px(26.)),
+                                6.,
+                                0,
                             )),
                     )),
             );
@@ -307,7 +309,7 @@ impl Studio {
         &self,
         confirm: Confirm,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Stateful<Div> {
         let (title, hint, label) = match confirm {
             Confirm::Clean(action, now) => {
                 let usage = self.hub.inventory.estimate(action, now);
@@ -617,7 +619,7 @@ impl Studio {
                     .child(toggle(
                         "motion",
                         "界面动画",
-                        "页面、封面和提示的淡入效果",
+                        "切页、悬停、选中反馈、图表与进度过渡",
                         p.animations,
                         cx,
                         |s, v, _| s.library.settings.animations = v,

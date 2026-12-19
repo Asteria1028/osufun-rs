@@ -140,7 +140,8 @@ impl Studio {
                         .px(px(10.))
                         .gap(px(9.))
                         .h(px(37.))
-                        .bg(rgb(if on { SOFT } else { CARD }))
+                        .bg(rgb(CARD))
+                        .child(motion::selection(on, SOFT))
                         .border_1()
                         .border_color(rgb(if on { PINK } else { LINE }))
                         .child(strong(id, 13., if on { ACCENT } else { INK }))
@@ -271,15 +272,22 @@ impl Studio {
                                 .into_iter()
                                 .filter(|(id, _)| p.mods.active(id))
                                 .map(|(id, _)| {
-                                    strong(id, 12., ACCENT)
-                                        .rounded(px(5.))
-                                        .bg(rgba(0x261629d0))
-                                        .px(px(7.))
-                                        .py(px(3.))
+                                    motion::enter(
+                                        id,
+                                        strong(id, 12., ACCENT)
+                                            .rounded(px(5.))
+                                            .bg(rgba(0x261629d0))
+                                            .px(px(7.))
+                                            .py(px(3.)),
+                                        -5.,
+                                        0,
+                                    )
                                 }),
                         ),
                 );
-            left = left.child(scene).child(self.controls(p, cx));
+            left = left
+                .child(fade(("playfield", diff.bid as usize), scene))
+                .child(motion::enter("controls", self.controls(p, cx), 7., 0));
         } else if let Some(error) = &self.preview_error {
             left = left.child(
                 empty(I::CloudOff, "无法加载该难度", error).flex_1().child(

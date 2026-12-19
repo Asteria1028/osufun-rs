@@ -1,6 +1,7 @@
 mod dashboard;
 mod detail;
 mod library;
+mod motion;
 mod queue;
 mod settings;
 mod speed;
@@ -76,20 +77,14 @@ fn panel() -> Div {
         .border_1()
         .border_color(rgb(LINE))
 }
-fn bar_track(ratio: f32, color: u32, height: f32) -> Div {
+fn bar_track(id: impl Into<ElementId>, ratio: f32, color: u32, height: f32) -> Div {
     div()
         .h(px(height))
         .flex_shrink_0()
         .rounded_full()
         .bg(rgb(RAISED))
         .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .w(relative(ratio.clamp(0., 1.)))
-                .rounded_full()
-                .bg(rgb(color)),
-        )
+        .child(motion::fill_bar(id, ratio, color))
 }
 fn caption(i: I, label: impl Into<SharedString>) -> Div {
     row()
@@ -185,6 +180,7 @@ fn button_base(id: impl Into<ElementId>) -> Stateful<Div> {
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .active(|s| s.opacity(0.73))
+        .when(motion::enabled(), |el| el.child(motion::Hover))
 }
 fn action(
     id: impl Into<ElementId>,
@@ -356,25 +352,30 @@ impl Studio {
                 .when(width >= 1160., |el| el.child(icon(i, 17., color)))
                 .child(strong(label, 14., color))
                 .when(tab == Tab::Downloads && active > 0, |el| {
-                    el.child(
+                    el.child(motion::enter(
+                        ("queue-count", active),
                         strong(active.to_string(), 11., INK)
                             .rounded_full()
                             .bg(rgb(SOFT))
                             .px(px(6.)),
-                    )
+                        -5.,
+                        0,
+                    ))
                 })
-                .when(selected, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left(px(12.))
-                            .right(px(12.))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(rgb(PINK)),
-                    )
-                })
+                .child(
+                    row()
+                        .absolute()
+                        .bottom_0()
+                        .left(px(12.))
+                        .right(px(12.))
+                        .justify_center()
+                        .h(px(3.))
+                        .child(motion::fill_bar(
+                            "nav-line",
+                            if selected { 1. } else { 0. },
+                            PINK,
+                        )),
+                )
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus, cx);
                     s.navigate(tab, cx)
@@ -505,9 +506,9 @@ impl Studio {
                         button(("package", index))
                             .flex_1()
                             .h(px(30.))
+                            .child(motion::selection(on, SOFT))
                             .child(kind.title())
                             .text_color(rgb(if on { ACCENT } else { MUTED }))
-                            .when(on, |b| b.bg(rgb(SOFT)))
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 if s.bulk.scan.is_some() {
                                     return;
@@ -590,12 +591,14 @@ impl Render for Studio {
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(Self::on_key_up))
             .child(self.header(width, cx))
-            .child(fade(
+            .child(motion::enter(
                 ("page", if self.preview { 8 } else { self.tab as usize }),
                 body,
+                8.,
+                0,
             ))
             .when_some(self.hub.confirmed, |el, confirm| {
-                el.child(self.settings_dialog(confirm, cx))
+                el.child(fade("confirm-dialog", self.settings_dialog(confirm, cx)))
             })
             .when_some(self.toast.clone(), |el, msg| {
                 el.child(
@@ -605,8 +608,8 @@ impl Render for Studio {
                         .left_0()
                         .right_0()
                         .justify_center()
-                        .child(fade(
-                            "toast",
+                        .child(motion::enter(
+                            ("toast", self.toast_id),
                             row()
                                 .gap(px(10.))
                                 .px(px(18.))
@@ -618,6 +621,8 @@ impl Render for Studio {
                                 .border_color(rgb(0x494959))
                                 .child(icon(I::Info, 16., ACCENT))
                                 .child(text(msg, 13., INK).max_w(px(520.))),
+                            12.,
+                            0,
                         )),
                 )
             })

@@ -112,7 +112,7 @@ pub struct Studio {
     pub fav_page: usize,
     preview_token: u64,
     preview_cancel: Arc<AtomicBool>,
-    toast_id: u64,
+    pub toast_id: u64,
     dl: Downloader,
     tx: Sender<Event>,
     cover_tx: Sender<u32>,

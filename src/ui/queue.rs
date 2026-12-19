@@ -97,13 +97,7 @@ impl Studio {
                             .w_full()
                             .h(px(4.))
                             .rounded_full()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(frac.clamp(0., 1.)))
-                                    .rounded_full()
-                                    .bg(rgb(PINK)),
-                            ),
+                            .child(motion::fill_bar(("transfer", index), frac, PINK)),
                     )
                 }),
         );
@@ -155,7 +149,10 @@ impl Studio {
                 )),
             );
         }
-        div().h(px(96.)).px(px(23.)).child(item)
+        div()
+            .h(px(96.))
+            .px(px(23.))
+            .child(motion::enter(("job", index), item, 5., 0))
     }
 
     fn manual_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -218,7 +215,8 @@ impl Studio {
                         button(("batch-mode", i))
                             .flex_1()
                             .h(px(31.))
-                            .bg(rgb(if selected { SOFT } else { CARD }))
+                            .bg(rgb(CARD))
+                            .child(motion::selection(selected, SOFT))
                             .text_color(rgb(if selected { ACCENT } else { MUTED }))
                             .child(mode)
                             .when(!busy, |el| {
@@ -251,8 +249,9 @@ impl Studio {
                             button(("scope", strict as usize))
                                 .flex_1()
                                 .h(px(31.))
+                                .bg(rgb(CARD))
+                                .child(motion::selection(selected, RAISED))
                                 .child(label)
-                                .bg(rgb(if selected { RAISED } else { CARD }))
                                 .text_color(rgb(if selected { INK } else { FAINT }))
                                 .tooltip(move |w, cx| {
                                     Tooltip::new(if strict {
@@ -487,8 +486,8 @@ impl Studio {
                                 button(("source", manual as usize))
                                     .flex_1()
                                     .h(px(31.))
+                                    .child(motion::selection(manual == self.bulk.manual, RAISED))
                                     .child(label)
-                                    .when(manual == self.bulk.manual, |b| b.bg(rgb(RAISED)))
                                     .when(manual != self.bulk.manual, |b| b.text_color(rgb(FAINT)))
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if s.bulk.scan.is_none() {
@@ -499,11 +498,16 @@ impl Studio {
                             }),
                     ),
             )
-            .child(if self.bulk.manual {
-                self.manual_settings(cx)
-            } else {
-                self.date_settings(cx)
-            })
+            .child(motion::enter(
+                ("batch-form", self.bulk.manual as usize),
+                if self.bulk.manual {
+                    self.manual_settings(cx)
+                } else {
+                    self.date_settings(cx)
+                },
+                6.,
+                0,
+            ))
             .child(rule())
             .child(
                 button("queue-library")
