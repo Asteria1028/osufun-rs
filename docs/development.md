@@ -34,7 +34,7 @@ cargo build --release --locked
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-cargo test --locked --features ui-tests ui_tests
+cargo test --locked --features ui-tests
 cargo test --locked live_search -- --ignored
 cargo test --locked live_preview -- --ignored
 ```
@@ -49,9 +49,15 @@ UI 测试使用 GPUI Kit 的内存窗口，覆盖两种尺寸的首次引导、�
 
 在安装了 lazer 的本机，可执行 `cargo test --locked local_library -- --ignored --nocapture` 验证实际目录和有效 SID 数量。将 `OSUFUN_TEST_CONFIG` 环境变量指向含 `client_id` 和 `client_secret` 的 API v2 JSON 文件后，执行 `cargo test --locked live_check -- --ignored --nocapture` 可进行只读查缺测试。可通过 `OSUFUN_TEST_SINCE` 设置测试起始日期。无需真实凭据即可用 `cargo test --locked batch::` 验证模拟授权、令牌续期、游标分页和时间范围。
 
+### 图片内存测试
+
+运行 `cargo test --locked --features ui-tests studio::images` 可验证可见图片优先保留、预览与成绩背景复用、过期解码结果丢弃、动态头像逐帧统计、手动释放和最小化回收。测试使用临时文件和合成图片。
+
 ### 曲库清理测试
 
-`cargo test --locked --features ui-tests cleanup` 覆盖严格星级边界、保护选项、组合过滤、勾选与取消确认。安装了兼容的 lazer 并完全退出游戏后，运行 `cargo test --locked isolated_lazer_cleanup -- --ignored --nocapture` 可在临时目录用本机数据库的副本验证整套标记、过期快照和占用拦截，以及逐字节撤销。该测试需要至少三套符合条件的谱面，不会提交到实际曲库。
+`cargo test --locked --features ui-tests cleanup` 覆盖严格星级边界、保护选项、组合过滤、勾选与取消确认、扫描数据完整性和离开页面后的快照释放。运行 `cargo test --locked library_filter_metadata -- --ignored --nocapture` 可只读检查本机曲库中能统计文件大小的谱面集数量。
+
+安装了兼容的 lazer 并完全退出游戏后，运行 `cargo test --locked isolated_lazer_cleanup -- --ignored --nocapture` 可在临时目录用本机数据库的副本验证整套标记、过期快照、文件大小变更和数据库占用拦截，以及逐字节撤销。该测试需要至少三套符合条件的谱面，不会提交到实际曲库。
 
 ## 接口与资源
 
