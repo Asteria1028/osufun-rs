@@ -1,6 +1,6 @@
 #Requires -Version 7.0
 # Build the portable ZIP or a per-user installer from an explicit file list.
-param([switch]$Installer, [string]$NsisPath)
+param([switch]$Installer, [switch]$AlsoZip, [string]$NsisPath)
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $originalFlags = $env:CARGO_ENCODED_RUSTFLAGS
@@ -97,7 +97,9 @@ try {
     $exe = Join-Path $release 'osufun.exe'
     if ($Installer) {
         & "$PSScriptRoot/installer/build.ps1" -Version $version -Payload $release -NsisPath $NsisPath
-        return
+        if (!$AlsoZip) { return }
+        # CI ships the same static-CRT executable in both Windows packages.
+        $bundle = Join-Path $PWD.Path "target/release/osufun-$version-windows-x64.zip"
     }
     $include = @($exe, 'README.md', "osuFun-$version-使用说明.txt", 'LICENSE-LUCIDE', $notices)
     Compress-Archive -LiteralPath $include -DestinationPath $bundle -CompressionLevel Optimal -Force

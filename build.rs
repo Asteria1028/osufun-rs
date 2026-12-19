@@ -46,12 +46,16 @@ fn main() {
                 None
             }
         };
+        println!("cargo:rerun-if-env-changed=OSUFUN_REQUIRE_ADAPTERS");
+        let required = std::env::var_os("OSUFUN_REQUIRE_ADAPTERS").is_some();
         if !build_adapter("LazerLibrary", "lazer_library", root.as_deref()) {
+            assert!(!required, "Release requires the lazer library adapter");
             println!(
                 "cargo:warning=Building without lazer library management (osu!lazer and .NET 10 SDK required)"
             );
         }
         if !build_adapter("LazerPerformance", "lazer_calculator", root.as_deref()) {
+            assert!(!required, "Release requires the official ruleset adapter");
             println!(
                 "cargo:warning=Building with Rust PP only (osu!lazer and .NET 10 SDK required for official calculator)"
             );
