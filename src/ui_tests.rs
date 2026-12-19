@@ -75,6 +75,104 @@ fn preview_mod_ratings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn cleanup_preview_selection_and_cancel(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let tmp = tempfile::tempdir().unwrap();
+    for (width, height) in [(930., 600.), (1410., 890.)] {
+        let mut view = None;
+        let handle = cx.open_window(size(px(width), px(height)), |window, cx| {
+            let mut lib = Library {
+                dir: tmp.path().into(),
+                data_dir: Some(tmp.path().join("missing")),
+                lazer: None,
+                ..Default::default()
+            };
+            lib.settings.animations = false;
+            let content = cx.new(|cx| {
+                let mut s = Studio::from_library(window, cx, Ok(lib), false);
+                s.library.settings.onboarded = true;
+                s.tab = Tab::Cleanup;
+                s.cleanup.snapshot = Some(std::sync::Arc::new(crate::lazer::cleanup::fixture()));
+                s.cleanup.favorites.insert(10);
+                s.cleanup.refilter();
+                s
+            });
+            view = Some(content.clone());
+            Root::new(content, window, cx)
+        });
+        let view = view.unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).cleanup.rows, vec![0, 1]);
+            let first = window.find(("tab", 0usize)).bounds();
+            let last = window.find(("tab", 5usize));
+            assert!(last.visible() && first.bottom() < last.bounds().top());
+            assert!(last.bounds().right() <= px(200.) && last.bounds().bottom() <= px(height));
+            let close = window.find("close");
+            assert!(close.visible() && close.bounds().right() <= px(width));
+            window.hover("close", cx);
+            let theme = gpui_kit::component::Theme::global(cx);
+            assert_eq!(theme.danger_foreground.to_rgb(), gpui_kit::rgb(0xffffff));
+            assert!(theme.danger.to_rgb().g < 0.3);
+            assert!(window.find("open-settings").bounds().right() <= px(width));
+            assert!(window.find("delete-maps").bounds().bottom() <= px(height));
+            window.click("delete-maps", cx);
+            assert!(view.read(cx).hub.confirmed.is_none());
+            window.click(("cleanup-item", 0usize), cx);
+            assert_eq!(view.read(cx).cleanup.selected.len(), 1);
+            window.click(("clean-mode", 1usize), cx);
+            assert!(view.read(cx).cleanup.selected.is_empty());
+            assert_eq!(view.read(cx).cleanup.rows, vec![0]);
+            window.click("clean-reset", cx);
+            window.click("select-all-maps", cx);
+            assert_eq!(view.read(cx).cleanup.selected.len(), 2);
+            window.click("delete-maps", cx);
+            assert!(matches!(
+                view.read(cx).hub.confirmed,
+                Some(crate::studio::Confirm::RemoveMaps)
+            ));
+            assert!(window.find("accept-confirm").visible());
+            window.press("escape", cx);
+            assert!(view.read(cx).hub.confirmed.is_none());
+            window.click(("filter-group", 1usize), cx);
+            assert_eq!(view.read(cx).cleanup.selected.len(), 2);
+            if width > 1000. {
+                window.click(("clean-media", 1usize), cx);
+                assert_eq!(view.read(cx).cleanup.rows, vec![1]);
+                assert!(view.read(cx).cleanup.selected.is_empty());
+                assert!(window.find("filter-summary").visible());
+                window.click(("filter-group", 0usize), cx);
+                assert!(window.find("filter-summary").visible());
+                window.click("clean-reset", cx);
+                assert_eq!(view.read(cx).cleanup.rows, vec![0, 1]);
+            }
+            window.click(("star-direction", 1usize), cx);
+            assert!(view.read(cx).cleanup.filter.above);
+            window.click(("star-direction", 0usize), cx);
+            window.click(("limit", 0usize), cx);
+            assert!(view.read(cx).cleanup.selected.is_empty());
+            assert_eq!(view.read(cx).cleanup.rows, vec![0]);
+            view.update(cx, |s, cx| {
+                s.tab = Tab::Profile;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let refresh = window.find("refresh-profile");
+            assert!(
+                refresh.visible() && refresh.bounds().right() <= px(width),
+                "{width} {refresh:?}"
+            );
+            window.click(("tab", 2usize), cx);
+            assert!(view.read(cx).tab == Tab::Downloads);
+            window.remove_window();
+        })
+        .unwrap();
+        drop(view);
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
 fn settings_and_onboarding(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let temp = tempfile::tempdir().unwrap();
