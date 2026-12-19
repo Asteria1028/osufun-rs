@@ -5,6 +5,11 @@ use std::{
     process::{Command, Stdio},
 };
 use tempfile::TempDir;
+
+pub fn rules_dir(temp: &TempDir) -> PathBuf {
+    temp.path().join("image/usr/bin")
+}
+
 fn squash_offset(mut file: fs::File) -> Option<u64> {
     let mut elf = [0; 64];
     file.read_exact(&mut elf).ok()?;
@@ -38,13 +43,14 @@ pub fn unpack(path: &Path) -> Option<(PathBuf, TempDir)> {
         ])
         .arg(offset.to_string())
         .arg("-d")
-        .arg(temp.path())
+        // Older unsquashfs versions require a destination that doesn't exist.
+        .arg(temp.path().join("image"))
         .arg(path)
         .args(["usr/bin/*.dll", "usr/bin/librealm-wrappers.so"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .ok()?;
-    let root = temp.path().join("usr/bin");
+    let root = rules_dir(&temp);
     (status.success() && root.join("osu.Game.dll").is_file()).then_some((root, temp))
 }

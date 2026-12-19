@@ -47,7 +47,7 @@ fn extract(path: &Path) -> Option<Rules> {
         && cached == &id
     {
         return Some(Rules {
-            path: temp.path().join("usr/bin"),
+            path: super::appimage::rules_dir(temp),
             _image: Some(temp.clone()),
         });
     }
