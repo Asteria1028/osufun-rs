@@ -13,7 +13,7 @@ cargo build --release --locked
 
 发布版位于 `target\release\osufun.exe`，图标资源已嵌入。项目使用 [GPUI Kit](https://docs.rs/gpui-kit/) 的原生窗口、输入、图标和滚动组件。预览画布在 `src/playfield.rs`，解析、播放和 Mods 在 `src/preview.rs`，队列与文件处理在 `src/download.rs` 和 `src/studio.rs`。
 
-构建包含官方计算器的版本还需安装 .NET 10 SDK 和 osu!lazer。默认从 `%LOCALAPPDATA%\osulazer\current` 引用官方程序集，构建时可用 `OSUFUN_LAZER_ROOT` 指定包含 `osu.Game.dll` 的目录。构建脚本编译 `tools/LazerPerformance`，仅嵌入自有适配程序和运行时配置。缺少这些构建依赖时会生成使用 Rust 估算的版本。
+构建包含官方计算器和曲库清理组件的版本还需安装 .NET 10 SDK 和 osu!lazer。默认从 `%LOCALAPPDATA%\osulazer\current` 引用官方程序集，构建时可用 `OSUFUN_LAZER_ROOT` 指定包含 `osu.Game.dll` 的目录。构建脚本编译 `tools/LazerPerformance` 和 `tools/LazerLibrary`，仅嵌入自有适配程序和运行时配置。缺少这些构建依赖时会生成使用 Rust 估算的版本，曲库清理需要单独的 .NET 组件。
 
 ## 打包
 
@@ -48,6 +48,10 @@ UI 测试使用 GPUI Kit 的内存窗口，覆盖两种尺寸的首次引导、�
 普通单元测试会在临时目录验证本机成绩保存、刷新、去重、离线计算和错误版本拒绝。运行 `cargo test --locked local_recent_scores -- --ignored --nocapture` 可只读验证实际成绩和本机 PP。运行 `cargo test --locked local_score_modes -- --ignored --nocapture` 可检查四个模式与官网缓存的合并结果。
 
 在安装了 lazer 的本机，可执行 `cargo test --locked local_library -- --ignored --nocapture` 验证实际目录和有效 SID 数量。将 `OSUFUN_TEST_CONFIG` 环境变量指向含 `client_id` 和 `client_secret` 的 API v2 JSON 文件后，执行 `cargo test --locked live_check -- --ignored --nocapture` 可进行只读查缺测试。可通过 `OSUFUN_TEST_SINCE` 设置测试起始日期。无需真实凭据即可用 `cargo test --locked batch::` 验证模拟授权、令牌续期、游标分页和时间范围。
+
+### 曲库清理测试
+
+`cargo test --locked --features ui-tests cleanup` 覆盖严格星级边界、保护选项、组合过滤、勾选与取消确认。安装了兼容的 lazer 并完全退出游戏后，运行 `cargo test --locked isolated_lazer_cleanup -- --ignored --nocapture` 可在临时目录用本机数据库的副本验证整套标记、过期快照和占用拦截，以及逐字节撤销。该测试需要至少三套符合条件的谱面，不会提交到实际曲库。
 
 ## 接口与资源
 
