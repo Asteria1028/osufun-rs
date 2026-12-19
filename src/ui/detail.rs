@@ -1,0 +1,390 @@
+use super::library::mode_icon;
+use super::*;
+use crate::api::Difficulty;
+use crate::download::import::ImportState;
+
+fn metric(i: I, value: String, name: &'static str) -> Div {
+    col()
+        .flex_1()
+        .items_center()
+        .gap(px(3.))
+        .child(
+            row()
+                .gap(px(5.))
+                .child(icon(i, 14., FAINT))
+                .child(text(name, 12., MUTED)),
+        )
+        .child(strong(value, 17., INK))
+}
+
+pub(super) fn stats(diff: &Difficulty, bpm: f32) -> Div {
+    let star = stars(diff.star);
+    col()
+        .gap(px(13.))
+        .flex_shrink_0()
+        .child(
+            row()
+                .child(metric(I::Clock, timer(diff.length), "时长"))
+                .child(divider())
+                .child(metric(I::Activity, format!("{bpm:.0}"), "BPM"))
+                .child(divider())
+                .child(metric(
+                    I::Zap,
+                    if diff.maxcombo == 0 {
+                        "—".into()
+                    } else {
+                        format!("{}×", diff.maxcombo)
+                    },
+                    "连击",
+                )),
+        )
+        .child(
+            row().gap(px(13.)).children(
+                [
+                    ("CS", diff.cs),
+                    ("AR", diff.ar),
+                    ("OD", diff.od),
+                    ("HP", diff.hp),
+                ]
+                .into_iter()
+                .map(|(name, val)| {
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(text(name, 12., MUTED))
+                                .child(strong(format!("{val:.1}"), 12., INK)),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(rgb(RAISED))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded_full()
+                                        .bg(rgb(star))
+                                        .w(relative((val / 10.).clamp(0., 1.))),
+                                ),
+                        )
+                }),
+            ),
+        )
+}
+
+impl Studio {
+    fn hero(&self, map: &Set, height: f32) -> Div {
+        let url = map.link();
+        let sid = map.sid;
+        let label = self
+            .inspector()
+            .detail
+            .as_ref()
+            .map(|d| d.source.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        div()
+            .h(px(height))
+            .relative()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(self.cover(sid, 0., 0.))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.,
+                linear_color_stop(rgba(0x18192118), 0.),
+                linear_color_stop(rgb(PANEL), 0.97),
+            )))
+            .child(
+                row()
+                    .absolute()
+                    .top(px(16.))
+                    .left(px(18.))
+                    .right(px(18.))
+                    .child(status(map))
+                    .child(space())
+                    .child(
+                        button("web")
+                            .bg(rgba(0x0a0b14ba))
+                            .h(px(27.))
+                            .px(px(9.))
+                            .gap(px(6.))
+                            .child(strong(format!("#{sid}"), 11.5, INK))
+                            .child(icon(I::ExternalLink, 12., INK))
+                            .tooltip(|w, cx| Tooltip::new("在 osu! 官网打开").build(w, cx))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    ),
+            )
+            .child(
+                col()
+                    .absolute()
+                    .bottom(px(3.))
+                    .left(px(20.))
+                    .right(px(20.))
+                    .gap(px(2.))
+                    .child(
+                        strong(map.title.clone(), 23., INK)
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
+                            .id("full-title")
+                            .tooltip({
+                                let title = map.title.clone();
+                                move |w, cx| Tooltip::new(title.clone()).build(w, cx)
+                            }),
+                    )
+                    .child(text(map.artist.clone(), 14., INK).truncate())
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .mt(px(5.))
+                            .child(icon(I::PenTool, 13., MUTED))
+                            .child(text(map.creator.clone(), 12.5, MUTED).truncate())
+                            .when(!label.is_empty(), |el| {
+                                el.child(
+                                    text(format!(" · {label}"), 12., FAINT).flex_1().truncate(),
+                                )
+                            }),
+                    ),
+            )
+    }
+
+    fn main_actions(&self, map: &Set, cx: &mut Context<Self>) -> Div {
+        let m = map.clone();
+        let favorite = map.clone();
+        let fav = self.library.favorites.iter().any(|f| f.sid == map.sid);
+        let link = map.link();
+        let path = self.library.kind.path(&self.library.dir, map.sid);
+        let job = self.library.jobs.iter().find(|j| j.path == path);
+        let done = job.is_some_and(|j| j.status == Status::Done);
+        let label = if job.is_some_and(|j| j.import == ImportState::InLibrary) {
+            "已入库"
+        } else if done {
+            "已下载"
+        } else if job.is_some_and(|j| j.active()) {
+            "队列中"
+        } else {
+            "下载"
+        };
+        let dl = button_base("download")
+            .flex_1()
+            .h(px(42.))
+            .rounded_r_none()
+            .bg(rgb(PINK))
+            .text_color(rgb(0x280f1e))
+            .hover(|s| s.bg(rgb(ACCENT)))
+            .child(Icon::new(if done { I::Check } else { I::Download }).size(px(16.)))
+            .child(label)
+            .on_click(cx.listener(move |s, _, w, cx| {
+                w.focus(&s.focus, cx);
+                if label == "下载" {
+                    s.enqueue(vec![m.clone()], cx)
+                } else {
+                    s.navigate(Tab::Downloads, cx)
+                }
+            }));
+        let kind = button_base("kind")
+            .h(px(42.))
+            .w(px(31.))
+            .rounded_l_none()
+            .bg(rgb(0xf05891))
+            .child(icon(I::ChevronDown, 15., 0x280f1e))
+            .hover(|s| s.bg(rgb(ACCENT)))
+            .tooltip(|w, cx| Tooltip::new("选择下载版本").build(w, cx))
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.show_options = !s.show_options;
+                cx.notify();
+            }));
+        col()
+            .gap(px(9.))
+            .flex_shrink_0()
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(
+                        action("preview", I::Play, "预览", false)
+                            .h(px(42.))
+                            .flex_1()
+                            .px(px(6.))
+                            .bg(rgb(SOFT))
+                            .text_color(rgb(ACCENT))
+                            .when(self.diff().is_none(), |b| b.opacity(0.48))
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus, cx);
+                                s.open_preview(cx)
+                            })),
+                    )
+                    .child(row().flex_1().min_w(px(104.)).child(dl).child(kind))
+                    .child(
+                        tool("heart", I::Heart, if fav { "移出收藏" } else { "加入收藏" })
+                            .size(px(40.))
+                            .bg(rgb(if fav { SOFT } else { RAISED }))
+                            .when(fav, |b| b.text_color(rgb(PINK)))
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| s.favorite(favorite.clone(), cx)),
+                            ),
+                    )
+                    .child(
+                        tool("share", I::Share2, "复制谱面集链接")
+                            .size(px(40.))
+                            .bg(rgb(RAISED))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                                s.message("已复制 osu! 谱面集链接", cx);
+                            })),
+                    ),
+            )
+            .when(self.show_options, |el| el.child(self.packages(cx)))
+    }
+
+    pub(super) fn difficulties(&self, cx: &mut Context<Self>) -> Div {
+        let Some(detail) = &self.inspector().detail else {
+            return div();
+        };
+        let entries = detail.bid_data.iter().enumerate().map(|(index, diff)| {
+            let on = index == self.inspector().difficulty;
+            let hex = stars(diff.star);
+            let tooltip = format!(
+                "{} · {}  |  圆圈 {}  滑条 {}  转盘 {}",
+                diff.mode_name(),
+                diff.version,
+                diff.circles,
+                diff.sliders,
+                diff.spinners
+            );
+            row()
+                .id(("difficulty", index))
+                .gap(px(9.))
+                .h(px(43.))
+                .px(px(10.))
+                .flex_shrink_0()
+                .border_1()
+                .border_color(if on {
+                    rgba(0xff669962)
+                } else {
+                    transparent_black().into()
+                })
+                .bg(rgb(if on { SOFT } else { CARD }))
+                .rounded(px(9.))
+                .cursor_pointer()
+                .when(!on, |el| el.hover(|s| s.bg(rgb(RAISED))))
+                .child(icon(
+                    mode_icon(diff.mode),
+                    16.,
+                    if on { ACCENT } else { MUTED },
+                ))
+                .child(
+                    strong(diff.version.clone(), 13., if on { INK } else { 0xd0d1df })
+                        .flex_1()
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .px(px(7.))
+                        .h(px(23.))
+                        .rounded(px(6.))
+                        .bg(rgba(0x0a0b1580))
+                        .child(icon(I::Star, 12., hex))
+                        .child(strong(format!("{:.2}", diff.star), 12., hex)),
+                )
+                .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    w.focus(&s.focus, cx);
+                    if s.inspector().difficulty != index {
+                        s.inspector_mut(s.tab).difficulty = index;
+
+                        if s.preview {
+                            s.open_preview(cx)
+                        }
+                        cx.notify();
+                    }
+                }))
+        });
+        col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(11.))
+            .child(
+                row()
+                    .gap(px(9.))
+                    .child(strong("难度选择", 15., INK))
+                    .child(
+                        strong(detail.bid_data.len().to_string(), 12., MUTED)
+                            .bg(rgb(RAISED))
+                            .rounded(px(6.))
+                            .px(px(7.)),
+                    )
+                    .child(space())
+                    .child(text("星级 ↓", 12., FAINT)),
+            )
+            .child(
+                scroll_frame(
+                    "difficulty-bar",
+                    &self.inspector().scroll,
+                    col()
+                        .id("diff-list")
+                        .gap(px(6.))
+                        .pb(px(16.))
+                        .pr(px(15.))
+                        .size_full()
+                        .overflow_y_scroll()
+                        .lock_scroll_axis()
+                        .track_scroll(&self.inspector().scroll)
+                        .children(entries),
+                )
+                .mr(px(-15.)),
+            )
+    }
+
+    pub(super) fn detail_pane(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let pane = col()
+            .w(px(width))
+            .flex_shrink_0()
+            .bg(rgb(PANEL))
+            .border_l_1()
+            .border_color(rgb(LINE));
+        let Some(map) = self.inspector().selected.as_ref() else {
+            return pane.justify_center().child(empty(
+                I::Disc3,
+                "谱面详情",
+                "选择一张谱面以查看难度和预览",
+            ));
+        };
+        let compact = height < 730.;
+        let gap = if compact { 11. } else { 18. };
+        let mut main = col()
+            .flex_1()
+            .min_h_0()
+            .px(px(19.))
+            .gap(px(gap))
+            .pt(px(gap))
+            .child(self.main_actions(map, cx));
+        if let Some(d) = self.diff() {
+            main = main
+                .child(stats(d, self.inspector().detail.as_ref().unwrap().bpm))
+                .child(rule())
+                .child(self.difficulties(cx));
+        } else if let Some(error) = &self.inspector().detail_error {
+            let m = map.clone();
+            main = main.child(
+                empty(I::CloudOff, "无法获取难度", error).flex_1().child(
+                    action("detail-retry", I::RefreshCw, "重试", false)
+                        .on_click(cx.listener(move |s, _, _, cx| s.select(m.clone(), cx))),
+                ),
+            );
+        } else {
+            main = main.child(loading("读取难度…").flex_1());
+        }
+        pane.child(fade(
+            ("detail", map.sid as usize),
+            col()
+                .size_full()
+                .child(self.hero(map, ((height - 64.) * 0.265).clamp(143., 244.)))
+                .child(main),
+        ))
+    }
+}

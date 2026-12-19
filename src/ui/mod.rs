@@ -1,0 +1,525 @@
+mod detail;
+mod library;
+mod speed;
+mod viewer;
+
+use crate::{
+    api::{self, MODES, Set},
+    download::{Package, Status},
+    studio::{Studio, Tab},
+};
+use gpui_kit::{
+    assets::IconName as I,
+    component::{
+        Icon, InteractiveElementExt, TitleBar,
+        input::{Input, Textarea},
+        scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode},
+        spinner::Spinner,
+        tooltip::Tooltip,
+    },
+    prelude::FluentBuilder,
+    *,
+};
+use std::time::Duration;
+
+pub const BG: u32 = 0x101117;
+pub const PINK: u32 = 0xff6699;
+const ACCENT: u32 = 0xff80ac;
+const SOFT: u32 = 0x432439;
+const PANEL: u32 = 0x181921;
+const CARD: u32 = 0x20212c;
+const RAISED: u32 = 0x2a2c39;
+const HOVER: u32 = 0x353744;
+const LINE: u32 = 0x30313f;
+const INK: u32 = 0xf5f5fc;
+const MUTED: u32 = 0xabb0c4;
+const FAINT: u32 = 0x878ca4;
+const MINT: u32 = 0x6ee5c4;
+const GOLD: u32 = 0xffcd78;
+const BLUE: u32 = 0x68cdff;
+const LILAC: u32 = 0xc5a4ff;
+
+// Settings are applied once per GPUI frame. Keep the playfield and cover
+// textures in their original colours. The app owns one window.
+thread_local! {static LOOK:std::cell::Cell<(usize,usize,bool)>=const {std::cell::Cell::new((0,0,true))};}
+const COLORS: [[u32; 3]; 4] = [
+    [PINK, ACCENT, SOFT],
+    [0x9b87ff, 0xc2afff, 0x352951],
+    [0x42cfa9, 0x7be4c6, 0x173d38],
+    [0x60afff, 0x94cdff, 0x1c3653],
+];
+fn rgb(hex: u32) -> Rgba {
+    let (theme, accent, _) = LOOK.get();
+    let colors = COLORS[accent];
+    let tone = match hex {
+        PINK => colors[0],
+        ACCENT => colors[1],
+        SOFT => colors[2],
+        BG => [BG, 0x0b1321, 0x111213][theme],
+        PANEL => [PANEL, 0x111e31, 0x1b1d20][theme],
+        CARD => [CARD, 0x17273d, 0x242629][theme],
+        RAISED => [RAISED, 0x22344c, 0x303336][theme],
+        LINE => [LINE, 0x29405d, 0x383a3d][theme],
+        HOVER => [HOVER, 0x2c4664, 0x424447][theme],
+        _ => hex,
+    };
+    gpui_kit::rgb(tone)
+}
+fn panel() -> Div {
+    col()
+        .min_w_0()
+        .rounded(px(15.))
+        .bg(rgb(PANEL))
+        .border_1()
+        .border_color(rgb(LINE))
+}
+fn bar_track(ratio: f32, color: u32, height: f32) -> Div {
+    div()
+        .h(px(height))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(rgb(RAISED))
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(ratio.clamp(0., 1.)))
+                .rounded_full()
+                .bg(rgb(color)),
+        )
+}
+fn caption(i: I, label: impl Into<SharedString>) -> Div {
+    row()
+        .gap(px(8.))
+        .child(icon(i, 16., ACCENT))
+        .child(strong(label, 14., INK))
+}
+
+fn row() -> Div {
+    div().flex().flex_row().items_center()
+}
+fn col() -> Div {
+    div().flex().flex_col()
+}
+
+// The bar must be a sibling of the viewport. As a child of the moving content
+// it would inherit the scroll offset and get clipped when dragged down.
+fn scroll_frame(
+    id: &'static str,
+    handle: &(impl ScrollbarHandle + Clone),
+    viewport: impl IntoElement,
+) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_hidden()
+        .child(viewport)
+        .child(
+            Scrollbar::vertical(handle)
+                .id(id)
+                .mode(ScrollbarMode::Always)
+                .styles(|s| {
+                    s.track(|t| {
+                        t.width(px(14.))
+                            .bg(transparent_black())
+                            .border_color(transparent_black())
+                    })
+                    .track_hover(|t| t.bg(transparent_black()))
+                    .track_active(|t| t.bg(transparent_black()))
+                    .thumb(|t| {
+                        t.bg(rgb(0x56596e))
+                            .width(px(6.))
+                            .radius(px(5.))
+                            .min_length(px(38.))
+                    })
+                    .thumb_hover(|t| t.bg(rgb(0x959ab0)).width(px(9.)))
+                    .thumb_active(|t| t.bg(rgb(PINK)).width(px(9.)))
+                }),
+        )
+}
+fn space() -> Div {
+    div().flex_1()
+}
+fn text(value: impl Into<SharedString>, sz: f32, hex: u32) -> Div {
+    div()
+        .text_size(px(sz))
+        .line_height(px(sz * 1.42))
+        .text_color(rgb(hex))
+        .child(value.into())
+}
+fn strong(value: impl Into<SharedString>, sz: f32, hex: u32) -> Div {
+    text(value, sz, hex).font_weight(FontWeight::SEMIBOLD)
+}
+fn icon(i: I, sz: f32, hex: u32) -> Icon {
+    Icon::new(i).size(px(sz)).text_color(rgb(hex))
+}
+fn fade<T: IntoElement + Styled + 'static>(id: impl Into<ElementId>, el: T) -> impl IntoElement {
+    if !LOOK.get().2 {
+        return el.into_any_element();
+    }
+    el.with_animation(
+        id,
+        Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+        |el, p| el.opacity(0.15 + 0.85 * p),
+    )
+    .into_any_element()
+}
+fn button(id: impl Into<ElementId>) -> Stateful<Div> {
+    button_base(id).hover(|s| s.bg(rgb(HOVER)))
+}
+fn button_base(id: impl Into<ElementId>) -> Stateful<Div> {
+    row()
+        .id(id)
+        .flex_shrink_0()
+        .justify_center()
+        .gap(px(7.))
+        .h(px(34.))
+        .rounded(px(9.))
+        .cursor_pointer()
+        .text_color(rgb(INK))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .active(|s| s.opacity(0.73))
+}
+fn action(
+    id: impl Into<ElementId>,
+    i: I,
+    label: impl Into<SharedString>,
+    primary: bool,
+) -> Stateful<Div> {
+    button_base(id)
+        .hover(|s| s.bg(rgb(if primary { ACCENT } else { HOVER })))
+        .px(px(14.))
+        .when(primary, |b| b.bg(rgb(PINK)).text_color(rgb(0x250f1d)))
+        .when(!primary, |b| b.bg(rgb(RAISED)))
+        .child(Icon::new(i).size(px(16.)))
+        .child(label.into())
+}
+fn tool(id: impl Into<ElementId>, i: I, hint: &'static str) -> Stateful<Div> {
+    button(id)
+        .size(px(34.))
+        .text_color(rgb(MUTED))
+        .child(Icon::new(i).size(px(17.)))
+        .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+}
+fn rule() -> Div {
+    div().w_full().h(px(1.)).flex_shrink_0().bg(rgb(LINE))
+}
+fn divider() -> Div {
+    div().h(px(19.)).w(px(1.)).bg(rgb(LINE)).flex_shrink_0()
+}
+fn timer(s: u32) -> String {
+    format!("{}:{:02}", s / 60, s % 60)
+}
+fn count(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1e6)
+    } else if n >= 1000 {
+        format!("{:.1}K", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+fn stars(v: f32) -> u32 {
+    match v {
+        n if n < 2. => 0x73b8ff,
+        n if n < 3. => MINT,
+        n if n < 4. => GOLD,
+        n if n < 5.5 => 0xff9161,
+        n if n < 6.5 => 0xff699a,
+        _ => 0xbc97ff,
+    }
+}
+fn status(map: &Set) -> Div {
+    let hex = match map.approved {
+        1 | 2 => MINT,
+        3 => 0x80c6ff,
+        4 => ACCENT,
+        _ => GOLD,
+    };
+    row()
+        .gap(px(5.))
+        .bg(rgba(0x0c101bdc))
+        .rounded(px(6.))
+        .px(px(8.))
+        .h(px(22.))
+        .child(div().size(px(5.)).rounded_full().bg(rgb(hex)))
+        .child(strong(map.status(), 11., hex))
+}
+fn loading(msg: impl Into<SharedString>) -> Div {
+    row()
+        .size_full()
+        .justify_center()
+        .gap(px(10.))
+        .child(Spinner::new().color(rgb(PINK).into()))
+        .child(text(msg, 14., MUTED))
+}
+fn empty(i: I, title: &str, msg: &str) -> Div {
+    col()
+        .items_center()
+        .justify_center()
+        .gap(px(10.))
+        .px(px(30.))
+        .child(icon(i, 32., FAINT))
+        .child(strong(title.to_owned(), 17., INK))
+        .child(
+            text(msg.to_owned(), 13., MUTED)
+                .max_w(px(480.))
+                .text_center(),
+        )
+}
+fn logo() -> Div {
+    row()
+        .gap(px(10.))
+        .child(
+            row()
+                .size(px(34.))
+                .rounded_full()
+                .justify_center()
+                .gap(px(2.5))
+                .bg(linear_gradient(
+                    150.,
+                    linear_color_stop(rgb(0xff8caa), 0.),
+                    linear_color_stop(rgb(0xe8478b), 1.),
+                ))
+                .children(
+                    [8., 15., 21., 12.]
+                        .into_iter()
+                        .map(|h| div().h(px(h)).w(px(3.)).bg(rgb(0xffffff)).rounded_full()),
+                ),
+        )
+        .child(
+            row()
+                .child(strong("osu!", 23., INK).font_weight(FontWeight::BOLD))
+                .child(strong("fun", 23., PINK).font_weight(FontWeight::BOLD)),
+        )
+}
+
+impl Studio {
+    fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.tab == Tab::Welcome || !self.library.settings.onboarded {
+            return TitleBar::new()
+                .h(px(64.))
+                .pl(px(24.))
+                .bg(rgb(PANEL))
+                .border_color(rgb(LINE))
+                .child(logo())
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .mr(px(16.))
+                        .child(text("首次设置", 13., MUTED))
+                        .child(
+                            button("guide-skip")
+                                .occlude()
+                                .px(px(14.))
+                                .bg(rgb(CARD))
+                                .child("跳过引导")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    w.focus(&s.focus, cx);
+                                    s.finish_guide(cx)
+                                })),
+                        ),
+                );
+        }
+        let active = self.library.jobs.iter().filter(|j| j.active()).count();
+        let nav = [
+            (Tab::Discover, I::Compass, "发现谱面"),
+            (Tab::Favorites, I::Heart, "我的收藏"),
+            (Tab::Downloads, I::Download, "下载队列"),
+            (Tab::Profile, I::UserRound, "个人数据"),
+            (Tab::Speed, I::Keyboard, "手速测试"),
+        ];
+        let tabs = nav.into_iter().enumerate().map(|(index, (tab, i, label))| {
+            let selected = self.tab == tab && !self.preview;
+            let color = if selected { PINK } else { MUTED };
+            row()
+                .id(("tab", index))
+                .h_full()
+                .relative()
+                .px(px(if width < 1160. {
+                    10.
+                } else if width < 1310. {
+                    12.
+                } else {
+                    16.
+                }))
+                .gap(px(7.))
+                .cursor_pointer()
+                .occlude()
+                .hover(|s| s.bg(rgb(CARD)))
+                .when(width >= 1160., |el| el.child(icon(i, 17., color)))
+                .child(strong(label, 14., color))
+                .when(tab == Tab::Downloads && active > 0, |el| {
+                    el.child(
+                        strong(active.to_string(), 11., INK)
+                            .rounded_full()
+                            .bg(rgb(SOFT))
+                            .px(px(6.)),
+                    )
+                })
+                .when(selected, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left(px(12.))
+                            .right(px(12.))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(rgb(PINK)),
+                    )
+                })
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.navigate(tab, cx)
+                }))
+        });
+        let search = row()
+            .occlude()
+            .w(px((width * 0.275)
+                .min(width - if width >= 1160. { 982. } else { 775. })
+                .clamp(138., 405.)))
+            .h(px(37.))
+            .rounded(px(10.))
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(LINE))
+            .px(px(12.))
+            .gap(px(6.))
+            .child(icon(I::Search, 16., MUTED))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.search).appearance(false).cleanable(true)),
+            )
+            .when(width > 1250., |el| {
+                el.child(
+                    text(
+                        format!(
+                            "Ctrl {}",
+                            speed::key_label(&self.library.settings.shortcuts[0])
+                        ),
+                        11.,
+                        MUTED,
+                    )
+                    .bg(rgb(RAISED))
+                    .rounded(px(4.))
+                    .px(px(6.))
+                    .py(px(2.)),
+                )
+            });
+        TitleBar::new()
+            .h(px(64.))
+            .pl(px(if width < 1080. { 14. } else { 24. }))
+            .bg(rgb(PANEL))
+            .border_color(rgb(LINE))
+            .child(
+                row()
+                    .h_full()
+                    .gap(px(if width < 1190. { 12. } else { 21. }))
+                    .child(logo())
+                    .child(divider())
+                    .child(row().h_full().children(tabs)),
+            )
+            .child(
+                row()
+                    .gap(px(if width < 1080. { 6. } else { 11. }))
+                    .mr(px(10.))
+                    .child(search)
+                    .child(
+                        tool("open-settings", I::Settings, "设置中心")
+                            .occlude()
+                            .when(self.tab == Tab::Settings, |b| {
+                                b.bg(rgb(SOFT)).text_color(rgb(ACCENT))
+                            })
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus, cx);
+                                if s.tab == Tab::Settings {
+                                    s.leave_settings(cx)
+                                } else {
+                                    s.settings_page(s.hub.section, cx)
+                                }
+                            }))
+                            .test_support(),
+                    )
+                    .child(divider()),
+            )
+    }
+
+    fn cover(&self, sid: u32, top: f32, bottom: f32) -> Div {
+        let colors = [0x342042, 0x1b4457, 0x48334b, 0x25284e, 0x284050];
+        div()
+            .absolute()
+            .inset_0()
+            .rounded_t(px(top))
+            .rounded_b(px(bottom))
+            .overflow_hidden()
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(rgb(colors[sid as usize % colors.len()]), 0.),
+                linear_color_stop(rgb(CARD), 1.),
+            ))
+            .child(
+                row()
+                    .size_full()
+                    .justify_center()
+                    .child(icon(I::Music2, 32., FAINT)),
+            )
+            .when_some(self.covers.get(&sid).cloned(), |el, p| {
+                el.child(fade(
+                    ("art", sid as usize),
+                    div().absolute().inset_0().child(
+                        img(p)
+                            .size_full()
+                            .rounded_t(px(top))
+                            .rounded_b(px(bottom))
+                            .object_fit(ObjectFit::Cover),
+                    ),
+                ))
+            })
+    }
+
+    fn packages(&self, cx: &mut Context<Self>) -> Div {
+        row()
+            .gap(px(4.))
+            .rounded(px(9.))
+            .p(px(4.))
+            .bg(rgb(BG))
+            .children(
+                Package::OPTIONS
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, kind)| {
+                        let on = if self.tab == Tab::Downloads {
+                            self.bulk.kind
+                        } else {
+                            self.library.kind
+                        } == kind;
+                        button(("package", index))
+                            .flex_1()
+                            .h(px(30.))
+                            .child(kind.title())
+                            .text_color(rgb(if on { ACCENT } else { MUTED }))
+                            .when(on, |b| b.bg(rgb(SOFT)))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if s.bulk.scan.is_some() {
+                                    return;
+                                }
+                                s.bulk.summary = None;
+                                s.bulk.kind = kind;
+                                if s.tab != Tab::Downloads {
+                                    s.library.kind = kind;
+                                    s.save(cx)
+                                }
+                                s.show_options = false;
+                                cx.notify();
+                            }))
+                            .test_support()
+                    }),
+            )
+    }
+}

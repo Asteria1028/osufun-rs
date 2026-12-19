@@ -1,0 +1,335 @@
+use super::*;
+use crate::{
+    playfield,
+    preview::{Mods, Player},
+};
+use std::{cell::Cell, rc::Rc};
+
+fn timeline(player: &Player, cx: &mut Context<Studio>) -> Stateful<Div> {
+    let chart = player.media.chart.clone();
+    let progress = player.position / chart.duration;
+    let range = Rc::new(Cell::new((0., 1.)));
+    let click = range.clone();
+    div()
+        .id("timeline")
+        .flex_1()
+        .min_w_0()
+        .h(px(44.))
+        .cursor_pointer()
+        .child(
+            canvas(
+                move |b, _, _| {
+                    range.set((f32::from(b.left()), f32::from(b.size.width)));
+                },
+                move |b, _, window, _| {
+                    let step = b.size.width / chart.density.len() as f32;
+                    for (i, &level) in chart.density.iter().enumerate() {
+                        let h = px(4. + level * 31.);
+                        let left = b.left() + step * i as f32;
+                        let bg = if i as f32 / (chart.density.len() as f32) < progress {
+                            PINK
+                        } else {
+                            0x484c61
+                        };
+                        let area = Bounds::new(
+                            point(left, b.center().y - h / 2.),
+                            size((step - px(1.2)).max(px(1.)), h),
+                        );
+                        window.paint_quad(quad(
+                            area,
+                            px(1.6),
+                            rgb(bg),
+                            px(0.),
+                            transparent_black(),
+                            BorderStyle::default(),
+                        ));
+                    }
+                    let marker = point(b.left() + b.size.width * progress, b.top() + px(1.));
+                    window.paint_quad(fill(Bounds::new(marker, size(px(2.), px(42.))), rgb(INK)));
+                },
+            )
+            .size_full(),
+        )
+        .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+            let (x, width) = click.get();
+            let progress = ((f32::from(e.position().x) - x) / width.max(1.)).clamp(0., 1.);
+            if let Some(p) = &mut s.player {
+                p.seek(progress * p.media.chart.duration);
+                cx.notify();
+            }
+        }))
+}
+
+impl Studio {
+    fn controls(&self, p: &Player, cx: &mut Context<Self>) -> Div {
+        let play = if p.playing { I::Pause } else { I::Play };
+        row()
+            .px(px(22.))
+            .gap(px(13.))
+            .h(px(80.))
+            .flex_shrink_0()
+            .bg(rgb(PANEL))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(
+                tool("restart", I::RotateCcw, "从头播放").on_click(cx.listener(|s, _, _, cx| {
+                    if let Some(p) = &mut s.player {
+                        p.seek(0.);
+                        if !p.playing {
+                            p.toggle_play();
+                        }
+                        cx.notify();
+                    }
+                })),
+            )
+            .child(
+                tool("play", play, "播放 / 暂停")
+                    .size(px(42.))
+                    .rounded_full()
+                    .bg(rgb(PINK))
+                    .text_color(rgb(0x2c1020))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        if let Some(p) = &mut s.player {
+                            p.toggle_play();
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(strong(timer((p.position / 1000.) as u32), 13., INK).w(px(40.)))
+            .child(timeline(p, cx))
+            .child(text(
+                timer((p.media.chart.duration / 1000.) as u32),
+                13.,
+                MUTED,
+            ))
+            .child(
+                tool(
+                    "mute",
+                    if p.muted || !p.has_audio() {
+                        I::VolumeX
+                    } else {
+                        I::Volume2
+                    },
+                    if !p.has_audio() {
+                        "音轨或设备不可用，正在静音预览"
+                    } else {
+                        "切换静音"
+                    },
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if let Some(p) = &mut s.player {
+                        p.toggle_mute();
+                        s.muted = p.muted;
+                        cx.notify();
+                    }
+                })),
+            )
+    }
+
+    fn mods_panel(&self, cx: &mut Context<Self>) -> Div {
+        let buttons = Mods::OPTIONS.chunks(2).map(|pair| {
+            row()
+                .gap(px(8.))
+                .flex_shrink_0()
+                .children(pair.iter().map(|&(id, name)| {
+                    let on = self.mods.active(id);
+                    button(id)
+                        .flex_1()
+                        .justify_start()
+                        .px(px(10.))
+                        .gap(px(9.))
+                        .h(px(37.))
+                        .bg(rgb(if on { SOFT } else { CARD }))
+                        .border_1()
+                        .border_color(rgb(if on { PINK } else { LINE }))
+                        .child(strong(id, 13., if on { ACCENT } else { INK }))
+                        .child(text(name, 12., if on { INK } else { MUTED }))
+                        .on_click(cx.listener(move |s, _, _, cx| s.toggle_mod(id, cx)))
+                }))
+        });
+        col()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(
+                row().child(strong("Mods", 17., INK)).child(space()).child(
+                    button("reset-mods")
+                        .h(px(26.))
+                        .px(px(8.))
+                        .text_color(rgb(MUTED))
+                        .child("重置")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.mods = Mods::default();
+                            if let Some(p) = &mut s.player {
+                                p.set_mods(s.mods)
+                            }
+                            cx.notify();
+                        })),
+                ),
+            )
+            .children(buttons)
+    }
+
+    pub(super) fn viewer(&self, pane: f32, cx: &mut Context<Self>) -> Div {
+        let Some(map) = self.inspector().selected.as_ref() else {
+            return div();
+        };
+        let Some(diff) = self.diff() else {
+            return div();
+        };
+        let mut left = col()
+            .flex_1()
+            .min_w_0()
+            .child(
+                row()
+                    .px(px(18.))
+                    .h(px(60.))
+                    .flex_shrink_0()
+                    .gap(px(14.))
+                    .child(
+                        button("back")
+                            .px(px(10.))
+                            .child(icon(I::ArrowLeft, 18., INK))
+                            .child("返回")
+                            .tooltip(|w, cx| Tooltip::new("退出预览  Esc").build(w, cx))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.close_preview();
+                                cx.notify();
+                            })),
+                    )
+                    .child(divider())
+                    .child(strong(map.title.clone(), 16., INK).truncate())
+                    .child(text(format!("[{}]", diff.version), 14., MUTED).truncate())
+                    .child(space())
+                    .child(strong(diff.mode_name(), 14., ACCENT)),
+            )
+            .child(rule());
+        if let Some(p) = &self.player {
+            let bg = p.media.background.clone();
+            let scene = div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .when_some(bg, |el, image| {
+                    el.child(
+                        img(image)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                })
+                .child(div().absolute().inset_0().bg(rgba(0x090b18cc)))
+                .child(div().absolute().inset_0().child(playfield::field(
+                    p.media.chart.clone(),
+                    p.position,
+                    p.mods,
+                )))
+                .child(
+                    row()
+                        .absolute()
+                        .top(px(16.))
+                        .left(px(18.))
+                        .gap(px(7.))
+                        .child(div().size(px(7.)).rounded_full().bg(rgb(if p.playing {
+                            MINT
+                        } else {
+                            GOLD
+                        })))
+                        .child(strong(
+                            if p.playing {
+                                "自动预览"
+                            } else {
+                                "已暂停"
+                            },
+                            12.,
+                            INK,
+                        ))
+                        .when(!p.has_audio(), |el| {
+                            el.child(text(" · 无可用音频", 12., GOLD))
+                        }),
+                )
+                .child(
+                    row()
+                        .absolute()
+                        .right(px(18.))
+                        .top(px(14.))
+                        .gap(px(6.))
+                        .children(
+                            Mods::OPTIONS
+                                .into_iter()
+                                .filter(|(id, _)| p.mods.active(id))
+                                .map(|(id, _)| {
+                                    strong(id, 12., ACCENT)
+                                        .rounded(px(5.))
+                                        .bg(rgba(0x261629d0))
+                                        .px(px(7.))
+                                        .py(px(3.))
+                                }),
+                        ),
+                );
+            left = left.child(scene).child(self.controls(p, cx));
+        } else if let Some(error) = &self.preview_error {
+            left = left.child(
+                empty(I::CloudOff, "无法加载该难度", error).flex_1().child(
+                    action("retry-preview", I::RefreshCw, "重试", false)
+                        .on_click(cx.listener(|s, _, _, cx| s.open_preview(cx))),
+                ),
+            );
+        } else {
+            left = left.child(loading(self.buffer.clone()).flex_1());
+        }
+        let rate = self.mods.speed();
+        let bpm = self.inspector().detail.as_ref().unwrap().bpm * rate;
+        let cs = if diff.mode == 3 {
+            format!("{}K", diff.cs as u32)
+        } else {
+            format!("CS {:.1}", self.mods.adjust(diff.cs, true))
+        };
+        let right = col()
+            .w(px(pane))
+            .flex_shrink_0()
+            .px(px(19.))
+            .py(px(16.))
+            .gap(px(14.))
+            .bg(rgb(PANEL))
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .child(self.mods_panel(cx))
+            .child(
+                row()
+                    .justify_between()
+                    .child(strong(format!("{rate}×"), 14., ACCENT))
+                    .child(text(format!("{bpm:.0} BPM"), 13., INK))
+                    .child(text(cs, 13., MUTED))
+                    .child(text(
+                        format!("AR {:.1}", self.mods.adjust(diff.ar, false)),
+                        13.,
+                        MUTED,
+                    )),
+            )
+            .child(rule())
+            .child(self.difficulties(cx))
+            .child(
+                action(
+                    "preview-download",
+                    I::Download,
+                    format!("下载谱面 · {}", self.library.kind.title()),
+                    true,
+                )
+                .h(px(40.))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if let Some(m) = s.inspector().selected.clone() {
+                        s.enqueue(vec![m], cx)
+                    }
+                })),
+            );
+        row()
+            .flex_1()
+            .min_h_0()
+            .items_stretch()
+            .child(left)
+            .child(right)
+    }
+}
