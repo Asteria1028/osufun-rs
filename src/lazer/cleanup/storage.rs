@@ -149,12 +149,48 @@ fn worker<T: serde::de::DeserializeOwned>(
 
 // Only read metadata for hashes from the snapshot. Never trust a map's
 // resource filename as a path. A missing asset makes the set's size unknown.
-fn set_bytes(root: &Path, entry: &Entry) -> Option<u64> {
+fn resource_lengths(root: &Path) -> std::collections::HashMap<String, u64> {
+    // Win32 directory enumeration already supplies file sizes. Read each of
+    // the 256 hash buckets once instead of opening every individual asset.
+    let mut sizes = std::collections::HashMap::new();
+    for bucket in 0..=255 {
+        let prefix = format!("{bucket:02x}");
+        let path = root.join("files").join(&prefix[..1]).join(&prefix);
+        let Ok(entries) = fs::read_dir(path) else {
+            continue;
+        };
+        for item in entries.flatten() {
+            let Ok(name) = item.file_name().into_string() else {
+                continue;
+            };
+            if name.len() != 64 || !name.starts_with(&prefix) {
+                continue;
+            }
+            if let Ok(meta) = item.metadata()
+                && meta.is_file()
+                && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            {
+                sizes.insert(name, meta.len());
+            }
+        }
+    }
+    sizes
+}
+
+fn set_bytes(
+    root: &Path,
+    entry: &Entry,
+    cache: Option<&std::collections::HashMap<String, u64>>,
+) -> Option<u64> {
     let files = entry.files.as_ref().filter(|v| !v.is_empty())?;
     let mut total = 0u64;
     for hash in files {
         if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
+        }
+        if let Some(cache) = cache {
+            total = total.checked_add(*cache.get(hash)?)?;
+            continue;
         }
         let file = root
             .join("files")
@@ -192,9 +228,10 @@ pub fn scan(location: Location, measure: bool) -> Result<Snapshot> {
     snapshot.root = root;
     snapshot.digest = stamp;
     snapshot.measured = measure;
+    let sizes = measure.then(|| resource_lengths(&snapshot.root));
     for entry in &mut snapshot.entries {
         if measure {
-            entry.bytes = set_bytes(&snapshot.root, entry);
+            entry.bytes = set_bytes(&snapshot.root, entry, sizes.as_ref());
         }
         entry.search = format!(
             "{} {} {} {}",
@@ -264,7 +301,7 @@ pub fn apply(location: Location, plan: Plan) -> Result<Undo> {
         for &i in &plan.selected {
             let entry = &plan.scan.entries[i];
             ensure!(
-                entry.bytes.is_some() && set_bytes(&root, entry) == entry.bytes,
+                entry.bytes.is_some() && set_bytes(&root, entry, None) == entry.bytes,
                 "谱面文件已改变，请重新扫描后再确认"
             );
         }
