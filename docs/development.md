@@ -15,6 +15,24 @@ cargo build --release --locked
 
 构建包含官方计算器和曲库清理组件的版本还需安装 .NET 10 SDK 和 osu!lazer。默认从 `%LOCALAPPDATA%\osulazer\current` 引用官方程序集，构建时可用 `OSUFUN_LAZER_ROOT` 指定包含 `osu.Game.dll` 的目录。构建脚本编译 `tools/LazerPerformance` 和 `tools/LazerLibrary`，仅嵌入自有适配程序和运行时配置。缺少这些构建依赖时会生成使用 Rust 估算的版本，曲库清理需要单独的 .NET 组件。
 
+## Linux x86_64
+
+使用稳定版 Rust 和 Cargo，图形界面需要支持 Vulkan 的 Wayland 或 X11 会话。[GPUI Kit 安装文档](https://github.com/longbridge/gpui-kit/blob/main/website/docs/installation.md)列出了图形后端的依赖。在 Ubuntu 上可执行以下命令。
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential clang cmake pkg-config libfontconfig-dev \
+  libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev \
+  libasound2-dev libvulkan1 libudev-dev libdbus-1-dev fonts-noto-cjk squashfs-tools
+cargo run --locked
+```
+
+默认构建支持 Rust 估算。编译官方 PP、Mods 星级和曲库管理适配器时请安装 .NET 10 SDK。构建脚本可读取本机 Flatpak 的 `files/bin` 或 `~/Applications/osu.AppImage`。也可以在构建前设置 `OSUFUN_LAZER_APPIMAGE` 指定可信的 AppImage，或设置 `OSUFUN_LAZER_ROOT` 指定解包后含 `osu.Game.dll` 的绝对目录。检查构建日志中的可选组件提示，运行时仍需本机游戏组件。
+
+使用 `bash tools/package-linux.sh` 生成 `.tar.gz`。装有 `dpkg-dev` 时还会生成 DEB，装有 [appimagetool](https://github.com/AppImage/appimagetool) 时会生成 AppImage。离线打包可用 `APPIMAGE_RUNTIME_FILE` 指定本地的 x86_64 runtime。输出目录为 Cargo 的 `release` 目录，生成的文件不会自动上传。打包时应选用目标发行版中最早的兼容构建环境。例如在 Ubuntu 26.04 上生成的可执行文件可能需要 glibc 2.43。
+
+`cargo test --locked --features ui-tests` 在内存窗口运行。测试真实导入时，仅在独立 Linux 测试账号或隔离的 HOME 下使用空曲库，将测试用游戏放到 `~/Applications/osu.AppImage`，运行 `OSUFUN_TEST_LINUX_IMPORT=873811,1,3 cargo test --locked linux_import_round_trip -- --ignored --nocapture`。该测试会下载三套谱面、启动客户端并轮询测试曲库，需有图形会话。
+
 ## 打包
 
 在 Windows x64 上使用 PowerShell 7 运行 `./tools/package.ps1` 可生成发布 ZIP。脚本会重新映射编译路径、汇总依赖许可信息，并校验压缩包中的每个文件。打包输出位于 `target/release`。

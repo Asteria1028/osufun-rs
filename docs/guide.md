@@ -4,6 +4,8 @@
 
 ## 安装与更新
 
+### Windows
+
 首次使用推荐下载文件名以 `-windows-x64-setup.exe` 结尾的安装包，双击后按中文向导操作。默认只为当前用户安装到 `%LOCALAPPDATA%\Programs\osuFun`，创建开始菜单入口，可选桌面快捷方式。安装包未做数字签名，请从本项目的 GitHub Releases 下载。
 
 更新前请完全退出 osu!fun（包括系统托盘）。再次运行安装包会沿用安装位置。通过 Windows「设置 → 应用 → 已安装的应用」卸载时，保留设置、收藏、缓存和下载的谱面。原先使用 ZIP 的玩家可以直接安装，默认沿用本机数据，原解压目录会保留。
@@ -15,6 +17,23 @@
 > 从 v0.7.0 升级后，按上架日期补图需重新配置 osu! API v2。旧版 API Key 无法沿用，其他下载方式不受影响。
 
 反馈问题时可附上「设置中心 → 关于」中的诊断信息。请勿上传密钥、个人配置、登录信息或游戏数据库。
+
+### Linux
+
+使用 x86_64 版及支持 Vulkan 的 Wayland 或 X11 会话。参见[构建与运行](development.md#linux-x86_64)。AppImage 需要执行权限，压缩包解压后运行 `AppRun`。打包时使用的系统库版本会影响兼容性，旧发行版可以在本机从源码构建。
+
+在「设置中心 → osu!lazer」选择客户端。AppImage 建议放在 `~/Applications/osu.AppImage`，也可以手动指定。若同时装有两种客户端，点「使用 Flatpak」可指定 `sh.ppy.osu`。自动导入通过客户端启动参数交付下载文件，Flatpak 使用[文件转交](https://docs.flatpak.org/en/latest/flatpak-command-reference.html)访问沙箱外的谱面，需要桌面门户正常运行。
+
+| 内容 | 默认位置 |
+| --- | --- |
+| 设置、收藏及历史 | `~/.config/osuFun/library.json` |
+| 缓存 | `~/.cache/osuFun/cache` |
+| [原生客户端曲库](https://osu.ppy.sh/wiki/en/Client/Release_stream/Lazer/File_storage) | `~/.local/share/osu` |
+| [Flatpak 曲库](https://github.com/flathub/sh.ppy.osu) | `~/.var/app/sh.ppy.osu/data/osu` |
+
+原生路径遵循 XDG 配置。手动指定的数据目录优先，换客户端后请核对曲库数量。官方 PP 和曲库清理需要完整构建与 .NET 10，读取 AppImage 内的组件还需安装 `squashfs-tools`。WSL 中的 Windows 曲库请使用 Windows 版清理。
+
+登录启动通过当前用户的 XDG 自启动项管理。开启关闭到托盘后，支持 StatusNotifierItem 的桌面可以通过托盘恢复或退出，不提供托盘的桌面会尝试最小化。桌面不支持最小化时正常关闭。
 
 ## 设置中心与首次引导
 
@@ -88,7 +107,7 @@ Windows 发布版内嵌轻量的 .NET 适配程序。使用官方计算器需要
 
 ## 自动导入 osu!lazer
 
-首次开启前，确认「设置中心 → osu!lazer」里的「osu!lazer 程序」指向正确的 `osu!.exe`。导入可能会启动游戏。
+首次开启前，确认「设置中心 → osu!lazer」里的「osu!lazer 程序」指向正确的客户端。导入可能会启动游戏。
 
 - 单张下载完成并通过文件校验后立即提交。批量选择、粘贴 ID 或链接、按上架日期补图都支持自动导入。批量下载每满 50 张提交一组，队列结束时提交剩余部分。如果暂停排队，程序会等正在下载的任务完成后再提交。正常退出时也会提交已下载但仍在等待分组的谱面。
 - 只处理开关开启后成功完成的任务。预览缓存、历史记录、跳过、取消和下载失败的任务都不会自动导入。关闭开关会取消仍在等待分组的导入，已交给游戏的任务不受影响。
@@ -99,11 +118,11 @@ Windows 发布版内嵌轻量的 .NET 适配程序。使用官方计算器需要
 
 ### 按上架日期补图
 
-1. 打开「设置中心 → osu!lazer」，检查「lazer 数据目录」及已识别的谱面集数量。自动检测会读取 `%APPDATA%\osu\storage.ini` 中的 `FullPath`，支持已迁移到其他磁盘的曲库。未迁移时会检查默认数据目录和启动程序旁的常见位置。
+1. 打开「设置中心 → osu!lazer」，检查「lazer 数据目录」及已识别的谱面集数量。自动检测会读取默认数据目录下 `storage.ini` 中的 `FullPath`，支持已迁移到其他磁盘的曲库。未迁移时会检查默认数据目录和启动程序旁的常见位置。
 2. 需要指定目录时，点击目录框选文件夹，或点铅笔粘贴包含 `client.realm` 和 `files` 的目录，按回车保存。点「恢复自动」可取消手动指定。刷新按钮会重新核对曲库。数据目录、启动程序路径、下载目录互相独立。
-3. 打开「设置中心 → 账号与数据 → osu! API v2」，点击「管理 OAuth 应用」前往 [osu! 账号设置](https://osu.ppy.sh/home/account/edit#oauth)。将自己的 OAuth 应用的 Client ID 和 Client Secret 填入对应输入框，点击「保存到系统」，再点「测试配置」。凭据保存在 Windows 凭据管理器，程序只申请 `public` 权限。
+3. 打开「设置中心 → 账号与数据 → osu! API v2」，点击「管理 OAuth 应用」前往 [osu! 账号设置](https://osu.ppy.sh/home/account/edit#oauth)。将自己的 OAuth 应用的 Client ID 和 Client Secret 填入对应输入框，点击「保存到系统」，再点「测试配置」。凭据保存在系统凭据管理器中。Linux 桌面需要可用的密钥环，也可以关联 JSON 文件。程序只申请 `public` 权限。
 
-   也可选择「关联 JSON」。配置文件可使用 `{"client_id":12345,"client_secret":"替换为自己的密钥"}`，也支持 `clientId` 和 `clientSecret`。程序只保存路径，解除关联会保留原文件。未指定文件时，程序依次在 `%APPDATA%\osuFun`、程序目录和工作目录查找 `download_config.json`。请勿分享凭据或配置文件。
+   也可选择「关联 JSON」。配置文件可使用 `{"client_id":12345,"client_secret":"替换为自己的密钥"}`，也支持 `clientId` 和 `clientSecret`。程序只保存路径，解除关联会保留原文件。未指定文件时，程序依次在工具配置目录、程序目录和工作目录查找 `download_config.json`。请勿分享凭据或配置文件。
 4. 返回「下载队列 → 按上架日期」，选择 osu!、taiko、catch 或 mania，选择起始日期和下载规格。时间范围从所选日期 UTC 00:00:00 开始，包含当天，截止到本次检查启动时。默认日期为 30 天前。按原生游戏模式筛选，不包括转换谱。
 5. 「全部上架」包含 Ranked、Approved、Qualified 和 Loved。程序单独查询 Qualified，按上架时间筛选后合并去重。只想下载正式排名谱时选择「Ranked / Approved」。
 6. 「仅检查」显示匹配、曲库已有、目标文件或队列已有、待下载数量，不下载文件。「开始下载」会自动分页查询整个区间，合并同一谱面集的多个难度，检查完成后自动排队下载缺失文件。年份跨度很大时，建议先检查数量和磁盘空间。
@@ -133,7 +152,7 @@ https://osu.ppy.sh/beatmapsets/873811#osu/1826438
 
 ## 曲库清理
 
-需要 Windows、兼容的 osu!lazer 客户端和 .NET 10 x64 运行时。在「设置中心 → osu!lazer」先确认客户端和数据目录。打开左侧「曲库清理」后，程序会在本机扫描数据库副本，不需要 API 密钥。
+需要带曲库管理组件的版本、兼容的 osu!lazer 客户端和 .NET 10 x64 运行时。在「设置中心 → osu!lazer」先确认客户端和数据目录。打开左侧「曲库清理」后，程序会在本机扫描数据库副本，不需要 API 密钥。
 
 1. 默认筛选**全部难度都低于 3★** 的谱面集。切换到「高于」可筛出整套都太难的谱面。两种条件都按本机无 Mod 星级严格比较，包含隐藏难度，等于阈值时保留。选「不限」可单独使用其他条件。
 2. 用顶部搜索框筛选曲名、歌手、谱师或 SID。「常用」和「更多筛选」的条件同时生效，已选条件显示在列表上方。
