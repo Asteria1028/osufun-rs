@@ -14,7 +14,10 @@ use rosu_pp::{
     any::{DifficultyAttributes, PerformanceAttributes, ScoreState},
 };
 use serde::{Deserialize, Serialize, de::DeserializeSeed};
-use std::fs;
+use std::{
+    fs,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FailTimes {
@@ -161,20 +164,24 @@ pub fn analyse(
     play: &Play,
     exe: Option<&std::path::Path>,
     engine: Engine,
+    cancel: &AtomicBool,
 ) -> Result<Analysis> {
-    if play.local.is_some() {
-        return analyse_local(play, exe, engine);
-    }
-    let bytes = web_chart(api, play)?;
-    calculate(Beatmap::from_bytes(&bytes)?, play, &bytes, exe, engine)
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+    let bytes = if let Some(local) = &play.local {
+        local.bytes()?
+    } else {
+        web_chart(api, play)?
+    };
+    calculate(play, &bytes, exe, engine, cancel)
 }
+#[cfg(test)]
 pub fn analyse_local(
     play: &Play,
     exe: Option<&std::path::Path>,
     engine: Engine,
 ) -> Result<Analysis> {
     let bytes = play.local.as_ref().context("缺少本机成绩")?.bytes()?;
-    calculate(Beatmap::from_bytes(&bytes)?, play, &bytes, exe, engine)
+    calculate(play, &bytes, exe, engine, &AtomicBool::new(false))
 }
 pub fn self_test(exe: Option<&std::path::Path>) -> Result<String> {
     let bytes=b"osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:PP test\nArtist:osuFun\nCreator:Local\nVersion:Sample\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n64,192,1000,1,0\n400,192,1180,1,0\n64,192,1360,1,0\n";
@@ -191,13 +198,7 @@ pub fn self_test(exe: Option<&std::path::Path>) -> Result<String> {
         maximum_statistics: stats,
         ..Default::default()
     };
-    let out = calculate(
-        Beatmap::from_bytes(bytes)?,
-        &play,
-        bytes,
-        exe,
-        Engine::Official,
-    )?;
+    let out = calculate(&play, bytes, exe, Engine::Official, &AtomicBool::new(false))?;
     ensure!(
         out.max_combo == 3 && (out.pp - out.perfect).abs() < 0.01,
         "测试成绩未通过校验"
@@ -216,12 +217,14 @@ pub(crate) fn game_mods(mode: u8, mods: &[serde_json::Value]) -> Result<GameMods
 }
 
 fn calculate(
-    chart: Beatmap,
     play: &Play,
-    _bytes: &[u8],
+    bytes: &[u8],
     _exe: Option<&std::path::Path>,
     engine: Engine,
+    cancel: &AtomicBool,
 ) -> Result<Analysis> {
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+    let chart = Beatmap::from_bytes(bytes)?;
     ensure!(
         play.ruleset_id < 4 && !chart.hit_objects.is_empty(),
         "无法识别谱面或模式"
@@ -245,12 +248,13 @@ fn calculate(
     };
     #[cfg(lazer_calculator)]
     if engine != Engine::Rust && (play.passed || play.ruleset_id == 0) {
-        match official::calculate(_bytes, play, _exe, &mut out) {
+        match official::calculate(bytes, play, _exe, &mut out, cancel) {
             Ok(()) => {}
             Err(reason) if engine == Engine::Official => return Err(reason),
             Err(reason) => out.note = format!("{reason}，当前使用 Rust 移植版估算"),
         }
     }
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
     if out.max_combo == 0 {
         ensure!(
             engine != Engine::Official,
@@ -390,16 +394,32 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_analysis_does_not_start_official_or_fallback_calculation() {
+        let (chart, play) = sample(0);
+        for engine in [Engine::Auto, Engine::Official, Engine::Rust] {
+            let error = calculate(
+                &play,
+                chart.as_bytes(),
+                None,
+                engine,
+                &AtomicBool::new(true),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "已取消");
+        }
+    }
+
+    #[test]
     fn custom_clock_rate_and_perfect_score() {
         let (chart, mut play) = sample(0);
         play.mods
             .push(serde_json::json!({"acronym":"DT","settings":{"speed_change":1.25}}));
         let a = calculate(
-            Beatmap::from_bytes(chart.as_bytes()).unwrap(),
             &play,
             chart.as_bytes(),
             None,
             Engine::Auto,
+            &AtomicBool::new(false),
         )
         .unwrap();
         assert_eq!(a.density.iter().sum::<u32>(), 100);
@@ -422,11 +442,11 @@ mod tests {
                     .push(serde_json::json!({"acronym":"DT","settings":{"speed_change":1.25}}));
             }
             let a = calculate(
-                Beatmap::from_bytes(chart.as_bytes()).unwrap(),
                 &play,
                 chart.as_bytes(),
                 lib.lazer.as_deref(),
                 Engine::Auto,
+                &AtomicBool::new(false),
             )
             .unwrap();
             println!(
@@ -472,7 +492,14 @@ mod tests {
         );
         let play = overview.plays.first().unwrap();
         let lib = crate::download::Library::load().unwrap();
-        let a = analyse(&api, play, lib.lazer.as_deref(), Engine::Auto).unwrap();
+        let a = analyse(
+            &api,
+            play,
+            lib.lazer.as_deref(),
+            Engine::Auto,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         println!("{} {}", a.engine, a.note);
         println!(
             "{} / {} {:.2}% / {:?} / fail bins {}",

@@ -27,6 +27,7 @@ fn run<T: serde::de::DeserializeOwned>(
     request: serde_json::Value,
     cancel: &AtomicBool,
 ) -> Result<T> {
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
     let root = exe
         .and_then(crate::preferences::environment::rules_root)
         .context("找不到客户端或官方规则集")?;
@@ -44,6 +45,7 @@ fn run<T: serde::de::DeserializeOwned>(
     )?;
     // A set with many difficulties can exceed the pipe buffer before try_wait.
     let output = dir.join("result.json");
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
     let mut child = crate::platform::dotnet()?
         .arg(adapter)
         .arg(&root)
@@ -109,7 +111,9 @@ pub(super) fn calculate(
     play: &Play,
     exe: Option<&Path>,
     out: &mut Analysis,
+    cancel: &AtomicBool,
 ) -> Result<()> {
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
     let temp = tempfile::tempdir()?;
     fs::write(temp.path().join("beatmap.osu"), bytes)?;
     let request = serde_json::json!({
@@ -117,7 +121,7 @@ pub(super) fn calculate(
         "maximum_statistics":play.maximum_statistics,"total_score":play.total_score,
         "max_combo":play.max_combo, "accuracy":play.accuracy, "legacy_total_score":play.legacy_total_score
     });
-    let result: Output = run(temp.path(), exe, request, &AtomicBool::new(false))?;
+    let result: Output = run(temp.path(), exe, request, cancel)?;
     ensure!(
         result.pp >= 0.
             && result.fc >= 0.

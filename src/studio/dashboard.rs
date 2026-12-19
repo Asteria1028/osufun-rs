@@ -31,6 +31,9 @@ pub struct Dashboard {
     pub background: Option<PathBuf>,
     profile_token: u64,
     play_token: u64,
+    cancel: Arc<AtomicBool>,
+    calculations: Latest,
+    timings: Latest,
     refreshed: Option<Instant>,
 }
 
@@ -68,11 +71,23 @@ impl Dashboard {
             background: None,
             profile_token: 0,
             play_token: 0,
+            cancel: Default::default(),
+            calculations: Default::default(),
+            timings: Default::default(),
             refreshed: None,
         }
     }
     pub fn current(&self) -> Option<&Play> {
         self.overview.as_ref()?.plays.get(self.selected?)
+    }
+    fn cancel_play(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.play_token += 1;
+        self.selected = None;
+        self.analysis = None;
+        self.background = None;
+        self.fail_times = None;
+        self.chart_error = None;
     }
     pub(super) fn stale(&self) -> bool {
         !self.pending
@@ -103,14 +118,12 @@ impl Studio {
     pub fn invalidate_profile(&mut self) {
         let d = &mut self.dashboard;
         d.watch = None;
-        d.play_token += 1;
+        d.cancel_play();
         d.profile_token += 1;
         d.web_token += 1;
         d.pending = false;
         d.refreshed = None;
-        d.selected = None;
         d.overview = None;
-        d.analysis = None;
         d.remote = None;
         d.local.clear();
         d.passed_only = self.library.settings.passed_only;
@@ -166,11 +179,9 @@ impl Studio {
                     return;
                 }
                 if d.account != name || d.mode != mode || d.source != source {
-                    d.play_token += 1;
-                    d.selected = None;
+                    d.cancel_play();
                     d.overview = None;
                     d.avatar = None;
-                    d.analysis = None;
                     d.list = UniformListScrollHandle::new();
                 }
                 d.source = source;
@@ -422,9 +433,10 @@ impl Studio {
             d.selected = index;
             return;
         }
-        d.selected = None;
         if let Some(i) = index {
             self.select_play(i, cx);
+        } else {
+            d.cancel_play();
         }
     }
 
@@ -433,13 +445,14 @@ impl Studio {
         d.passed_only = !d.passed_only;
         self.library.settings.passed_only = d.passed_only;
         d.list = UniformListScrollHandle::new();
-        d.selected = None;
         if let Some(i) = d
             .overview
             .as_ref()
             .and_then(|ov| ov.plays.iter().position(|p| !d.passed_only || p.passed))
         {
             self.select_play(i, cx);
+        } else {
+            d.cancel_play();
         }
         self.save(cx);
         cx.notify()
@@ -450,34 +463,33 @@ impl Studio {
         let Some(play) = d.overview.as_ref().and_then(|ov| ov.plays.get(i)).cloned() else {
             return;
         };
+        d.cancel_play();
+        d.cancel = Default::default();
         d.selected = Some(i);
-        d.analysis = None;
-        d.background = None;
-        d.fail_times = None;
-        d.chart_error = None;
         d.detail = ScrollHandle::new();
-        d.play_token += 1;
         let token = d.play_token;
         let bid = play.beatmap.id;
         let online = d.source != Source::Local && bid > 0 && (play.local.is_none() || play.id > 0);
         let api = self.dl.api.clone();
         let exe = self.library.lazer.clone();
         let engine = self.library.settings.engine;
-        cx.spawn(async move |view, cx| {
-            let (result, background) = cx
-                .background_executor()
-                .spawn(async move {
-                    let result = performance::analyse(&api, &play, exe.as_deref(), engine);
-                    let background = play
-                        .local
-                        .as_ref()
-                        .filter(|_| {
-                            !api::cover_path(&cache_dir(), play.beatmap.beatmapset_id).is_file()
-                        })
-                        .and_then(|local| local.background().ok());
-                    (result, background)
+        let cancel = d.cancel.clone();
+        let analysis = d.calculations.start(move || {
+            let result = performance::analyse(&api, &play, exe.as_deref(), engine, &cancel);
+            let background = play
+                .local
+                .as_ref()
+                .filter(|_| {
+                    !cancel.load(Ordering::Relaxed)
+                        && !api::cover_path(&cache_dir(), play.beatmap.beatmapset_id).is_file()
                 })
-                .await;
+                .and_then(|local| local.background().ok());
+            (result, background)
+        });
+        cx.spawn(async move |view, cx| {
+            let Ok((result, background)) = analysis.recv().await else {
+                return;
+            };
             let _ = view.update(cx, |s, cx| {
                 if token != s.dashboard.play_token {
                     return;
@@ -492,17 +504,20 @@ impl Studio {
         })
         .detach();
         let api = self.dl.api.clone();
+        let cancel = d.cancel.clone();
+        let times = d.timings.start(move || {
+            if cancel.load(Ordering::Relaxed) {
+                None
+            } else if online {
+                performance::fail_times(&api, bid).ok()
+            } else {
+                performance::cached_fail_times(bid)
+            }
+        });
         cx.spawn(async move |view, cx| {
-            let timings = cx
-                .background_executor()
-                .spawn(async move {
-                    if online {
-                        performance::fail_times(&api, bid).ok()
-                    } else {
-                        performance::cached_fail_times(bid)
-                    }
-                })
-                .await;
+            let Ok(timings) = times.recv().await else {
+                return;
+            };
             let _ = view.update(cx, |s, cx| {
                 if token == s.dashboard.play_token {
                     s.dashboard.fail_times = timings;
@@ -512,5 +527,11 @@ impl Studio {
         })
         .detach();
         cx.notify()
+    }
+}
+
+impl Drop for Dashboard {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
 }
