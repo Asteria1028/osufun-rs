@@ -127,7 +127,7 @@ impl Studio {
             )
     }
 
-    fn mods_panel(&self, cx: &mut Context<Self>) -> Div {
+    fn mods_panel(&self, diff: &api::Difficulty, cx: &mut Context<Self>) -> Div {
         let buttons = Mods::OPTIONS.chunks(2).map(|pair| {
             row()
                 .gap(px(8.))
@@ -146,26 +146,35 @@ impl Studio {
                         .child(strong(id, 13., if on { ACCENT } else { INK }))
                         .child(text(name, 12., if on { INK } else { MUTED }))
                         .on_click(cx.listener(move |s, _, _, cx| s.toggle_mod(id, cx)))
+                        .test_support()
                 }))
         });
         col()
             .gap(px(8.))
             .flex_shrink_0()
             .child(
-                row().child(strong("Mods", 17., INK)).child(space()).child(
-                    button("reset-mods")
-                        .h(px(26.))
-                        .px(px(8.))
-                        .text_color(rgb(MUTED))
-                        .child("重置")
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.mods = Mods::default();
-                            if let Some(p) = &mut s.player {
-                                p.set_mods(s.mods)
-                            }
-                            cx.notify();
-                        })),
-                ),
+                row()
+                    .gap(px(10.))
+                    .child(strong("Mods", 17., INK))
+                    .child(
+                        self.star_badge(self.inspector().difficulty, diff, true)
+                            .id("preview-stars")
+                            .tooltip(|w, cx| {
+                                Tooltip::new("无 Mod 星级 → 当前星级，≈ 表示 Rust 估算")
+                                    .build(w, cx)
+                            })
+                            .test_support(),
+                    )
+                    .child(space())
+                    .child(
+                        button("reset-mods")
+                            .h(px(26.))
+                            .px(px(8.))
+                            .text_color(rgb(MUTED))
+                            .child("重置")
+                            .on_click(cx.listener(|s, _, _, cx| s.set_mods(Mods::default(), cx)))
+                            .test_support(),
+                    ),
             )
             .children(buttons)
     }
@@ -195,7 +204,8 @@ impl Studio {
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.close_preview();
                                 cx.notify();
-                            })),
+                            }))
+                            .test_support(),
                     )
                     .child(divider())
                     .child(strong(map.title.clone(), 16., INK).truncate())
@@ -296,7 +306,7 @@ impl Studio {
             .bg(rgb(PANEL))
             .border_l_1()
             .border_color(rgb(LINE))
-            .child(self.mods_panel(cx))
+            .child(self.mods_panel(diff, cx))
             .child(
                 row()
                     .justify_between()

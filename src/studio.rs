@@ -6,7 +6,7 @@ use crate::{
     api::{self, Detail, Difficulty, Page, Query, Sayo, Set},
     download::import::{ImportBatch, ImportRequest, ImportResults},
     download::{Downloader, Job, Library, Package, Receipt, Status, cache_dir},
-    preview::{Media, Mods, Player},
+    preview::{Media, Mods, Player, ratings},
 };
 use async_channel::Sender;
 use bulk::{Bulk, BulkEvent};
@@ -101,6 +101,8 @@ pub struct Studio {
     pub buffer: String,
     pub preview_error: Option<String>,
     pub mods: Mods,
+    pub preview_ratings: HashMap<Mods, Vec<Option<ratings::Stars>>>,
+    rating_cancel: Arc<AtomicBool>,
     pub muted: bool,
     pub discover_grid: GridScroll,
     pub favorites_grid: GridScroll,
@@ -121,6 +123,7 @@ pub struct Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
+        self.rating_cancel.store(true, Ordering::Relaxed);
         // Receiver lives on the UI executor. Close before dropping the
         // worker-side senders, even during full application teardown.
         self.tx.close();
@@ -262,6 +265,8 @@ impl Studio {
             buffer: String::new(),
             preview_error: None,
             mods: Mods::default(),
+            preview_ratings: HashMap::new(),
+            rating_cancel: Default::default(),
             muted: false,
             discover_grid: GridScroll::default(),
             favorites_grid: GridScroll::default(),
@@ -619,8 +624,13 @@ impl Studio {
 
     pub fn close_preview(&mut self) {
         self.preview = false;
+        self.preview_ratings.clear();
+        self.stop_player();
+    }
+    fn stop_player(&mut self) {
         self.preview_token += 1;
         self.preview_cancel.store(true, Ordering::Relaxed);
+        self.rating_cancel.store(true, Ordering::Relaxed);
         self.player = None;
     }
     pub fn open_preview(&mut self, cx: &mut Context<Self>) {
@@ -628,7 +638,8 @@ impl Studio {
         else {
             return;
         };
-        self.close_preview();
+        // Changing difficulty keeps the same set and its cached star ratings.
+        self.stop_player();
         self.preview = true;
         self.preview_error = None;
         self.buffer = "正在读取谱面与音频…".into();
@@ -655,11 +666,70 @@ impl Studio {
         cx.notify();
     }
     pub fn toggle_mod(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.mods.toggle(id);
-        if let Some(p) = &mut self.player {
-            p.set_mods(self.mods);
+        let mut mods = self.mods;
+        mods.toggle(id);
+        self.set_mods(mods, cx);
+    }
+    pub fn set_mods(&mut self, mods: Mods, cx: &mut Context<Self>) {
+        if self.mods == mods {
+            return;
         }
+        self.mods = mods;
+        if let Some(p) = &mut self.player {
+            p.set_mods(mods);
+        }
+        self.refresh_ratings(cx);
         cx.notify();
+    }
+
+    fn refresh_ratings(&mut self, cx: &mut Context<Self>) {
+        self.rating_cancel.store(true, Ordering::Relaxed);
+        let mods = self.mods;
+        if self.preview_ratings.contains_key(&mods) {
+            return;
+        }
+        let (Some(player), Some(detail)) = (&self.player, &self.inspector().detail) else {
+            return;
+        };
+        let path = player.media.archive.clone();
+        let diffs = detail.bid_data.clone();
+        let engine = self.library.settings.engine;
+        let exe = self.library.lazer.clone();
+        self.rating_cancel = Default::default();
+        let cancel = self.rating_cancel.clone();
+        cx.spawn(async move |view, cx| {
+            // Coalesce quick combinations like HD + HR + DT before launching .NET.
+            cx.background_executor()
+                .timer(Duration::from_millis(90))
+                .await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let flag = cancel.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    ratings::calculate(&path, &diffs, mods, engine, exe.as_deref(), &flag)
+                })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let values = result.unwrap_or_default();
+                if mods != Mods::default() && values.iter().any(Option::is_some) {
+                    s.preview_ratings.entry(Mods::default()).or_insert_with(|| {
+                        values
+                            .iter()
+                            .map(|v| v.map(|r| ratings::Stars { value: r.base, ..r }))
+                            .collect()
+                    });
+                }
+                s.preview_ratings.insert(mods, values);
+                cx.notify();
+            });
+        })
+        .detach();
     }
     pub fn on_key_up(&mut self, ev: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.tab == Tab::Speed
@@ -868,7 +938,10 @@ impl Studio {
                 }
             }
             Event::Ready(token, result) if self.preview_token == token => match result {
-                Ok(media) => self.player = Some(Player::new(media, self.mods, self.muted)),
+                Ok(media) => {
+                    self.player = Some(Player::new(media, self.mods, self.muted));
+                    self.refresh_ratings(cx);
+                }
                 Err(e) => self.preview_error = Some(format!("{e:#}")),
             },
             _ => return,

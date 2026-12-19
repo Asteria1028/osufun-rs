@@ -869,7 +869,7 @@ impl Studio {
             .child(setting("显示记录上限","官网最多保留 50 条",choices("recent-limit",&["20","50","100"],limits.iter().position(|v|*v==prefs.recent).unwrap_or(2),cx,move|s,i,_,_|{s.library.settings.recent=limits[i];s.invalidate_profile()})))
             .child(toggle("fail-filter","显示未通过成绩","未通过的成绩按已完成部分估算",!prefs.passed_only,cx,|s,on,_|{s.library.settings.passed_only = !on;s.invalidate_profile()})))
         .child(block(I::TrendingUp,"表现分")
-            .child(setting("PP 计算引擎","自动优先使用官方规则集，遇到不支持的成绩时使用 Rust 估算。",choices("engine",&["自动","仅官方","Rust"],engines.iter().position(|v|*v==prefs.engine).unwrap_or(0),cx,move|s,i,_,_|{s.library.settings.engine=engines[i];s.invalidate_profile()})))
+            .child(setting("PP 与星级计算引擎","也用于谱面预览。自动模式优先使用官方规则集，不可用时用 Rust 估算。",choices("engine",&["自动","仅官方","Rust"],engines.iter().position(|v|*v==prefs.engine).unwrap_or(0),cx,move|s,i,_,_|{s.library.settings.engine=engines[i];s.invalidate_profile()})))
             .child(toggle("show-fc","显示 FC 预估","满连表现分与本局占比",prefs.fc,cx,|s,on,_|s.library.settings.fc=on))
             .child(toggle("show-ss","显示 SS 理论值","保留本局 Mods，按满分计算",prefs.ss,cx,|s,on,_|s.library.settings.ss=on)))
         .child(block(I::KeyRound,"osu! API v2")

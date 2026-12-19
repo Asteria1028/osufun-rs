@@ -2,6 +2,7 @@ use super::library::mode_icon;
 use super::*;
 use crate::api::Difficulty;
 use crate::download::import::ImportState;
+use crate::preview::Mods;
 
 fn metric(i: I, value: String, name: &'static str) -> Div {
     col()
@@ -240,13 +241,52 @@ impl Studio {
             .when(self.show_options, |el| el.child(self.packages(cx)))
     }
 
+    pub(super) fn star_badge(&self, index: usize, diff: &Difficulty, compare: bool) -> Div {
+        let mut badge = row()
+            .gap(px(4.))
+            .px(px(7.))
+            .h(px(23.))
+            .flex_shrink_0()
+            .rounded(px(6.))
+            .bg(rgba(0x0a0b1580));
+        let mut value = diff.star;
+        let mut estimated = false;
+        if self.preview {
+            let results = self.preview_ratings.get(&self.mods);
+            if let Some(rating) = results.and_then(|v| v.get(index)).copied().flatten() {
+                value = rating.value;
+                estimated = rating.estimated;
+                if compare && self.mods != Mods::default() {
+                    badge = badge
+                        .child(text(format!("{:.2}", rating.base), 12., MUTED))
+                        .child(icon(I::ArrowRight, 13., MUTED));
+                }
+            } else {
+                let pending = results.is_none() && self.preview_error.is_none();
+                let label = match (pending, compare) {
+                    (true, true) => "计算中…",
+                    (false, true) => "星级不可用",
+                    (true, false) => "…",
+                    (false, false) => "—",
+                };
+                return badge
+                    .child(icon(I::Star, 12., FAINT))
+                    .child(text(label, 12., MUTED));
+            }
+        }
+        let hex = stars(value);
+        let prefix = if estimated { "≈" } else { "" };
+        badge
+            .child(icon(I::Star, 12., hex))
+            .child(strong(format!("{prefix}{value:.2}"), 12., hex))
+    }
+
     pub(super) fn difficulties(&self, cx: &mut Context<Self>) -> Div {
         let Some(detail) = &self.inspector().detail else {
             return div();
         };
         let entries = detail.bid_data.iter().enumerate().map(|(index, diff)| {
             let on = index == self.inspector().difficulty;
-            let hex = stars(diff.star);
             let tooltip = format!(
                 "{} · {}  |  圆圈 {}  滑条 {}  转盘 {}",
                 diff.mode_name(),
@@ -281,16 +321,7 @@ impl Studio {
                         .flex_1()
                         .truncate(),
                 )
-                .child(
-                    row()
-                        .gap(px(4.))
-                        .px(px(7.))
-                        .h(px(23.))
-                        .rounded(px(6.))
-                        .bg(rgba(0x0a0b1580))
-                        .child(icon(I::Star, 12., hex))
-                        .child(strong(format!("{:.2}", diff.star), 12., hex)),
-                )
+                .child(fade(("stars", index), self.star_badge(index, diff, false)))
                 .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus, cx);
@@ -319,7 +350,15 @@ impl Studio {
                             .px(px(7.)),
                     )
                     .child(space())
-                    .child(text("星级 ↓", 12., FAINT)),
+                    .child(text(
+                        if self.preview {
+                            "预览星级"
+                        } else {
+                            "星级 ↓"
+                        },
+                        12.,
+                        FAINT,
+                    )),
             )
             .child(
                 scroll_frame(
