@@ -90,6 +90,9 @@ pub struct Preferences {
     #[serde(rename = "cover_mib")]
     pub image_mib: u32,
     pub trim_hidden: bool,
+    pub sample_volume: u8,
+    pub music_volume: u8,
+    pub online_lyrics: bool,
     pub live: bool,
     pub refresh_ms: u64,
     pub recent: usize,
@@ -117,6 +120,9 @@ impl Default for Preferences {
             shortcuts: DEFAULT_KEYS.map(String::from),
             image_mib: 128,
             trim_hidden: true,
+            sample_volume: 35,
+            music_volume: 35,
+            online_lyrics: false,
             retention: Retention {
                 automatic: false,
                 gib: 5,
@@ -146,6 +152,8 @@ impl Preferences {
     }
     pub fn validate(&mut self) {
         self.scroll.validate();
+        self.sample_volume = self.sample_volume.min(100);
+        self.music_volume = self.music_volume.min(100);
         if self.start >= 5 {
             self.start = 0
         }

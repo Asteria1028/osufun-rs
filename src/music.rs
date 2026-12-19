@@ -1,0 +1,442 @@
+//! Audio for short online samples and full local tracks. A request owns its
+//! output device on a worker; replacing the handle disconnects that request.
+use crate::{api::Sayo, lazer::music::Track};
+use anyhow::{Context, Result, ensure};
+use rodio::{Decoder, OutputStreamBuilder, Sink, Source};
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io::{Cursor, Read},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+const MAX_SAMPLE: usize = 2 * 1024 * 1024;
+const CACHE_LIMIT: usize = 8 * 1024 * 1024;
+const MAX_ENTRIES: usize = 32;
+
+#[derive(Default)]
+struct Samples {
+    entries: VecDeque<(u32, Arc<[u8]>)>,
+    bytes: usize,
+}
+
+impl Samples {
+    fn get(&mut self, sid: u32) -> Option<Arc<[u8]>> {
+        let i = self.entries.iter().position(|s| s.0 == sid)?;
+        let entry = self.entries.remove(i)?;
+        let bytes = entry.1.clone();
+        self.entries.push_front(entry);
+        Some(bytes)
+    }
+
+    fn insert(&mut self, sid: u32, data: Arc<[u8]>) {
+        if data.len() > MAX_SAMPLE || self.get(sid).is_some() {
+            return;
+        }
+        self.bytes += data.len();
+        self.entries.push_front((sid, data));
+        while (self.bytes > CACHE_LIMIT || self.entries.len() > MAX_ENTRIES)
+            && let Some((_, old)) = self.entries.pop_back()
+        {
+            self.bytes -= old.len();
+        }
+    }
+}
+
+fn download(api: &Sayo, sid: u32, cancel: &AtomicBool) -> Result<Arc<[u8]>> {
+    let mut response = api
+        .0
+        .get(format!("https://b.ppy.sh/preview/{sid}.mp3"))
+        .timeout(Duration::from_secs(10))
+        .send()?
+        .error_for_status()?;
+    ensure!(
+        response.content_length().unwrap_or_default() <= MAX_SAMPLE as u64,
+        "试听片段过大"
+    );
+    let mut bytes = Vec::new();
+    let mut buf = [0; 16384];
+    while !cancel.load(Ordering::Relaxed) {
+        let n = response.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        ensure!(bytes.len() + n <= MAX_SAMPLE, "试听片段过大");
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    ensure!(
+        !cancel.load(Ordering::Relaxed) && !bytes.is_empty(),
+        "没有可用的试听片段"
+    );
+    Ok(bytes.into())
+}
+
+type Audio = Box<dyn Source<Item = f32> + Send>;
+
+fn decode_sample(bytes: Arc<[u8]>) -> Result<Audio> {
+    let len = bytes.len() as u64;
+    let decoder = Decoder::builder()
+        .with_data(Cursor::new(bytes))
+        .with_byte_len(len)
+        .with_hint("mp3")
+        .build()?;
+    Ok(Box::new(decoder.take_duration(Duration::from_secs(45))))
+}
+
+pub enum Request {
+    Sample(u32),
+    Local(PathBuf, Track),
+}
+
+pub enum Signal {
+    Ready(Option<Duration>, Option<PathBuf>),
+    Progress(Duration, f32),
+    Failed(String),
+    SeekFailed,
+    Finished,
+}
+
+pub enum Control {
+    Pause(bool),
+    Volume(u8),
+    Seek(Duration),
+}
+
+pub struct Handle {
+    tx: mpsc::Sender<Control>,
+    cancel: Arc<AtomicBool>,
+    animate: Arc<AtomicBool>,
+}
+
+impl Handle {
+    pub fn animate(&self, active: bool) {
+        self.animate.store(active, Ordering::Relaxed);
+    }
+    pub fn send(&self, event: Control) {
+        let _ = self.tx.send(event);
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+struct Job {
+    token: u64,
+    request: Request,
+    volume: u8,
+    cancel: Arc<AtomicBool>,
+    animate: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Control>,
+}
+
+pub struct Engine {
+    samples: async_channel::Sender<Job>,
+    library: async_channel::Sender<Job>,
+}
+
+impl Engine {
+    pub fn new(api: Sayo, emit: impl Fn(u64, Signal) -> bool + Clone + Send + 'static) -> Self {
+        let cache = Arc::new(Mutex::new(Samples::default()));
+        // Only the last queued selection matters. Keep disk playback independent
+        // of in-flight HTTP requests, even when both sample workers are busy.
+        let workers = |count| {
+            let (tx, rx) = async_channel::bounded::<Job>(1);
+            for _ in 0..count {
+                let (rx, api, cache, emit) = (rx.clone(), api.clone(), cache.clone(), emit.clone());
+                std::thread::spawn(move || {
+                    while let Ok(job) = rx.recv_blocking() {
+                        let send =
+                            |event| !job.cancel.load(Ordering::Acquire) && emit(job.token, event);
+                        if !job.cancel.load(Ordering::Acquire)
+                            && let Err(e) = job.run(&api, &cache, send)
+                        {
+                            send(Signal::Failed(format!("{e:#}")));
+                        }
+                    }
+                });
+            }
+            tx
+        };
+        Self {
+            samples: workers(2),
+            library: workers(1),
+        }
+    }
+
+    pub fn start(&self, token: u64, request: Request, volume: u8) -> Handle {
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let animate = Arc::new(AtomicBool::new(false));
+        let queue = match request {
+            Request::Sample(_) => &self.samples,
+            Request::Local(..) => &self.library,
+        };
+        let _ = queue.force_send(Job {
+            token,
+            request,
+            volume,
+            cancel: cancel.clone(),
+            animate: animate.clone(),
+            rx,
+        });
+        Handle {
+            tx,
+            cancel,
+            animate,
+        }
+    }
+}
+
+impl Job {
+    fn open(&self, api: &Sayo, cache: &Mutex<Samples>) -> Result<(Audio, Option<PathBuf>)> {
+        match &self.request {
+            Request::Sample(sid) => {
+                let cached = cache.lock().unwrap().get(*sid);
+                if let Some(data) = cached {
+                    return Ok((decode_sample(data)?, None));
+                }
+                let data =
+                    download(api, *sid, &self.cancel).context("暂时无法获取这首歌的试听片段")?;
+                let source = decode_sample(data.clone()).context("无法解码试听片段")?;
+                cache.lock().unwrap().insert(*sid, data);
+                Ok((source, None))
+            }
+            Request::Local(root, track) => {
+                let files = track.files(root)?;
+                let file = File::open(files.audio).context("本机音频文件不可用")?;
+                let decoder = Decoder::try_from(file).context("不支持这首歌的音频格式")?;
+                Ok((Box::new(decoder), files.background))
+            }
+        }
+    }
+
+    fn run(&self, api: &Sayo, cache: &Mutex<Samples>, emit: impl Fn(Signal) -> bool) -> Result<()> {
+        let (source, art) = self.open(api, cache)?;
+        if self.cancel.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut output =
+            OutputStreamBuilder::open_default_stream().context("无法打开音频输出设备")?;
+        output.log_on_drop(false);
+        let sink = Sink::connect_new(output.mixer());
+        let level = Arc::new(AtomicU32::new(0));
+        let duration = source.total_duration();
+        sink.set_volume(f32::from(self.volume) / 100.);
+        // The user may have paused or adjusted volume during file/device setup.
+        for control in self.rx.try_iter() {
+            match control {
+                Control::Pause(true) => sink.pause(),
+                Control::Pause(false) => sink.play(),
+                Control::Volume(value) => sink.set_volume(f32::from(value) / 100.),
+                Control::Seek(_) => {}
+            }
+        }
+        if !emit(Signal::Ready(duration, art)) {
+            return Ok(());
+        }
+        sink.append(Meter {
+            source,
+            level: level.clone(),
+            squares: 0.,
+            count: 0,
+        });
+        let mut last = Instant::now();
+        while !self.cancel.load(Ordering::Acquire) {
+            if sink.empty() {
+                emit(Signal::Finished);
+                break;
+            }
+            // Only the foreground player needs animation ticks. A paused sink
+            // wakes immediately on resume, seek or handle drop.
+            let interval = Duration::from_millis(if sink.is_paused() {
+                1000
+            } else if self.animate.load(Ordering::Relaxed) {
+                40
+            } else {
+                80
+            });
+            match self.rx.recv_timeout(interval) {
+                Ok(Control::Pause(true)) => sink.pause(),
+                Ok(Control::Pause(false)) => sink.play(),
+                Ok(Control::Volume(value)) => sink.set_volume(f32::from(value) / 100.),
+                Ok(Control::Seek(to)) => {
+                    if sink.try_seek(to).is_err() {
+                        emit(Signal::SeekFailed);
+                    }
+                    emit(Signal::Progress(sink.get_pos(), 0.));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if !sink.is_paused() && last.elapsed() >= interval {
+                let rms = f32::from_bits(level.load(Ordering::Relaxed));
+                if !emit(Signal::Progress(sink.get_pos(), rms)) {
+                    break;
+                }
+                last = Instant::now();
+            }
+        }
+        sink.stop();
+        Ok(())
+    }
+}
+
+// Sample the actual pre-volume signal in short blocks without allocating or
+// locking on the audio callback. Playback time and seeks stay with rodio.
+struct Meter {
+    source: Audio,
+    level: Arc<AtomicU32>,
+    squares: f32,
+    count: usize,
+}
+impl Iterator for Meter {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        let value = self.source.next()?;
+        self.squares += value * value;
+        self.count += 1;
+        if self.count == 1024 {
+            let rms = (self.squares / 1024.).sqrt().min(1.);
+            self.level.store(rms.to_bits(), Ordering::Relaxed);
+            self.count = 0;
+            self.squares = 0.;
+        }
+        Some(value)
+    }
+}
+impl Source for Meter {
+    fn current_span_len(&self) -> Option<usize> {
+        self.source.current_span_len()
+    }
+    fn channels(&self) -> u16 {
+        self.source.channels()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.source.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.source.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.source.try_seek(pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_is_lru_and_bounded_by_count_and_bytes() {
+        let mut cache = Samples::default();
+        for sid in 0..32 {
+            cache.insert(sid, Arc::from([1u8; 8]));
+        }
+        cache.get(0);
+        cache.insert(32, Arc::from([1u8; 8]));
+        assert!(cache.get(1).is_none() && cache.get(0).is_some());
+        for sid in 40..50 {
+            cache.insert(sid, vec![0; MAX_SAMPLE].into());
+        }
+        assert_eq!(cache.bytes, CACHE_LIMIT);
+        assert_eq!(cache.entries.len(), CACHE_LIMIT / MAX_SAMPLE);
+    }
+
+    #[test]
+    #[ignore = "Downloads only a short official sample, no output device required"]
+    fn live_music_sample() -> Result<()> {
+        let data = download(&Sayo::new()?, 873811, &AtomicBool::new(false))?;
+        let mut source = decode_sample(data.clone())?;
+        println!(
+            "{} bytes, duration {:?}",
+            data.len(),
+            source.total_duration()
+        );
+        ensure!(source.next().is_some(), "empty sample");
+        let duration = source.total_duration().context("missing sample duration")?;
+        source
+            .try_seek(duration / 2)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        ensure!(source.next().is_some(), "sample seek failed");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Plays a local lazer song through the audio device at zero volume"]
+    fn local_music_output() -> Result<()> {
+        let library = crate::lazer::music::scan(Default::default(), &AtomicBool::new(false))?;
+        let (tx, rx) = mpsc::channel();
+        let engine = Engine::new(Sayo::new()?, move |token, event| {
+            tx.send((token, event)).is_ok()
+        });
+        let play = |n: usize| {
+            engine.start(
+                n as u64,
+                Request::Local(library.root.clone(), library.tracks[n].clone()),
+                0,
+            )
+        };
+        ensure!(library.tracks.len() >= 3, "needs three tracks");
+        let mut handle = play(0);
+        let wait = |token: u64, accept: fn(&Signal) -> bool| -> Result<Signal> {
+            let start = Instant::now();
+            loop {
+                let (id, event) =
+                    rx.recv_timeout(Duration::from_secs(10).saturating_sub(start.elapsed()))?;
+                if id != token {
+                    continue;
+                }
+                if let Signal::Failed(e) = event {
+                    anyhow::bail!(e)
+                }
+                if matches!(event, Signal::SeekFailed) {
+                    anyhow::bail!("seek failed")
+                }
+                if accept(&event) {
+                    return Ok(event);
+                }
+            }
+        };
+        let Signal::Ready(Some(duration), _) = wait(0, |e| matches!(e, Signal::Ready(..)))? else {
+            anyhow::bail!("missing track duration")
+        };
+        wait(
+            0,
+            |e| matches!(e,Signal::Progress(position,_) if position.as_millis() > 100),
+        )?;
+        handle.send(Control::Pause(true));
+        handle.send(Control::Seek(duration / 2));
+        let Signal::Progress(pos, _) =
+            wait(0, |e| matches!(e,Signal::Progress(p,_) if p.as_secs() > 1))?
+        else {
+            unreachable!()
+        };
+        ensure!(
+            pos.abs_diff(duration / 2) < Duration::from_secs(1),
+            "seek mismatch"
+        );
+        handle.send(Control::Pause(false));
+        wait(0, |e| matches!(e,Signal::Progress(_,level) if *level > 0.))?;
+        drop(handle);
+        drop(play(1));
+        handle = play(2);
+        let Signal::Ready(Some(duration), _) = wait(2, |e| matches!(e, Signal::Ready(..)))? else {
+            anyhow::bail!("missing track duration")
+        };
+        handle.send(Control::Seek(
+            duration.saturating_sub(Duration::from_secs(1)),
+        ));
+        wait(2, |e| matches!(e, Signal::Finished))?;
+        println!("Muted playback, pause, seek, level meter, rapid switch and completion passed");
+        Ok(())
+    }
+}

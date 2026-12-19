@@ -5,6 +5,8 @@ mod batch;
 mod cache;
 mod download;
 mod lazer;
+mod lyrics;
+mod music;
 mod performance;
 mod platform;
 mod playfield;
