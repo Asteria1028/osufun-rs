@@ -1,5 +1,6 @@
 pub mod api;
 pub mod batch;
+pub mod cache;
 pub mod download;
 pub mod lazer;
 pub mod performance;
