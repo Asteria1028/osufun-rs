@@ -1,0 +1,58 @@
+# 构建与测试
+
+[返回项目首页](../README.md)　·　[玩家指南](./guide.md)
+
+## 从源码构建
+
+在 Windows 上安装 Rust stable MSVC、Visual Studio C++ 构建工具和 Windows SDK。在项目根目录运行以下命令。
+
+```powershell
+cargo run --locked
+cargo build --release --locked
+```
+
+发布版位于 `target\release\osufun.exe`，图标资源已嵌入。项目使用 [GPUI Kit](https://docs.rs/gpui-kit/) 的原生窗口、输入、图标和滚动组件。预览画布在 `src/playfield.rs`，解析、播放和 Mods 在 `src/preview.rs`，队列与文件处理在 `src/download.rs` 和 `src/studio.rs`。
+
+构建包含官方计算器的版本还需安装 .NET 10 SDK 和 osu!lazer。默认从 `%LOCALAPPDATA%\osulazer\current` 引用官方程序集，构建时可用 `OSUFUN_LAZER_ROOT` 指定包含 `osu.Game.dll` 的目录。构建脚本编译 `tools/LazerPerformance`，仅嵌入自有适配程序和运行时配置。缺少这些构建依赖时会生成使用 Rust 估算的版本。
+
+## 打包
+
+在 Windows x64 上使用 PowerShell 7 运行 `./tools/package.ps1` 可生成发布 ZIP。脚本会重新映射编译路径、汇总依赖许可信息，并校验压缩包中的每个文件。打包输出位于 `target/release`。
+
+生成单文件安装包还需 [NSIS 3](https://nsis.sourceforge.io/Download)（已用 3.13 验证）。若编译器不在标准位置，可为以下命令加上 `-NsisPath` 并指定 `makensis.exe`。安装版使用独立的 x64 构建目录，保留原 ZIP。
+
+```powershell
+./tools/package.ps1 -Installer
+./tools/installer/test.ps1
+```
+
+测试脚本使用临时文件夹、模拟快捷方式目录和独立注册表测试项，覆盖安装、升级、重装、冲突检测与卸载。
+
+## 测试
+
+```powershell
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo test --locked --features ui-tests ui_tests
+cargo test --locked live_search -- --ignored
+cargo test --locked live_preview -- --ignored
+```
+
+最后两条会连接 Sayobot 做分页、模式筛选、实际下载、四模式解析及音频定位测试。测试文件写入临时目录，不会启动游戏或向曲库导入谱面。
+
+在安装了官方规则集的本机运行 `cargo test --locked local_official_rulesets -- --ignored --nocapture` 可验证四种模式。运行 `cargo test --locked live_profile -- --ignored --nocapture` 会查询本机玩家的公开资料并计算最新成绩，需要官网或缓存里有可用记录。
+
+UI 测试使用 GPUI Kit 的内存窗口，覆盖两种尺寸的首次引导、设置导航、快捷键和清理确认。无需访问桌面。`cargo test --locked local_environment -- --ignored --nocapture` 检查已安装的运行环境并计算内置样例。`cargo test --locked local_cache_inventory -- --ignored --nocapture` 只读统计现有缓存。
+
+普通单元测试会在临时目录验证本机成绩保存、刷新、去重、离线计算和错误版本拒绝。运行 `cargo test --locked local_recent_scores -- --ignored --nocapture` 可只读验证实际成绩和本机 PP。运行 `cargo test --locked local_score_modes -- --ignored --nocapture` 可检查四个模式与官网缓存的合并结果。
+
+在安装了 lazer 的本机，可执行 `cargo test --locked local_library -- --ignored --nocapture` 验证实际目录和有效 SID 数量。将 `OSUFUN_TEST_CONFIG` 环境变量指向旧下载器的配置文件后，执行 `cargo test --locked live_check -- --ignored --nocapture` 可进行只读查缺测试。可通过 `OSUFUN_TEST_SINCE` 设置测试起始日期。
+
+## 接口与资源
+
+- [Sayobot 列表](https://www.showdoc.cc/SoulDee?page_id=3969517351482508)、[详情 V2](https://www.showdoc.cc/SoulDee?page_id=3969427612758520) 和 [静态资源与下载](https://www.showdoc.cc/SoulDee?page_id=3969242108165986)
+- [osu!lazer 桌面端的文件导入入口](https://github.com/ppy/osu/blob/master/osu.Desktop/Program.cs)
+- [官方难度计算器](https://github.com/ppy/osu/blob/master/osu.Game/Rulesets/Difficulty/DifficultyCalculator.cs) 与 [标准模式表现分计算器](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu/Difficulty/OsuPerformanceCalculator.cs)
+- [rosu-map](https://docs.rs/rosu-map/) 解析谱面， [Rodio](https://docs.rs/rodio/0.21.1/rodio/) 播放音频
+- 界面图标使用 GPUI Kit 内置的 Lucide 资源，授权声明见 [LICENSE-LUCIDE](../LICENSE-LUCIDE)。应用不内置谱面、歌曲或封面。
