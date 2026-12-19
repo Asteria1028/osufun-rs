@@ -461,7 +461,7 @@ impl Studio {
             }
             return empty(I::Search, "没有找到谱面", "试试别的关键词或游戏模式。").flex_1();
         }
-        let cols = (((width - 28.) / 280.).floor() as usize).clamp(2, 6);
+        let cols = (((width - 28.) / 255.).floor() as usize).clamp(2, 6);
         let height = (((width - 44. - (cols as f32 - 1.) * 16.) / cols as f32) * 0.397)
             .round()
             .clamp(94., 156.);

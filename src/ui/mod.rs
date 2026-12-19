@@ -297,6 +297,127 @@ fn logo() -> Div {
 }
 
 impl Studio {
+    fn nav_width(&self, width: f32) -> f32 {
+        if !self.library.settings.onboarded || matches!(self.tab, Tab::Welcome | Tab::Settings) {
+            0.
+        } else if width >= 1280. && !self.preview {
+            (width * 0.125).clamp(162., 190.)
+        } else {
+            78.
+        }
+    }
+
+    fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let compact = width < 100.;
+        let active = self.library.jobs.iter().filter(|j| j.active()).count();
+        let mut rail = col()
+            .w(px(width))
+            .flex_shrink_0()
+            .min_h_0()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .px(px(if compact { 7. } else { 12. }))
+            .py(px(16.))
+            .gap(px(5.));
+        let tabs = [
+            (Tab::Discover, I::Compass, "发现谱面"),
+            (Tab::Favorites, I::Heart, "我的收藏"),
+            (Tab::Downloads, I::Download, "下载队列"),
+            (Tab::Profile, I::UserRound, "个人数据"),
+            (Tab::Speed, I::Keyboard, "手速测试"),
+        ];
+        for (index, (tab, i, label)) in tabs.into_iter().enumerate() {
+            if index == 0 || index == 3 {
+                if index == 3 {
+                    rail = rail.child(rule().my(px(9.)));
+                }
+                if !compact {
+                    rail = rail.child(
+                        strong(
+                            if index == 0 {
+                                "谱面"
+                            } else {
+                                "玩家与工具"
+                            },
+                            12.,
+                            FAINT,
+                        )
+                        .pl(px(13.))
+                        .mb(px(5.)),
+                    );
+                }
+            }
+            let on = self.tab == tab;
+            let color = if on { ACCENT } else { MUTED };
+            let count = if active > 99 {
+                "99+".to_string()
+            } else {
+                active.to_string()
+            };
+            let entry = button(("tab", index))
+                .relative()
+                .w_full()
+                .h(px(if compact { 60. } else { 44. }))
+                .when(compact, |b| b.flex_col().gap(px(4.)))
+                .when(!compact, |b| b.justify_start().gap(px(10.)).px(px(12.)))
+                .child(motion::selection(on, SOFT))
+                .child(icon(i, if compact { 20. } else { 18. }, color))
+                .child(strong(label, if compact { 11.5 } else { 14. }, color))
+                .when(tab == Tab::Downloads && active > 0, |b| {
+                    b.when(!compact, |b| b.child(space())).child(
+                        div()
+                            .when(compact, |d| d.absolute().top(px(1.)).right(px(2.)))
+                            .child(motion::enter(
+                                ("queue-count", active),
+                                strong(count, 10.5, BG)
+                                    .rounded_full()
+                                    .bg(rgb(PINK))
+                                    .px(px(4.)),
+                                -4.,
+                                0,
+                            )),
+                    )
+                })
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.navigate(tab, cx)
+                }))
+                .test_support();
+            rail = rail.child(entry);
+        }
+        let count = self.bulk.count;
+        let hint = self.bulk.library_status.clone();
+        rail.child(space()).child(rule().mb(px(6.))).child(
+            button("library-status")
+                .h(px(if compact { 42. } else { 56. }))
+                .w_full()
+                .when(!compact, |b| b.justify_start().px(px(10.)).gap(px(9.)))
+                .child(icon(
+                    I::Database,
+                    17.,
+                    if count.is_some() { MINT } else { FAINT },
+                ))
+                .when(!compact, |b| {
+                    b.child(
+                        col()
+                            .gap(px(1.))
+                            .child(strong("本机曲库", 12., INK))
+                            .child(text(
+                                count.map_or_else(|| "查看配置".into(), |n| format!("{n} 套谱面")),
+                                11.5,
+                                MUTED,
+                            )),
+                    )
+                })
+                .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                .on_click(cx.listener(|s, _, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.settings_page(crate::studio::Section::Lazer, cx)
+                })),
+        )
+    }
+
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         if self.tab == Tab::Welcome || !self.library.settings.onboarded {
             return TitleBar::new()
@@ -323,70 +444,10 @@ impl Studio {
                         ),
                 );
         }
-        let active = self.library.jobs.iter().filter(|j| j.active()).count();
-        let nav = [
-            (Tab::Discover, I::Compass, "发现谱面"),
-            (Tab::Favorites, I::Heart, "我的收藏"),
-            (Tab::Downloads, I::Download, "下载队列"),
-            (Tab::Profile, I::UserRound, "个人数据"),
-            (Tab::Speed, I::Keyboard, "手速测试"),
-        ];
-        let tabs = nav.into_iter().enumerate().map(|(index, (tab, i, label))| {
-            let selected = self.tab == tab && !self.preview;
-            let color = if selected { PINK } else { MUTED };
-            row()
-                .id(("tab", index))
-                .h_full()
-                .relative()
-                .px(px(if width < 1160. {
-                    10.
-                } else if width < 1310. {
-                    12.
-                } else {
-                    16.
-                }))
-                .gap(px(7.))
-                .cursor_pointer()
-                .occlude()
-                .hover(|s| s.bg(rgb(CARD)))
-                .when(width >= 1160., |el| el.child(icon(i, 17., color)))
-                .child(strong(label, 14., color))
-                .when(tab == Tab::Downloads && active > 0, |el| {
-                    el.child(motion::enter(
-                        ("queue-count", active),
-                        strong(active.to_string(), 11., INK)
-                            .rounded_full()
-                            .bg(rgb(SOFT))
-                            .px(px(6.)),
-                        -5.,
-                        0,
-                    ))
-                })
-                .child(
-                    row()
-                        .absolute()
-                        .bottom_0()
-                        .left(px(12.))
-                        .right(px(12.))
-                        .justify_center()
-                        .h(px(3.))
-                        .child(motion::fill_bar(
-                            "nav-line",
-                            if selected { 1. } else { 0. },
-                            PINK,
-                        )),
-                )
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    w.focus(&s.focus, cx);
-                    s.navigate(tab, cx)
-                }))
-        });
         let search = row()
             .occlude()
-            .w(px((width * 0.275)
-                .min(width - if width >= 1160. { 982. } else { 775. })
-                .clamp(138., 405.)))
-            .h(px(37.))
+            .w(px((width * 0.39).clamp(320., 548.)))
+            .h(px(36.))
             .rounded(px(10.))
             .bg(rgb(CARD))
             .border_1()
@@ -395,12 +456,11 @@ impl Studio {
             .gap(px(6.))
             .child(icon(I::Search, 16., MUTED))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.search).appearance(false).cleanable(true)),
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.search).appearance(false).cleanable(true),
+                ),
             )
-            .when(width > 1250., |el| {
+            .when(width >= 930., |el| {
                 el.child(
                     text(
                         format!(
@@ -417,23 +477,18 @@ impl Studio {
                 )
             });
         TitleBar::new()
-            .h(px(64.))
-            .pl(px(if width < 1080. { 14. } else { 24. }))
+            .h(px(58.))
+            .pl(px(20.))
             .bg(rgb(PANEL))
             .border_color(rgb(LINE))
+            .child(row().flex_1().child(logo()))
+            .child(search)
             .child(
                 row()
-                    .h_full()
-                    .gap(px(if width < 1190. { 12. } else { 21. }))
-                    .child(logo())
-                    .child(divider())
-                    .child(row().h_full().children(tabs)),
-            )
-            .child(
-                row()
-                    .gap(px(if width < 1080. { 6. } else { 11. }))
-                    .mr(px(10.))
-                    .child(search)
+                    .flex_1()
+                    .justify_end()
+                    .gap(px(12.))
+                    .mr(px(12.))
                     .child(
                         tool("open-settings", I::Settings, "设置中心")
                             .occlude()
@@ -538,7 +593,9 @@ impl Render for Studio {
             theme.ring = rgb(PINK).into();
             theme.background = rgb(BG).into();
         }
-        let width = f32::from(window.viewport_size().width);
+        let viewport = f32::from(window.viewport_size().width);
+        let rail = self.nav_width(viewport);
+        let width = viewport - rail;
         let height = f32::from(window.viewport_size().height);
         if self.preview
             && let Some(p) = &mut self.player
@@ -590,13 +647,20 @@ impl Render for Studio {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(Self::on_key_up))
-            .child(self.header(width, cx))
-            .child(motion::enter(
-                ("page", if self.preview { 8 } else { self.tab as usize }),
-                body,
-                8.,
-                0,
-            ))
+            .child(self.header(viewport, cx))
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .when(rail > 0., |r| r.child(self.sidebar(rail, cx)))
+                    .child(motion::enter(
+                        ("page", if self.preview { 8 } else { self.tab as usize }),
+                        body,
+                        8.,
+                        0,
+                    )),
+            )
             .when_some(self.hub.confirmed, |el, confirm| {
                 el.child(fade("confirm-dialog", self.settings_dialog(confirm, cx)))
             })

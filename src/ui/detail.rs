@@ -419,7 +419,7 @@ impl Studio {
             ("detail", map.sid as usize),
             col()
                 .size_full()
-                .child(self.hero(map, ((height - 64.) * 0.265).clamp(143., 244.)))
+                .child(self.hero(map, ((height - 58.) * 0.265).clamp(143., 244.)))
                 .child(main),
         ))
     }
