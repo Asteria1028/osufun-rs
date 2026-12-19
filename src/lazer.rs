@@ -1,6 +1,8 @@
 //! Resolve the actual storage root and read snapshots of lazer's Realm.
 //! Indexing and score tracking stay read-only. Explicit library changes are isolated in cleanup.
 pub mod cleanup;
+pub mod music;
+mod realm;
 pub mod scores;
 use anyhow::{Context, Result, bail, ensure};
 use std::{

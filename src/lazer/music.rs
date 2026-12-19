@@ -1,0 +1,287 @@
+//! Offline music index. Read Realm columns in bulk; resolve file links only
+//! for the track being opened. Names from a beatmap never become disk paths.
+use super::{
+    Array, File, Header, Location, header,
+    realm::{Table, catalog, path_for},
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct Track {
+    pub sid: u32,
+    pub added: i64,
+    pub title: String,
+    pub artist: String,
+    pub search: String,
+    set: i64,
+    audio: String,
+    background: String,
+}
+
+pub struct Collection {
+    pub root: PathBuf,
+    pub tracks: Vec<Track>,
+    pub recent: Vec<usize>,
+}
+
+impl Collection {
+    pub fn new(root: PathBuf, tracks: Vec<Track>) -> Self {
+        let mut recent: Vec<_> = (0..tracks.len()).collect();
+        recent.sort_unstable_by_key(|&i| (std::cmp::Reverse(tracks[i].added), i));
+        Self {
+            root,
+            tracks,
+            recent,
+        }
+    }
+}
+
+pub struct Files {
+    pub audio: PathBuf,
+    pub background: Option<PathBuf>,
+}
+
+fn normalized(name: &str) -> String {
+    name.trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_lowercase()
+}
+
+fn snapshot<T>(root: &Path, read: impl Fn(&mut File, &Header) -> Result<T>) -> Result<T> {
+    let mut f = File::open(root.join("client.realm")).context("无法打开本机曲库")?;
+    for _ in 0..3 {
+        let version = header(&mut f)?;
+        let result = read(&mut f, &version);
+        if version == header(&mut f)? {
+            return result;
+        }
+    }
+    bail!("osu!lazer 正在更新曲库，请稍后重试")
+}
+
+pub fn scan(location: Location, cancel: &AtomicBool) -> Result<Collection> {
+    let root = location.resolve()?;
+    let tracks = snapshot(&root, |f, version| {
+        let (names, tables) = catalog(f, version)?;
+        let sets = Table::new(f, &names, &tables, "class_BeatmapSet")?;
+        let maps = Table::new(f, &names, &tables, "class_Beatmap")?;
+        let meta = Table::new(f, &names, &tables, "class_BeatmapMetadata")?;
+        let check = || -> Result<()> {
+            ensure!(!cancel.load(Ordering::Relaxed), "已取消曲库读取");
+            Ok(())
+        };
+        let mut installed = HashMap::new();
+        sets.visit(f, |f, node, keys| {
+            check()?;
+            let deleted = sets.column(f, node, "DeletePending", 1)?;
+            let ids = sets.column(f, node, "OnlineID", 0)?;
+            let dates = sets.column(f, node, "DateAdded", 8)?.child(f, 0)?;
+            for (i, &key) in keys.iter().enumerate() {
+                if deleted.int(i)? == 0 {
+                    installed.insert(
+                        key,
+                        (
+                            u32::try_from(ids.int(i)?).unwrap_or_default(),
+                            dates.int(i + 1)?,
+                        ),
+                    );
+                }
+            }
+            Ok(())
+        })?;
+        let mut owners = HashMap::new();
+        for node in maps.leaves(f)? {
+            check()?;
+            let links = maps.column(f, &node, "BeatmapSet", 12)?;
+            let metadata = maps.column(f, &node, "Metadata", 12)?;
+            for i in 0..links.count {
+                let set = links.int(i)?;
+                if let Some(&(sid, added)) = installed.get(&set) {
+                    owners.insert(metadata.int(i)?, (set, sid, added));
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut tracks = Vec::with_capacity(installed.len());
+        meta.visit(f, |f, node, keys| {
+            check()?;
+            let mut read = |name| meta.column(f, node, name, 2)?.strings(f, keys.len());
+            let audio = read("AudioFile")?;
+            let mut rows = Vec::new();
+            for (i, key) in keys.iter().enumerate() {
+                let Some(&(set, sid, added)) = owners.get(key) else {
+                    continue;
+                };
+                let name = normalized(&audio[i]);
+                if !name.is_empty() && seen.insert((set, name.clone())) {
+                    rows.push((i, set, sid, added, name));
+                }
+            }
+            if rows.is_empty() {
+                return Ok(());
+            }
+            let titles = read("Title")?;
+            let artists = read("Artist")?;
+            let native_titles = read("TitleUnicode")?;
+            let native_artists = read("ArtistUnicode")?;
+            let backgrounds = read("BackgroundFile")?;
+            for (i, set, sid, added, audio) in rows {
+                let title = if titles[i].trim().is_empty() {
+                    &audio
+                } else {
+                    &titles[i]
+                };
+                let artist = &artists[i];
+                tracks.push(Track {
+                    sid,
+                    added,
+                    set,
+                    search: format!(
+                        "{title} {artist} {} {} {sid}",
+                        native_titles[i], native_artists[i]
+                    )
+                    .to_lowercase(),
+                    title: title.clone(),
+                    artist: artist.clone(),
+                    audio,
+                    background: normalized(&backgrounds[i]),
+                });
+            }
+            Ok(())
+        })?;
+        Ok(tracks)
+    })?;
+    let mut tracks = tracks;
+    tracks.sort_unstable_by(|a, b| (&a.search, a.set, &a.audio).cmp(&(&b.search, b.set, &b.audio)));
+    Ok(Collection::new(root, tracks))
+}
+
+// A list of links stores raw object keys, and large sets can have multiple leaves.
+fn file_links(f: &mut File, node: Array, depth: u8, out: &mut Vec<i64>) -> Result<()> {
+    ensure!(
+        depth < 8 && node.count <= 65536 && out.len() < 65536,
+        "谱面文件索引异常"
+    );
+    if node.flags & 0x80 != 0 {
+        for i in 3..node.count {
+            let child = node.child(f, i)?;
+            file_links(f, child, depth + 1, out)?;
+        }
+    } else {
+        for i in 0..node.count {
+            out.push(node.int(i)?.checked_add(1).context("曲库文件引用溢出")?);
+        }
+    }
+    Ok(())
+}
+
+impl Track {
+    pub fn has_background(&self) -> bool {
+        !self.background.is_empty()
+    }
+    pub fn files(&self, root: &Path) -> Result<Files> {
+        snapshot(root, |f, version| {
+            let (names, tables) = catalog(f, version)?;
+            let sets = Table::new(f, &names, &tables, "class_BeatmapSet")?;
+            let usages = Table::new(f, &names, &tables, "class_RealmNamedFileUsage")?;
+            let files = Table::new(f, &names, &tables, "class_File")?;
+            let (set, i) = sets.lookup(f, self.set)?;
+            ensure!(
+                sets.column(f, &set, "DeletePending", 1)?.int(i)? == 0
+                    && u32::try_from(sets.column(f, &set, "OnlineID", 0)?.int(i)?)
+                        .unwrap_or_default()
+                        == self.sid,
+                "谱面已变更，请刷新音乐库"
+            );
+            let list = sets.column(f, &set, "Files", 12)?.child(f, i)?;
+            let mut links = Vec::new();
+            file_links(f, list, 0, &mut links)?;
+            let mut audio = None;
+            let mut background = None;
+            for key in links {
+                let (entry, row) = usages.lookup(f, key)?;
+                let name = normalized(&usages.column(f, &entry, "Filename", 2)?.text(f, row)?);
+                if name != self.audio && name != self.background {
+                    continue;
+                }
+                let key = usages.column(f, &entry, "File", 12)?.int(row)?;
+                let (record, row) = files.lookup(f, key)?;
+                let hash = files
+                    .column(f, &record, "Hash", 2)?
+                    .text(f, row)?
+                    .to_ascii_lowercase();
+                let path = path_for(root, &hash)?;
+                if name == self.audio {
+                    audio = Some(path)
+                } else {
+                    background = Some(path)
+                }
+                if audio.is_some() && (self.background.is_empty() || background.is_some()) {
+                    break;
+                }
+            }
+            Ok(Files {
+                audio: audio.context("找不到本机谱面音轨，请刷新音乐库")?,
+                background,
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_names_without_building_paths_from_them() {
+        assert_eq!(normalized(r".\MUSIC\Track.MP3"), "music/track.mp3");
+        assert!(path_for(Path::new("root"), "../not-a-hash").is_err());
+    }
+
+    #[test]
+    #[ignore = "Reads the configured local lazer library without writing it"]
+    fn local_music_library() -> Result<()> {
+        use rodio::{Decoder, Source};
+        let start = std::time::Instant::now();
+        let library = scan(Location::default(), &AtomicBool::new(false))?;
+        println!(
+            "{} tracks scanned in {:?}",
+            library.tracks.len(),
+            start.elapsed()
+        );
+        ensure!(!library.tracks.is_empty(), "empty music library");
+        let mut unique = HashSet::new();
+        for track in &library.tracks {
+            assert!(unique.insert((track.set, &track.audio)));
+        }
+        let mut backgrounds = 0;
+        for track in library
+            .tracks
+            .iter()
+            .step_by((library.tracks.len() / 12).max(1))
+            .take(12)
+        {
+            let files = track.files(&library.root)?;
+            let mut source = Decoder::try_from(File::open(files.audio)?)?;
+            ensure!(source.next().is_some(), "empty audio stream");
+            if let Some(duration) = source.total_duration() {
+                source
+                    .try_seek(duration / 2)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                ensure!(source.next().is_some(), "seek failed");
+            }
+            backgrounds += usize::from(files.background.is_some_and(|p| p.is_file()));
+        }
+        println!(
+            "found {backgrounds} backgrounds after {:?}",
+            start.elapsed()
+        );
+        Ok(())
+    }
+}

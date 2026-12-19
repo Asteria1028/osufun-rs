@@ -101,6 +101,103 @@ impl Fixture {
 }
 
 #[test]
+fn music_uses_set_file_links_and_skips_pending_deletions() -> Result<()> {
+    use crate::lazer::{Location, music};
+    use std::sync::atomic::AtomicBool;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    fs::create_dir(root.join("files"))?;
+    let mut db = Fixture(vec![0; 24]);
+    let sid = db.array(&[77, 78, -1]);
+    let deleted = db.array(&[0, 1, 0]);
+    let links = db.array(&[1, 0, 2]);
+    let lists = db.array(&[links, links, links]);
+    let secs = db.array(&[i64::MIN, 1000, 2000, 3000]);
+    let nanos = db.array(&[0; 3]);
+    let dates = db.array(&[secs, nanos]);
+    let sets = db.table(
+        3,
+        &[
+            ("OnlineID", 0, sid),
+            ("DeletePending", 1, deleted),
+            ("Files", 12, lists),
+            ("DateAdded", 8, dates),
+        ],
+        1,
+    );
+    let set_keys = db.array(&[1, 1, 1, 2, 3]);
+    let metadata = db.array(&[1, 2, 3, 4, 5]);
+    let maps = db.table(
+        5,
+        &[("BeatmapSet", 12, set_keys), ("Metadata", 12, metadata)],
+        1,
+    );
+    let titles = db.strings(&["Song", "Song", "Alt", "Removed", "Offline"]);
+    let artists = db.strings(&["Test"; 5]);
+    let native = db.strings(&["测试"; 5]);
+    let audio = db.strings(&[
+        "track.mp3",
+        "Track.mp3",
+        "alt.ogg",
+        "deleted.mp3",
+        "track.mp3",
+    ]);
+    let art = db.strings(&[r"img\a.jpg"; 5]);
+    let meta = db.table(
+        5,
+        &[
+            ("Title", 2, titles),
+            ("Artist", 2, artists),
+            ("ArtistUnicode", 2, native),
+            ("TitleUnicode", 2, native),
+            ("AudioFile", 2, audio),
+            ("BackgroundFile", 2, art),
+        ],
+        1,
+    );
+    let file_keys = db.array(&[3, 2, 1]);
+    let filenames = db.strings(&["alt.ogg", "img/a.jpg", "track.mp3"]);
+    let usages = db.table(3, &[("File", 12, file_keys), ("Filename", 2, filenames)], 1);
+    let hashes = db.strings(&[&"a".repeat(64), &"b".repeat(64), &"c".repeat(64)]);
+    let files = db.table(3, &[("Hash", 2, hashes)], 1);
+    let classes = db.strings(&[
+        "class_BeatmapSet",
+        "class_Beatmap",
+        "class_BeatmapMetadata",
+        "class_RealmNamedFileUsage",
+        "class_File",
+    ]);
+    let tables = db.array(&[sets, maps, meta, usages, files]);
+    let top = db.array(&[classes, tables]);
+    db.0[..8].copy_from_slice(&top.to_le_bytes());
+    db.0[16..20].copy_from_slice(b"T-DB");
+    db.0[20] = 24;
+    let path = root.join("client.realm");
+    fs::write(&path, &db.0)?;
+    let location = Location {
+        manual: Some(root.to_path_buf()),
+        exe: None,
+    };
+    assert!(music::scan(location.clone(), &AtomicBool::new(true)).is_err());
+    let library = music::scan(location, &AtomicBool::new(false))?;
+    assert_eq!(library.tracks.len(), 3);
+    assert_eq!(
+        library.tracks.iter().map(|t| t.sid).collect::<Vec<_>>(),
+        vec![77, 0, 77]
+    );
+    let song = &library.tracks[2];
+    assert_eq!(song.added, 1000);
+    assert_eq!(library.recent, [1, 0, 2]);
+    assert_eq!(song.title, "Song");
+    assert!(song.search.contains("测试"));
+    let assets = song.files(root)?;
+    assert_eq!(assets.audio, path_for(root, &"a".repeat(64))?);
+    assert_eq!(assets.background, Some(path_for(root, &"b".repeat(64))?));
+    assert_eq!(fs::read(path)?, db.0);
+    Ok(())
+}
+
+#[test]
 fn offline_save_refresh_upload_and_merge() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
