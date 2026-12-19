@@ -296,7 +296,7 @@ impl Studio {
             .h(px(height))
             .flex_shrink_0()
             .overflow_hidden()
-            .child(self.cover(sid, 12., 0.))
+            .child(self.cover(sid, SizeClass::Thumb, true, 12., 0.))
             .child(div().absolute().inset_0().bg(linear_gradient(
                 180.,
                 linear_color_stop(rgba(0x08091700), 0.37),
@@ -481,7 +481,8 @@ impl Studio {
                     s.prefetch(visible.end, rows, window, cx);
                 }
                 let maps = s.maps();
-                visible
+                let result = visible
+                    .clone()
                     .map(|ix| {
                         let chunk = &maps[ix * cols..((ix + 1) * cols).min(maps.len())];
                         row()
@@ -504,9 +505,24 @@ impl Studio {
                                 div().flex_1().border_2().border_color(transparent_black())
                             }))
                     })
-                    .collect()
+                    .collect();
+                // Give every visible card a chance to claim a worker first.
+                // Skip the single-row measurement pass used by uniform_list.
+                if visible.len() > 1 {
+                    for row in (visible.end..(visible.end + 2).min(rows))
+                        .chain((visible.start.saturating_sub(2)..visible.start).rev())
+                    {
+                        for m in &maps[row * cols..((row + 1) * cols).min(maps.len())] {
+                            s.covers.prefetch(m.sid);
+                        }
+                    }
+                }
+                result
             }),
         )
+        // GPUI measures one row even when it is offscreen. Use the scroll
+        // anchor so the first row doesn't stay permanently hot in the LRU.
+        .with_width_from_item(Some(grid.first_item() / cols))
         .size_full()
         .track_scroll(&grid.handle);
         let viewport = scroll_frame(bar, &grid.handle, list);

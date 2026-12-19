@@ -77,6 +77,7 @@ impl Discovery {
 
 impl Studio {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.covers.clear(cx);
         self.feed.reset();
         self.discover_grid = GridScroll::default();
         self.discover_panel = Inspector::default();
@@ -134,11 +135,6 @@ impl Studio {
         let Some(added) = self.feed.complete(token, result) else {
             return;
         };
-        for map in &self.feed.items[added.clone()] {
-            if !self.covers.contains_key(&map.sid) {
-                let _ = self.cover_tx.try_send(map.sid);
-            }
-        }
         if self.tab == Tab::Discover {
             if added.start == 0 && !added.is_empty() {
                 self.restore_discovery(cx);

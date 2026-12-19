@@ -11,7 +11,7 @@ mod viewer;
 use crate::{
     api::{self, MODES, Set},
     download::{Package, Status},
-    studio::{Studio, Tab},
+    studio::{SizeClass, Studio, Tab},
 };
 use gpui_kit::{
     assets::IconName as I,
@@ -526,7 +526,7 @@ impl Studio {
             )
     }
 
-    fn cover(&self, sid: u32, top: f32, bottom: f32) -> Div {
+    fn cover(&self, sid: u32, class: SizeClass, online: bool, top: f32, bottom: f32) -> Div {
         let colors = [0x342042, 0x1b4457, 0x48334b, 0x25284e, 0x284050];
         div()
             .absolute()
@@ -545,7 +545,7 @@ impl Studio {
                     .justify_center()
                     .child(icon(I::Music2, 32., FAINT)),
             )
-            .when_some(self.covers.get(&sid).cloned(), |el, p| {
+            .when_some(self.covers.image(sid, class, online), |el, p| {
                 el.child(fade(
                     ("art", sid as usize),
                     div().absolute().inset_0().child(
@@ -602,6 +602,7 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.covers.begin_frame();
         let prefs = &self.library.settings;
         let old = LOOK.replace((prefs.palette, prefs.accent, prefs.animations));
         if old.0 != prefs.palette || old.1 != prefs.accent {

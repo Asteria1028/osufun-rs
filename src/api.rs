@@ -147,6 +147,10 @@ pub fn parse_batch(input: &str) -> (Vec<u32>, usize) {
     (ids, invalid)
 }
 
+pub fn cover_path(cache: &Path, sid: u32) -> PathBuf {
+    cache.join("covers").join(format!("{sid}.jpg"))
+}
+
 #[derive(Clone)]
 pub struct Sayo(pub Client);
 
@@ -307,7 +311,7 @@ impl Sayo {
 
     pub fn cover(&self, sid: u32, cache: &Path) -> Result<PathBuf> {
         let dir = cache.join("covers");
-        let path = dir.join(format!("{sid}.jpg"));
+        let path = cover_path(cache, sid);
         if !path.is_file() {
             fs::create_dir_all(&dir)?;
             let mut buf = Vec::new();

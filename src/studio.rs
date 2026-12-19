@@ -1,5 +1,7 @@
 mod bulk;
 mod cleanup;
+mod covers;
+pub(crate) use covers::{Covers, SizeClass};
 mod dashboard;
 mod discovery;
 mod settings;
@@ -57,7 +59,7 @@ enum Event {
     IndexFailed(PathBuf, String),
     List(u64, anyhow::Result<Page>),
     Detail(Tab, u64, anyhow::Result<Detail>),
-    Cover(u32, PathBuf),
+    Cover(covers::Loaded),
     Progress(PathBuf, u64, u64),
     Complete(PathBuf, anyhow::Result<Option<Receipt>>),
     Imported(ImportResults),
@@ -94,7 +96,7 @@ pub struct Studio {
     discover_panel: Inspector,
     favorites_panel: Inspector,
     detail_token: u64,
-    pub covers: HashMap<u32, PathBuf>,
+    pub covers: Covers,
     pub selecting: bool,
     pub selection: BTreeMap<u32, Set>,
     pub paused: bool,
@@ -118,7 +120,6 @@ pub struct Studio {
     pub toast_id: u64,
     dl: Downloader,
     tx: Sender<Event>,
-    cover_tx: Sender<u32>,
     import_tx: Sender<ImportBatch>,
     writable: bool,
     last_save: std::time::Instant,
@@ -208,18 +209,17 @@ impl Studio {
         })
         .detach();
 
-        let (cover_tx, cover_rx) = async_channel::unbounded();
-        for _ in 0..4 {
-            let (api, tx, rx) = (api.clone(), tx.clone(), cover_rx.clone());
-            thread::spawn(move || {
-                let cache = cache_dir();
-                while let Ok(sid) = rx.recv_blocking() {
-                    if let Ok(path) = api.cover(sid, &cache) {
-                        let _ = tx.try_send(Event::Cover(sid, path));
-                    }
-                }
-            });
-        }
+        let covers = Covers::new(&api, &tx);
+        cx.observe_window_visibility(window, |s, visibility, _, cx| {
+            s.covers.hidden = !visibility.is_visible();
+            if s.covers.hidden && s.library.settings.trim_hidden {
+                s.covers.clear(cx);
+            }
+            if !s.covers.hidden {
+                cx.notify()
+            }
+        })
+        .detach();
         // Serialize manual and automatic launches off the UI thread. On a
         // normal close, submit the last partial group before dropping the queue.
         let (import_tx, import_rx) = async_channel::unbounded::<ImportBatch>();
@@ -229,7 +229,8 @@ impl Studio {
                 let _ = events.try_send(Event::Imported(batch.send()));
             }
         });
-        cx.on_release(move |s, _| {
+        cx.on_release(move |s, cx| {
+            s.covers.clear(cx);
             if let Some(batch) = s.library.take_import(ImportRequest::Pending) {
                 let _ = s.import_tx.try_send(batch);
             }
@@ -267,7 +268,7 @@ impl Studio {
             discover_panel: Inspector::default(),
             favorites_panel: Inspector::default(),
             detail_token: 0,
-            covers: HashMap::new(),
+            covers,
             selecting: false,
             selection: BTreeMap::new(),
             paused: false,
@@ -291,15 +292,11 @@ impl Studio {
             toast_id: 0,
             dl: Downloader::new(api),
             tx,
-            cover_tx,
             import_tx,
         };
         if !writable {
             studio.library.settings.onboarded = true;
             studio.message("本地记录无法读取，本次更改不会覆盖原文件", cx);
-        }
-        for job in studio.library.jobs.iter().rev().take(30) {
-            let _ = studio.cover_tx.try_send(job.map.sid);
         }
         studio.refresh_index(cx);
         #[cfg(windows)]
@@ -352,6 +349,7 @@ impl Studio {
         }
         let changed = self.tab != tab;
         if changed {
+            self.covers.cancel_pending();
             self.feed.selecting_range = None;
             self.tap.unfocus();
         }
@@ -363,31 +361,6 @@ impl Studio {
         if tab == Tab::Welcome {
             self.hub.guide_scroll = ScrollHandle::new();
             self.refresh_index(cx)
-        }
-        if self.hub.needs_covers
-            && matches!(
-                tab,
-                Tab::Discover | Tab::Favorites | Tab::Downloads | Tab::Profile
-            )
-        {
-            self.hub.needs_covers = false;
-            for map in self
-                .feed
-                .items
-                .iter()
-                .chain(
-                    self.library
-                        .favorites
-                        .iter()
-                        .skip(self.fav_page * api::PAGE_SIZE)
-                        .take(api::PAGE_SIZE),
-                )
-                .chain(self.library.jobs.iter().rev().take(30).map(|j| &j.map))
-            {
-                if !self.covers.contains_key(&map.sid) {
-                    let _ = self.cover_tx.try_send(map.sid);
-                }
-            }
         }
         self.show_options = false;
         if changed {
@@ -431,11 +404,6 @@ impl Studio {
         self.fav_page = self
             .fav_page
             .min(self.library.favorites.len().saturating_sub(1) / api::PAGE_SIZE);
-        for map in self.maps() {
-            if !self.covers.contains_key(&map.sid) {
-                let _ = self.cover_tx.try_send(map.sid);
-            }
-        }
         if self
             .favorites_panel
             .selected
@@ -534,9 +502,6 @@ impl Studio {
                 .take(slots)
             {
                 job.status = Status::Running;
-                if !job.check_lazer && !self.covers.contains_key(&job.map.sid) {
-                    let _ = self.cover_tx.try_send(job.map.sid);
-                }
                 let (location, index) = (location.clone(), self.bulk.index.clone());
                 let (mut job, dl, tx) = (job.clone(), self.dl.clone(), self.tx.clone());
                 job.fallback = self.library.fallback;
@@ -902,9 +867,12 @@ impl Studio {
                     Err(e) => pane.detail_error = Some(format!("{e:#}")),
                 }
             }
-            Event::Cover(sid, path) => {
-                if path.is_file() {
-                    self.covers.insert(sid, path);
+            Event::Cover(loaded) => {
+                if !self
+                    .covers
+                    .accept(loaded, self.library.settings.cover_mib, cx)
+                {
+                    return;
                 }
             }
             Event::Progress(path, n, total) => {

@@ -88,7 +88,7 @@ impl Studio {
             .relative()
             .flex_shrink_0()
             .overflow_hidden()
-            .child(self.cover(sid, 0., 0.))
+            .child(self.cover(sid, SizeClass::Detail, true, 0., 0.))
             .child(div().absolute().inset_0().bg(linear_gradient(
                 180.,
                 linear_color_stop(rgba(0x18192118), 0.),

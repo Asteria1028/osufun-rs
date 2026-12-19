@@ -73,7 +73,6 @@ pub struct Hub {
     pub login: bool,
     pub update_status: Option<String>,
     pub updating: bool,
-    pub needs_covers: bool,
     epoch: u64,
 }
 impl Hub {
@@ -104,7 +103,6 @@ impl Hub {
             update_status: None,
             updating: false,
             binding: None,
-            needs_covers: false,
             #[cfg(windows)]
             login: crate::preferences::windows::login_enabled(),
             #[cfg(not(windows))]
@@ -250,9 +248,7 @@ impl Studio {
                                 report.skipped
                             ));
                             if !report.art.is_empty() {
-                                let old = s.covers.len();
-                                s.covers.retain(|_, p| !report.art.contains(p));
-                                s.hub.needs_covers |= old != s.covers.len();
+                                s.covers.clear(cx);
                                 if s.dashboard
                                     .avatar
                                     .as_ref()
@@ -473,7 +469,12 @@ impl Studio {
                     .update(cx, |v, cx| v.set_value("", w, cx));
                 self.invalidate_profile();
             }
-            Section::Storage => prefs.retention = defaults.retention,
+            Section::Storage => {
+                prefs.retention = defaults.retention;
+                prefs.cover_mib = defaults.cover_mib;
+                prefs.trim_hidden = defaults.trim_hidden;
+                self.covers.trim(prefs.cover_mib, cx);
+            }
             Section::Shortcuts => {
                 prefs.shortcuts = DEFAULT_KEYS.map(String::from);
                 self.library.tapping.keys = crate::tapping::Preferences::default().keys;

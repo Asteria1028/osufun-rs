@@ -4,7 +4,7 @@ use crate::{
     performance::{self, Analysis, FailTimes},
     profile::{self, Overview, Play, Source},
 };
-use std::{collections::HashSet, time::Instant};
+use std::time::Instant;
 
 pub struct Dashboard {
     pub input: Entity<InputState>,
@@ -411,19 +411,6 @@ impl Studio {
         if fresh {
             d.list = UniformListScrollHandle::new()
         }
-        let mut covers = HashSet::new();
-        for p in &info.plays {
-            let sid = p.beatmap.beatmapset_id;
-            if sid == 0 || !covers.insert(sid) || self.covers.contains_key(&sid) {
-                continue;
-            }
-            let path = cache_dir().join("covers").join(format!("{sid}.jpg"));
-            if d.source != Source::Local && (p.local.is_none() || p.id > 0) {
-                let _ = self.cover_tx.try_send(sid);
-            } else if path.is_file() {
-                self.covers.insert(sid, path);
-            }
-        }
         let avatar = profile::avatar(info.user.id);
         d.avatar = avatar.is_file().then_some(avatar);
         d.overview = Some(info);
@@ -468,7 +455,6 @@ impl Studio {
         d.play_token += 1;
         let token = d.play_token;
         let bid = play.beatmap.id;
-        let need_background = !self.covers.contains_key(&play.beatmap.beatmapset_id);
         let online = d.source != Source::Local && bid > 0 && (play.local.is_none() || play.id > 0);
         let api = self.dl.api.clone();
         let exe = self.library.lazer.clone();
@@ -481,7 +467,9 @@ impl Studio {
                     let background = play
                         .local
                         .as_ref()
-                        .filter(|_| need_background)
+                        .filter(|_| {
+                            !api::cover_path(&cache_dir(), play.beatmap.beatmapset_id).is_file()
+                        })
                         .and_then(|local| local.background().ok());
                     (result, background)
                 })

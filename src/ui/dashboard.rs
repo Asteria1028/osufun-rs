@@ -336,6 +336,9 @@ impl Studio {
         card
     }
 
+    fn web_cover(&self, p: &Play) -> bool {
+        self.dashboard.source != Source::Local && (p.local.is_none() || p.id > 0)
+    }
     fn play_item(&self, i: usize, p: &Play, cx: &mut Context<Self>) -> Div {
         let selected = self.dashboard.selected == Some(i);
         let (letter, color) = grade(p);
@@ -387,7 +390,13 @@ impl Studio {
                         .justify_center()
                         .rounded(px(9.))
                         .overflow_hidden()
-                        .child(self.cover(p.beatmap.beatmapset_id, 9., 9.))
+                        .child(self.cover(
+                            p.beatmap.beatmapset_id,
+                            SizeClass::Thumb,
+                            self.web_cover(p),
+                            9.,
+                            9.,
+                        ))
                         .child(div().absolute().inset_0().bg(rgba(0x0a0b1aa0)))
                         .child(strong(letter, 20., color).relative()),
                 )
@@ -578,7 +587,7 @@ impl Studio {
             .rounded(px(15.))
             .overflow_hidden()
             .h(px(h))
-            .child(self.cover(sid, 15., 15.))
+            .child(self.cover(sid, SizeClass::Detail, self.web_cover(p), 15., 15.))
             .when_some(self.dashboard.background.clone(), |el, path| {
                 el.child(
                     img(path)
