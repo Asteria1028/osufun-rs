@@ -1,3 +1,4 @@
+pub mod ratings;
 use crate::api::Difficulty;
 use anyhow::{Context, Result, bail, ensure};
 use gpui_kit::{Image, ImageFormat};
@@ -12,7 +13,7 @@ use rosu_map::{
 use std::{
     fs::File,
     io::{Cursor, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -21,7 +22,7 @@ use std::{
 };
 use zip::ZipArchive;
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash)]
 pub struct Mods {
     pub hard: bool,
     pub easy: bool,
@@ -264,6 +265,7 @@ impl Chart {
 }
 
 pub struct Media {
+    pub archive: PathBuf,
     pub chart: Arc<Chart>,
     pub background: Option<Arc<Image>>,
     audio: Option<Arc<[u8]>>,
@@ -283,17 +285,22 @@ fn read_entry(zip: &mut ZipArchive<File>, name: &str, limit: u64) -> Result<Vec<
     Ok(bytes)
 }
 
+fn chart_names(zip: &ZipArchive<File>) -> Result<Vec<String>> {
+    let names: Vec<_> = zip
+        .file_names()
+        .filter(|n| n.to_ascii_lowercase().ends_with(".osu"))
+        .take(513)
+        .map(String::from)
+        .collect();
+    ensure!(names.len() <= 512, "压缩包内谱面过多");
+    Ok(names)
+}
+
 impl Media {
     pub fn load(path: &Path, diff: &Difficulty) -> Result<Self> {
         let mut zip = ZipArchive::new(File::open(path)?)?;
-        let filenames: Vec<String> = zip
-            .file_names()
-            .filter(|n| n.to_ascii_lowercase().ends_with(".osu"))
-            .map(String::from)
-            .collect();
-        ensure!(filenames.len() <= 512, "压缩包内谱面过多");
         let mut matched = None;
-        for name in filenames {
+        for name in chart_names(&zip)? {
             let bytes = read_entry(&mut zip, &name, 16 * 1024 * 1024)?;
             let info: Metadata = rosu_map::from_bytes(&bytes)?;
             // Some mirror entries have a truncated BID. Prefer the exact ID,
@@ -328,6 +335,7 @@ impl Media {
                     Some(Arc::new(Image::from_bytes(format, data)))
                 });
             return Ok(Self {
+                archive: path.to_owned(),
                 chart: Arc::new(Chart::new(map)?),
                 audio,
                 background,
@@ -517,7 +525,9 @@ SliderMultiplier:1
         use crate::{
             api::{Sayo, Set},
             download::{Downloader, Job, Package},
+            preferences::{Engine, environment::default_client},
         };
+        let exe = default_client();
         let temp = tempfile::tempdir().unwrap();
         let dl = Downloader::new(Sayo::new().unwrap());
         for (sid, mode) in [(873811, 0), (873811, 1), (2488536, 2), (2570715, 3)] {
@@ -526,13 +536,49 @@ SliderMultiplier:1
             assert!(n.bytes > 10000 && !n.title.is_empty());
             assert_eq!(n, dl.fetch(&job, |_, _| panic!("cache miss")).unwrap());
             let detail = dl.api.detail(sid).unwrap();
-            let diff = detail.bid_data.iter().find(|d| d.mode == mode).unwrap();
+            let index = detail.bid_data.iter().position(|d| d.mode == mode).unwrap();
+            let diff = &detail.bid_data[index];
             let media = Media::load(&job.path, diff).unwrap();
             assert_eq!(media.chart.mode, mode);
             assert!(media.chart.duration > 10000. && media.background.is_some());
             let mut decoder = Decoder::try_from(Cursor::new(media.audio.unwrap())).unwrap();
             decoder.try_seek(Duration::from_secs(5)).unwrap();
             assert!(decoder.next().is_some());
+            let cases: &[_] = if mode == 0 {
+                &["DT", "HT", "HR", "EZ", "HD", "MR", "HD HR DT"]
+            } else {
+                &["DT"]
+            };
+            for case in cases {
+                let mut mods = Mods::default();
+                for id in case.split_whitespace() {
+                    mods.toggle(id);
+                }
+                let values = ratings::calculate(
+                    &job.path,
+                    &detail.bid_data,
+                    mods,
+                    Engine::Auto,
+                    exe.as_deref(),
+                    &Default::default(),
+                )
+                .unwrap();
+                let r = values[index].unwrap();
+                println!(
+                    "{} [{}] {case} {:.2} -> {:.2}, estimated={}, {}/{} rated",
+                    diff.mode_name(),
+                    diff.version,
+                    r.base,
+                    r.value,
+                    r.estimated,
+                    values.iter().flatten().count(),
+                    values.len()
+                );
+                assert!(r.base > 0. && r.value > 0.);
+                if *case == "DT" {
+                    assert!(r.value > r.base);
+                }
+            }
         }
     }
 }

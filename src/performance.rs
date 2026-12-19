@@ -1,5 +1,5 @@
 #[cfg(lazer_calculator)]
-mod official;
+pub(crate) mod official;
 use crate::preferences::Engine;
 use crate::{
     api::Sayo,
@@ -205,6 +205,16 @@ pub fn self_test(exe: Option<&std::path::Path>) -> Result<String> {
     Ok(format!("{} · 样例计算通过", out.engine))
 }
 
+pub(crate) fn game_mods(mode: u8, mods: &[serde_json::Value]) -> Result<GameMods> {
+    Ok(GameModsSeed::Mode {
+        mode: mode.into(),
+        deny_unknown_fields: false,
+    }
+    .deserialize(serde_json::Value::Array(mods.to_vec()))
+    .context("无法解析 Mods")?
+    .into())
+}
+
 fn calculate(
     chart: Beatmap,
     play: &Play,
@@ -220,13 +230,7 @@ fn calculate(
         .check_suspicion()
         .map_err(|_| anyhow::anyhow!("谱面数据异常，已停止计算"))?;
     let mode = GameMode::from(play.ruleset_id);
-    let mods: GameMods = GameModsSeed::Mode {
-        mode: play.ruleset_id.into(),
-        deny_unknown_fields: false,
-    }
-    .deserialize(serde_json::Value::Array(play.mods.clone()))
-    .context("无法解析 Mods")?
-    .into();
+    let mods = game_mods(play.ruleset_id, &play.mods)?;
     let map = chart.convert(mode, &mods).context("不支持该模式转换")?;
     let settings = Difficulty::new().mods(mods).lazer(play.lazer());
     let attributes = map.attributes().difficulty(&settings).build();
