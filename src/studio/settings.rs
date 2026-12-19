@@ -1,0 +1,490 @@
+use super::*;
+use crate::{
+    batch,
+    cache::{Clean, Inventory, Store},
+    preferences::{DEFAULT_KEYS, NAV_KEYS, Preferences, environment::Environment},
+};
+use std::time::SystemTime;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Section {
+    #[default]
+    General,
+    Lazer,
+    Downloads,
+    Account,
+    Shortcuts,
+    Storage,
+    About,
+}
+impl Section {
+    pub const ALL: [Self; 7] = [
+        Self::General,
+        Self::Lazer,
+        Self::Downloads,
+        Self::Account,
+        Self::Shortcuts,
+        Self::Storage,
+        Self::About,
+    ];
+    pub fn title(self) -> &'static str {
+        [
+            "通用设置",
+            "osu!lazer",
+            "下载设置",
+            "账号与数据",
+            "快捷键",
+            "存储与缓存",
+            "关于",
+        ][self as usize]
+    }
+}
+#[derive(Clone, Copy)]
+pub enum Confirm {
+    Clean(Clean, SystemTime),
+    Reset(Section),
+    Forget,
+}
+#[derive(Clone, Copy)]
+pub enum Binding {
+    Shortcut(usize),
+    Tap(usize),
+}
+pub struct Hub {
+    pub section: Section,
+    pub back: Tab,
+    pub scroll: ScrollHandle,
+    pub guide_scroll: ScrollHandle,
+    pub environment: Option<Environment>,
+    pub testing: bool,
+    pub calculation: Option<Result<String, String>>,
+    pub inventory: Arc<Inventory>,
+    pub cache_root: PathBuf,
+    pub cache_busy: bool,
+    pub cache_status: Option<String>,
+    pub confirmed: Option<Confirm>,
+    pub key_input: Entity<InputState>,
+    pub key_status: Option<String>,
+    pub key_busy: bool,
+    pub binding: Option<Binding>,
+    pub login: bool,
+    pub update_status: Option<String>,
+    pub updating: bool,
+    pub needs_covers: bool,
+    epoch: u64,
+}
+impl Hub {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Studio>) -> Self {
+        let key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("输入个人 API v1 密钥")
+        });
+        Self {
+            section: Section::General,
+            back: Tab::Discover,
+            scroll: ScrollHandle::new(),
+            guide_scroll: ScrollHandle::new(),
+            environment: None,
+            calculation: None,
+            testing: false,
+            epoch: 0,
+            inventory: Default::default(),
+            cache_root: cache_dir(),
+            cache_busy: false,
+            cache_status: None,
+            confirmed: None,
+            key_input,
+            key_busy: false,
+            key_status: None,
+            update_status: None,
+            updating: false,
+            binding: None,
+            needs_covers: false,
+            #[cfg(windows)]
+            login: crate::preferences::windows::login_enabled(),
+            #[cfg(not(windows))]
+            login: false,
+        }
+    }
+}
+
+impl Studio {
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if self.hub.updating {
+            return;
+        }
+        self.hub.updating = true;
+        self.hub.update_status = None;
+        let api = self.dl.api.clone();
+        cx.spawn(async move |view, cx| {
+            let status = cx
+                .background_executor()
+                .spawn(async move { api.latest_release().unwrap_or_else(|e| e.to_string()) })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                s.hub.update_status = Some(status);
+                s.hub.updating = false;
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    pub fn finish_guide(&mut self, cx: &mut Context<Self>) {
+        let start = self.library.settings.start;
+        self.library.settings.onboarded = true;
+        self.save(cx);
+        self.navigate(Tab::PAGES[start], cx)
+    }
+    pub fn settings_page(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.tab != Tab::Settings {
+            self.hub.back = self.tab
+        }
+        self.hub.section = section;
+        self.hub.scroll = ScrollHandle::new();
+        self.navigate(Tab::Settings, cx);
+        if section == Section::Storage {
+            self.refresh_cache(None, cx)
+        }
+    }
+    pub fn leave_settings(&mut self, cx: &mut Context<Self>) {
+        self.navigate(self.hub.back, cx)
+    }
+    pub fn check_environment(&mut self, cx: &mut Context<Self>) {
+        self.hub.epoch += 1;
+        let epoch = self.hub.epoch;
+        self.hub.environment = None;
+        self.hub.testing = false;
+        self.hub.calculation = None;
+        let loc = self.location();
+        cx.spawn(async move |view, cx| {
+            let env = cx
+                .background_executor()
+                .spawn(async move { Environment::detect(&loc) })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                if s.hub.epoch == epoch {
+                    s.hub.environment = Some(env);
+                    cx.notify()
+                }
+            });
+        })
+        .detach()
+    }
+    pub fn test_calculator(&mut self, cx: &mut Context<Self>) {
+        if self.hub.testing {
+            return;
+        }
+        self.hub.testing = true;
+        self.hub.calculation = None;
+        let epoch = self.hub.epoch;
+        let exe = self.library.lazer.clone();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::performance::self_test(exe.as_deref()).map_err(|e| format!("{e:#}"))
+                })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                if s.hub.epoch == epoch {
+                    s.hub.calculation = Some(result);
+                    s.hub.testing = false;
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+
+    pub fn refresh_cache(&mut self, action: Option<(Clean, SystemTime)>, cx: &mut Context<Self>) {
+        if self.hub.cache_busy {
+            return;
+        }
+        self.hub.cache_busy = true;
+        self.hub.cache_status = None;
+        let store = Store::for_library(
+            &self.hub.cache_root,
+            &self.library,
+            self.bulk.path.as_deref(),
+        );
+        let old = self.hub.inventory.clone();
+        let retention = self.library.settings.retention;
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let summary = if let Some((action, now)) = action {
+                        Some(store.clean(&old, action, now)?)
+                    } else {
+                        let state = store.scan()?;
+                        let now = SystemTime::now();
+                        let policy = Clean::Policy(retention);
+                        if !retention.automatic || state.estimate(policy, now).files == 0 {
+                            return Ok::<_, anyhow::Error>((state, None));
+                        }
+                        Some(store.clean(&state, policy, now)?)
+                    };
+                    Ok((store.scan()?, summary))
+                })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                s.hub.cache_busy = false;
+                match result {
+                    Ok((inventory, report)) => {
+                        s.hub.inventory = Arc::new(inventory);
+                        if let Some(report) = report {
+                            s.hub.cache_status = Some(format!(
+                                "清理 {} 个文件 · 释放 {} · 跳过 {} 个",
+                                report.removed.files,
+                                crate::cache::size(report.removed.bytes),
+                                report.skipped
+                            ));
+                            if !report.art.is_empty() {
+                                let old = s.covers.len();
+                                s.covers.retain(|_, p| !report.art.contains(p));
+                                s.hub.needs_covers |= old != s.covers.len();
+                                if s.dashboard
+                                    .avatar
+                                    .as_ref()
+                                    .is_some_and(|p| report.art.contains(p))
+                                {
+                                    s.dashboard.avatar = None
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => s.hub.cache_status = Some(format!("缓存操作失败，{e:#}")),
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    pub fn confirm(&mut self, what: Confirm, cx: &mut Context<Self>) {
+        self.hub.confirmed = Some(what);
+        cx.notify()
+    }
+    pub fn submit_confirmation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.focus, cx);
+        match self.hub.confirmed.take() {
+            Some(Confirm::Clean(action, now)) => self.refresh_cache(Some((action, now)), cx),
+            Some(Confirm::Reset(section)) => self.restore_section(section, w, cx),
+            Some(Confirm::Forget) => self.change_key(false, w, cx),
+            None => {}
+        }
+        cx.notify()
+    }
+
+    pub fn change_key(&mut self, save: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.hub.key_busy || self.bulk.scan.is_some() {
+            self.message("请等待当前检查结束", cx);
+            return;
+        }
+        let vault = self.library.catalog.vault;
+        let operation = if save {
+            let value = self.hub.key_input.read(cx).value();
+            let key = value.trim();
+            if !batch::valid_key(key) {
+                self.message("请填写 40 位十六进制 API v1 密钥", cx);
+                return;
+            }
+            Some(cx.write_credentials(batch::KEY_TARGET, "osuFun", key.as_bytes()))
+        } else if vault {
+            Some(cx.delete_credentials(batch::KEY_TARGET))
+        } else {
+            None
+        };
+        self.hub.key_busy = true;
+        self.hub.key_input = cx.new(|cx| {
+            InputState::new(w, cx)
+                .masked(true)
+                .placeholder("输入个人 API v1 密钥")
+        });
+        w.focus(&self.focus, cx);
+        cx.spawn(async move |view, cx| {
+            let success = match operation {
+                Some(task) => task.await.is_ok(),
+                None => true,
+            };
+            let _ = view.update(cx, |s, cx| {
+                s.hub.key_busy = false;
+                if success {
+                    s.library.catalog.vault = save;
+                    s.library.catalog.config = None;
+                    s.library.catalog.ignore_config = !save;
+                    s.bulk.summary = None;
+                    s.hub.key_status = Some(
+                        if save {
+                            "已保存到 Windows 凭据管理器"
+                        } else if vault {
+                            "已从凭据管理器移除"
+                        } else {
+                            "已解除关联，原文件保留"
+                        }
+                        .to_string(),
+                    );
+                    s.save(cx);
+                } else {
+                    s.hub.key_status = Some("凭据管理器操作失败，请检查系统权限".into())
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    pub fn verify_key(&mut self, cx: &mut Context<Self>) {
+        if self.hub.key_busy || self.bulk.scan.is_some() {
+            return;
+        }
+        self.hub.key_busy = true;
+        self.hub.key_status = None;
+        let mut options = self.library.catalog.clone();
+        let vault = options
+            .vault
+            .then(|| cx.read_credentials(batch::KEY_TARGET));
+        cx.spawn(async move |view, cx| {
+            if let Some(task) = vault {
+                options.supplied = task
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|(_, bytes)| String::from_utf8(bytes).ok())
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move { batch::test_key(&options) })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                s.hub.key_status = Some(match result {
+                    Ok(_) => "验证通过，官网已返回谱面".into(),
+                    Err(e) => format!("{e:#}"),
+                });
+                s.hub.key_busy = false;
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+
+    pub fn assign_shortcut(&mut self, which: Binding, key: &str, cx: &mut Context<Self>) {
+        match which {
+            Binding::Shortcut(i) if self.library.settings.can_assign(i, key) => {
+                self.library.settings.shortcuts[i] = key.to_owned()
+            }
+            Binding::Tap(i) if self.library.tapping.assign(i, key) => self.tap.reset(),
+            _ => {
+                self.message("按键无效或已被占用，请换一个键", cx);
+                return;
+            }
+        }
+        self.hub.binding = None;
+        self.save(cx);
+        cx.notify()
+    }
+    pub fn set_login(&mut self, on: bool, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        match crate::preferences::windows::set_login(on) {
+            Ok(()) => self.hub.login = on,
+            Err(e) => self.message(format!("无法修改登录启动，{e}"), cx),
+        }
+        cx.notify()
+    }
+    pub fn account_changed(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_profile();
+        self.save(cx);
+        cx.notify()
+    }
+    fn restore_section(&mut self, section: Section, w: &mut Window, cx: &mut Context<Self>) {
+        if self.bulk.scan.is_some() && matches!(section, Section::Downloads | Section::Lazer) {
+            self.message("请先结束批量检查", cx);
+            return;
+        }
+        let defaults = Preferences::default();
+        let prefs = &mut self.library.settings;
+        match section {
+            Section::General => {
+                prefs.animations = true;
+                prefs.start = 0;
+                prefs.palette = 0;
+                prefs.accent = 0;
+                prefs.tray = false;
+                if self.hub.login {
+                    self.set_login(false, cx)
+                }
+            }
+            Section::Lazer => {
+                self.library.lazer = crate::preferences::environment::default_client();
+                self.library.data_dir = None;
+                self.bulk.summary = None;
+                self.bulk.editing_directory = false;
+                self.refresh_index(cx)
+            }
+            Section::Downloads => {
+                prefs.retries = defaults.retries;
+                prefs.notify = true;
+                prefs.direct_first = false;
+                prefs.speed_mib = 0;
+                prefs.skip_installed = true;
+                self.library.concurrency = 4;
+                self.library.fallback = true;
+                self.library.kind = Package::Full;
+                self.bulk.kind = Package::Full;
+                self.library.dir = Library::default().dir;
+                self.library.set_auto_import(false);
+                self.bulk.summary = None;
+                self.pump(cx)
+            }
+            Section::Account => {
+                prefs.live = true;
+                prefs.refresh_ms = defaults.refresh_ms;
+                prefs.recent = 100;
+                prefs.passed_only = false;
+                prefs.engine = defaults.engine;
+                prefs.fc = true;
+                prefs.ss = true;
+                self.library.profile = Default::default();
+                self.dashboard
+                    .input
+                    .update(cx, |v, cx| v.set_value("", w, cx));
+                self.invalidate_profile();
+            }
+            Section::Storage => prefs.retention = defaults.retention,
+            Section::Shortcuts => {
+                prefs.shortcuts = DEFAULT_KEYS.map(String::from);
+                self.library.tapping.keys = crate::tapping::Preferences::default().keys;
+                self.tap.reset();
+                self.hub.binding = None;
+            }
+            Section::About => return,
+        }
+        self.save(cx);
+        self.message("已恢复本页默认设置", cx)
+    }
+    pub(super) fn nav_key(&mut self, key: &str, win: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(i) = self.library.settings.shortcuts[..NAV_KEYS]
+            .iter()
+            .position(|k| k == key)
+        else {
+            return false;
+        };
+        if i == 0 {
+            self.search.update(cx, |s, cx| s.focus(win, cx))
+        } else {
+            win.focus(&self.focus, cx);
+            if i <= Tab::PAGES.len() {
+                self.navigate(Tab::PAGES[i - 1], cx)
+            } else if self.tab == Tab::Settings {
+                self.leave_settings(cx)
+            } else {
+                self.settings_page(self.hub.section, cx)
+            }
+        }
+        true
+    }
+}

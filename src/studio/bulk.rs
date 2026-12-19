@@ -1,0 +1,393 @@
+use super::*;
+use crate::{
+    batch::{Counts, Report, Request},
+    download::import::ImportState,
+    lazer::{Index, Location},
+};
+use gpui_kit::component::{
+    calendar::Date,
+    date_picker::{DatePickerEvent, DatePickerState},
+};
+use std::collections::HashSet;
+
+pub struct Bulk {
+    pub date: Entity<DatePickerState>,
+    pub directory_input: Entity<InputState>,
+    pub editing_directory: bool,
+    pub manual: bool,
+    pub kind: Package,
+    pub path: Option<PathBuf>,
+    pub library_status: String,
+    pub count: Option<usize>,
+    pub summary: Option<String>,
+    pub scan: Option<Arc<AtomicBool>>,
+    pub index: Index,
+    import_watch: Option<Task<()>>,
+    epoch: u64,
+    scan_id: u64,
+}
+
+impl Bulk {
+    pub(super) fn new(library: &Library, window: &mut Window, cx: &mut Context<Studio>) -> Self {
+        let date = cx.new(|cx| {
+            let mut picker = DatePickerState::new(window, cx).date_format("%Y-%m-%d");
+            picker.set_date(Date::Single(library.catalog.date.parse().ok()), window, cx);
+            picker
+        });
+        let directory_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("粘贴 lazer 数据目录，回车保存"));
+        cx.subscribe_in(
+            &directory_input,
+            window,
+            |s, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    s.apply_directory(window, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(&date, |s, _, event: &DatePickerEvent, cx| {
+            let DatePickerEvent::Change(date) = event;
+            if let Date::Single(Some(day)) = date.date() {
+                s.library.catalog.date = day.to_string();
+                s.bulk.summary = None;
+                s.save(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            date,
+            directory_input,
+            editing_directory: false,
+            manual: false,
+            kind: library.kind,
+            path: None,
+            library_status: "正在检测曲库…".into(),
+            count: None,
+            summary: None,
+            scan: None,
+            index: Index::default(),
+            import_watch: None,
+            epoch: 0,
+            scan_id: 0,
+        }
+    }
+    pub fn stop(&mut self) {
+        self.scan_id += 1;
+        if let Some(cancel) = self.scan.take() {
+            cancel.store(true, Ordering::Relaxed);
+            self.summary = Some("已停止检查，未添加下载任务".into());
+        }
+    }
+}
+
+type LibraryIndex = (PathBuf, Arc<HashSet<u32>>);
+
+pub(super) enum BulkEvent {
+    Indexed(u64, anyhow::Result<LibraryIndex>),
+    Scanning(u64, Counts),
+    Finished(u64, bool, anyhow::Result<Report>),
+}
+
+impl Studio {
+    pub fn apply_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.bulk.editing_directory || self.bulk.scan.is_some() {
+            return;
+        }
+        let value = self.bulk.directory_input.read(cx).value();
+        let root = PathBuf::from(value.trim().trim_matches('"'));
+        if !root.is_absolute() || !root.is_dir() {
+            self.message("请输入已存在的绝对目录路径", cx);
+            return;
+        }
+        self.library.data_dir = Some(root);
+        self.bulk.editing_directory = false;
+        self.bulk.summary = None;
+        window.focus(&self.focus, cx);
+        self.save(cx);
+        self.refresh_index(cx);
+    }
+    pub(super) fn location(&self) -> Location {
+        Location {
+            manual: self.library.data_dir.clone(),
+            exe: self.library.lazer.clone(),
+        }
+    }
+    pub fn refresh_index(&mut self, cx: &mut Context<Self>) {
+        self.check_environment(cx);
+        self.invalidate_profile();
+        self.bulk.epoch += 1;
+        self.bulk.count = None;
+        self.bulk.path = None;
+        self.bulk.library_status = "正在读取曲库…".into();
+        let (location, index, epoch, tx) = (
+            self.location(),
+            self.bulk.index.clone(),
+            self.bulk.epoch,
+            self.tx.clone(),
+        );
+        cx.background_executor()
+            .spawn(async move {
+                let result = location.resolve().and_then(|root| {
+                    let ids = index.load(&root)?;
+                    Ok((root, ids))
+                });
+                let _ = tx.try_send(Event::Bulk(BulkEvent::Indexed(epoch, result)));
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn update_library_index(&mut self, (root, ids): LibraryIndex) {
+        self.bulk.path = Some(root);
+        self.bulk.count = Some(ids.len());
+        self.bulk.library_status = format!("已识别 {} 个谱面集", ids.len());
+        self.library.reconcile_imports(&ids);
+    }
+
+    // A successful launch only means that the game received the request.
+    // Check its read-only index while the client consumes the archives. Keep
+    // one bounded watcher for all outstanding batches, including cold starts.
+    pub(super) fn watch_imports(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .library
+            .jobs
+            .iter()
+            .any(|j| j.import == ImportState::Sent)
+        {
+            return;
+        }
+        let epoch = self.bulk.epoch;
+        let index = self.bulk.index.clone();
+        let location = self.location();
+        self.bulk.import_watch = Some(cx.spawn(async move |view, cx| {
+            for attempt in 1..=24 {
+                cx.background_executor()
+                    .timer(Duration::from_secs(attempt.min(5)))
+                    .await;
+                let (index, location) = (index.clone(), location.clone());
+                let snapshot = cx
+                    .background_executor()
+                    .spawn(async move {
+                        location.resolve().and_then(|root| {
+                            let ids = index.load(&root)?;
+                            Ok((root, ids))
+                        })
+                    })
+                    .await;
+                let keep_watching = view.update(cx, |s, cx| {
+                    if epoch != s.bulk.epoch {
+                        return false;
+                    }
+                    if let Ok(snapshot) = snapshot {
+                        s.update_library_index(snapshot);
+                        cx.notify();
+                    }
+                    s.library.jobs.iter().any(|j| j.import == ImportState::Sent)
+                });
+                if !matches!(keep_watching, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub fn choose_bulk_path(&mut self, config: bool, cx: &mut Context<Self>) {
+        if self.bulk.scan.is_some() {
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: config,
+            directories: !config,
+            multiple: false,
+            prompt: Some(
+                if config {
+                    "选择 OsuMapDownloader 的 download_config.json"
+                } else {
+                    "选择包含 client.realm 和 files 的 lazer 数据目录"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn(async move |view, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = view.update(cx, |s, cx| {
+                    if s.bulk.scan.is_some() {
+                        return;
+                    }
+                    if config {
+                        if !path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                        {
+                            s.message("请选择 download_config.json", cx);
+                            return;
+                        }
+                        s.library.catalog.config = Some(path);
+                        s.library.catalog.vault = false;
+                        s.library.catalog.ignore_config = false;
+                        s.hub.key_status = None;
+                    } else {
+                        s.library.data_dir = Some(path);
+                        s.bulk.editing_directory = false;
+                        s.refresh_index(cx);
+                    }
+                    s.bulk.summary = None;
+                    s.save(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn start_scan(&mut self, download: bool, cx: &mut Context<Self>) {
+        if self.hub.key_busy {
+            self.message("请等待密钥操作结束", cx);
+            return;
+        }
+        if !self.library.catalog.configured() {
+            self.settings_page(Section::Account, cx);
+            self.message("按上架日期需要 API v1 密钥，可在本页下方配置", cx);
+            return;
+        }
+        if self.bulk.editing_directory {
+            self.message("请先保存或取消正在编辑的曲库路径", cx);
+            return;
+        }
+        if self.bulk.scan.is_some() {
+            return;
+        }
+        self.bulk.scan_id += 1;
+        if self.library.settings.skip_installed {
+            self.bulk.epoch += 1;
+        }
+        let scan_id = self.bulk.scan_id;
+        let epoch = self.bulk.epoch;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.bulk.scan = Some(stop.clone());
+        self.bulk.summary = Some("正在核对本地曲库…".into());
+        let mut request = Request {
+            options: self.library.catalog.clone(),
+            dir: self.library.dir.clone(),
+            kind: self.bulk.kind,
+            queued: self
+                .library
+                .jobs
+                .iter()
+                .filter(|j| j.active())
+                .map(|j| j.map.sid)
+                .collect(),
+        };
+        let (location, index, tx) = (self.location(), self.bulk.index.clone(), self.tx.clone());
+        let skip = self.library.settings.skip_installed;
+        let credential = request
+            .options
+            .vault
+            .then(|| cx.read_credentials(crate::batch::KEY_TARGET));
+        cx.spawn(async move |_, _| {
+            if let Some(task) = credential {
+                request.options.supplied = task
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|(_, data)| String::from_utf8(data).ok());
+            }
+            thread::spawn(move || {
+                let result = (|| {
+                    if !skip {
+                        return request.run(&HashSet::new(), &stop, |counts| {
+                            let _ = tx.try_send(Event::Bulk(BulkEvent::Scanning(scan_id, counts)));
+                        });
+                    }
+                    let loaded = location
+                        .resolve()
+                        .and_then(|root| Ok((index.load(&root)?, root)));
+                    let (ids, root) = match loaded {
+                        Ok(data) => data,
+                        Err(e) => {
+                            let _ = tx.try_send(Event::Bulk(BulkEvent::Indexed(
+                                epoch,
+                                Err(anyhow::anyhow!("{e:#}")),
+                            )));
+                            return Err(e);
+                        }
+                    };
+                    let _ = tx.try_send(Event::Bulk(BulkEvent::Indexed(
+                        epoch,
+                        Ok((root, ids.clone())),
+                    )));
+                    request.run(&ids, &stop, |counts| {
+                        let _ = tx.try_send(Event::Bulk(BulkEvent::Scanning(scan_id, counts)));
+                    })
+                })();
+                let _ = tx.try_send(Event::Bulk(BulkEvent::Finished(scan_id, download, result)));
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn bulk_event(&mut self, event: BulkEvent, cx: &mut Context<Self>) {
+        match event {
+            BulkEvent::Indexed(epoch, result) if epoch == self.bulk.epoch => match result {
+                Ok(snapshot) => {
+                    self.update_library_index(snapshot);
+                    self.watch_imports(cx);
+                    if self.bulk.scan.is_some() {
+                        self.bulk.summary = Some("正在获取官方上架记录…".into());
+                    }
+                }
+                Err(e) => {
+                    self.bulk.path = None;
+                    self.bulk.count = None;
+                    self.bulk.library_status = format!("{e:#}");
+                }
+            },
+            BulkEvent::Scanning(id, counts) if self.bulk.scan_id == id => {
+                self.bulk.summary = Some(format!(
+                    "第 {} 页 · 已查至 {} · 匹配 {} 张",
+                    counts.pages, counts.through, counts.found
+                ));
+            }
+            BulkEvent::Finished(id, download, result) if self.bulk.scan_id == id => {
+                self.bulk.scan = None;
+                self.bulk.summary = Some(match result {
+                    Ok(report) => {
+                        let c = report.counts;
+                        let result = if download {
+                            let added =
+                                self.library
+                                    .enqueue_as(report.missing, true, self.bulk.kind);
+                            if added > 0 {
+                                self.save(cx);
+                                self.pump(cx);
+                            }
+                            format!("已入队 {added}")
+                        } else {
+                            format!("待下载 {}", report.missing.len())
+                        };
+                        format!(
+                            "匹配 {} · lazer 已有 {} · 本地或队列 {} · {result}",
+                            c.found, c.installed, c.local
+                        )
+                    }
+                    Err(e) => format!("检查失败：{e:#}"),
+                });
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    pub fn enqueue_batch(&mut self, maps: Vec<Set>, cx: &mut Context<Self>) {
+        if self.library.settings.skip_installed && self.bulk.count.is_none() {
+            self.message("请先在设置 → osu!lazer 中核对数据目录", cx);
+            return;
+        }
+        self.add_jobs(maps, true, cx);
+    }
+}

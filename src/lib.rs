@@ -8,4 +8,5 @@ pub mod playfield;
 pub mod preferences;
 pub mod preview;
 pub mod profile;
+pub mod studio;
 pub mod tapping;
