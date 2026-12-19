@@ -1,5 +1,6 @@
 #Requires -Version 7.0
-# Assemble a Windows x64 ZIP from an explicit list of files. No user data.
+# Build the portable ZIP or a per-user installer from an explicit file list.
+param([switch]$Installer, [string]$NsisPath)
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $originalFlags = $env:CARGO_ENCODED_RUSTFLAGS
@@ -14,10 +15,18 @@ try {
         $buildFlags += "--remap-path-prefix=$prefix=/build"
         $buildFlags += "--remap-path-prefix=$($prefix.Replace('\','/'))=/build"
     }
-    $env:CARGO_ENCODED_RUSTFLAGS = $buildFlags -join [char]31
-    cargo build --locked --release
-    if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
     $platform = 'x86_64-pc-windows-msvc'
+    $targetArgs = @()
+    $buildDir = 'target/release'
+    if ($Installer) {
+        # Restrict the static CRT to the target. Proc macros run on the host.
+        $buildFlags += '-Ctarget-feature=+crt-static'
+        $targetArgs = @('--target', $platform)
+        $buildDir = "target/$platform/release"
+    }
+    $env:CARGO_ENCODED_RUSTFLAGS = $buildFlags -join [char]31
+    cargo build --locked --release @targetArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
     $meta = cargo metadata --locked --format-version 1 --filter-platform $platform | ConvertFrom-Json -AsHashtable
     if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed' }
     $packages = @{}
@@ -81,11 +90,15 @@ try {
         [void]$text.AppendLine("============== [$($entry.Value)] ==============")
         [void]$text.AppendLine($entry.Key)
     }
-    $release = (Resolve-Path -LiteralPath 'target/release').Path
+    $release = (Resolve-Path -LiteralPath $buildDir).Path
     $notices = Join-Path $release 'THIRD-PARTY-NOTICES.txt'
     [IO.File]::WriteAllText($notices,$text.ToString(),[Text.UTF8Encoding]::new($true))
     $bundle = Join-Path $release "osufun-$version-windows-x64.zip"
     $exe = Join-Path $release 'osufun.exe'
+    if ($Installer) {
+        & "$PSScriptRoot/installer/build.ps1" -Version $version -Payload $release -NsisPath $NsisPath
+        return
+    }
     $include = @($exe, 'README.md', "osuFun-$version-使用说明.txt", 'LICENSE-LUCIDE', $notices)
     Compress-Archive -LiteralPath $include -DestinationPath $bundle -CompressionLevel Optimal -Force
     $zip = [IO.Compression.ZipFile]::OpenRead($bundle)
