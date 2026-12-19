@@ -2,7 +2,7 @@
 
 osu!fun 是一款面向 osu!lazer 玩家的第三方 Windows 工具，使用 Rust 和 GPUI Kit 开发。
 
-**[下载 Windows x64 安装包](https://github.com/Asteria1028/osufun-rs/releases/download/v0.8.0/osufun-0.8.0-windows-x64-setup.exe)**　·　[免安装 ZIP](https://github.com/Asteria1028/osufun-rs/releases/download/v0.8.0/osufun-0.8.0-windows-x64.zip)　·　[所有版本](https://github.com/Asteria1028/osufun-rs/releases)
+**[下载 v0.9.0 · Windows x64 安装包](https://github.com/Asteria1028/osufun-rs/releases/download/v0.9.0/osufun-0.9.0-windows-x64-setup.exe)**　·　[免安装 ZIP](https://github.com/Asteria1028/osufun-rs/releases/download/v0.9.0/osufun-0.9.0-windows-x64.zip)　·　[所有版本](https://github.com/Asteria1028/osufun-rs/releases)
 
 ![发现谱面，浏览热门曲目和 quaver 的各个难度][discover]
 
@@ -24,7 +24,7 @@ osu!fun 是一款面向 osu!lazer 玩家的第三方 Windows 工具，使用 Rus
 | **手速与稳定度** | **设置中心** |
 | ![双键交替测试的手速和稳定度曲线][tapping] | ![主题配色、强调色和启动选项][settings] |
 
-<sub>点击截图可查看原图。截图来自实际界面，曲库、队列、玩家资料和测试记录使用示例数据。</sub>
+<sub>点击截图可查看原图。截图来自 v0.9.0 实际界面，曲库、队列、玩家资料和测试记录使用示例数据。</sub>
 
 [玩家指南](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md)　·　[构建与测试](https://github.com/Asteria1028/osufun-rs/blob/main/docs/development.md)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
 

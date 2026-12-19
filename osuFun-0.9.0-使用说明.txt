@@ -1,9 +1,9 @@
-osu!fun v0.8.0　｜　玩家使用说明
+osu!fun v0.9.0　｜　玩家使用说明
 Windows x64 · 面向 osu!lazer 的第三方工具
 
 第一次使用
 
-建议使用 64 位 Windows 10 或 11。双击 osufun-0.8.0-windows-x64-setup.exe 按向导安装，默认安装到当前用户的 %LOCALAPPDATA%\Programs\osuFun。可以从开始菜单启动，也可在安装时选择创建桌面快捷方式。使用免安装 ZIP 时请解压后运行 osufun.exe。
+建议使用 64 位 Windows 10 或 11。双击 osufun-0.9.0-windows-x64-setup.exe 按向导安装，默认安装到当前用户的 %LOCALAPPDATA%\Programs\osuFun。可以从开始菜单启动，也可在安装时选择创建桌面快捷方式。使用免安装 ZIP 时请解压后运行 osufun.exe。
 
 更新前请完全退出 osu!fun，包括系统托盘中的程序。重新运行安装包即可升级或修复。可在 Windows「设置 → 应用 → 已安装的应用」中卸载，保留设置、收藏、缓存和下载的谱面。
 

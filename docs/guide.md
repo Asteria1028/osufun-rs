@@ -1,10 +1,10 @@
 # osu!fun 玩家指南
 
-[返回项目首页](../README.md)　·　[简明使用说明](../osuFun-0.8.0-使用说明.txt)　·　[下载最新版本](https://github.com/Asteria1028/osufun-rs/releases/latest)
+[返回项目首页](../README.md)　·　[简明使用说明](../osuFun-0.9.0-使用说明.txt)　·　[下载最新版本](https://github.com/Asteria1028/osufun-rs/releases/latest)
 
 ## 安装与更新
 
-首次使用推荐下载 `osufun-0.8.0-windows-x64-setup.exe`，双击后按中文向导操作。默认只为当前用户安装到 `%LOCALAPPDATA%\Programs\osuFun`，创建开始菜单入口，可选桌面快捷方式。安装包未做数字签名，请从本项目的 GitHub Releases 下载。
+首次使用推荐下载 `osufun-0.9.0-windows-x64-setup.exe`，双击后按中文向导操作。默认只为当前用户安装到 `%LOCALAPPDATA%\Programs\osuFun`，创建开始菜单入口，可选桌面快捷方式。安装包未做数字签名，请从本项目的 GitHub Releases 下载。
 
 更新前请完全退出 osu!fun（包括系统托盘）。再次运行安装包会沿用安装位置。通过 Windows「设置 → 应用 → 已安装的应用」卸载时，保留设置、收藏、缓存和下载的谱面。原先使用 ZIP 的玩家可以直接安装，默认沿用本机数据，原解压目录会保留。
 
