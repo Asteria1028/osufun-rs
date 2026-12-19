@@ -6,6 +6,75 @@ use crate::{
 use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
 
 #[gpui_kit::test]
+fn preview_mod_ratings(cx: &mut TestAppContext) {
+    use crate::preview::{Media, Mods, Player, ratings::sample_set};
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("sample.osz");
+    let detail = sample_set(&path);
+    let media = Media::load(&path, &detail.bid_data[0]).unwrap();
+    let mut view = None;
+    let handle = cx.open_window(size(px(930.), px(600.)), |window, cx| {
+        let mut lib = Library {
+            dir: temp.path().into(),
+            data_dir: Some(temp.path().join("empty")),
+            lazer: None,
+            ..Default::default()
+        };
+        lib.settings.animations = true;
+        let content = cx.new(|cx| {
+            let mut s = Studio::from_library(window, cx, Ok(lib), false);
+            s.tab = Tab::Discover;
+            let pane = s.inspector_mut(s.tab);
+            pane.selected = Some(detail.set.clone());
+            pane.detail = Some(detail);
+            s.preview = true;
+            let mut player = Player::new(media, Mods::default(), true);
+            player.toggle_play();
+            s.player = Some(player);
+            s
+        });
+        view = Some(content.clone());
+        Root::new(content, window, cx)
+    });
+    let view = view.unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("HT", cx);
+        window.click("DT", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let s = view.read(cx);
+        assert!(s.mods.dt && !s.mods.ht);
+        assert_eq!(s.preview_ratings.len(), 2);
+        let dt = s.preview_ratings[&s.mods][0].unwrap();
+        assert!(dt.value > dt.base);
+        let badge = window.find("preview-stars");
+        assert!(
+            badge.visible() && badge.bounds().right() < window.find("reset-mods").bounds().left()
+        );
+        window.click("reset-mods", cx);
+        let s = view.read(cx);
+        assert_eq!(s.player.as_ref().unwrap().mods, Mods::default());
+        assert_eq!(s.preview_ratings[&s.mods][0].unwrap().value, dt.base);
+        window.click("back", cx);
+        let s = view.read(cx);
+        assert!(!s.preview && s.preview_ratings.is_empty());
+        assert_eq!(s.diff().unwrap().star, 1.);
+        window.remove_window();
+    })
+    .unwrap();
+    drop(view);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
 fn settings_and_onboarding(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let temp = tempfile::tempdir().unwrap();
