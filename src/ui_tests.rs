@@ -229,6 +229,22 @@ fn settings_and_onboarding(cx: &mut TestAppContext) {
             window.press("escape", cx);
             assert!(view.read(cx).hub.confirmed.is_none());
             assert_eq!(view.read(cx).library.settings.palette, 1);
+            if width > 1000. {
+                view.update(cx, |s, _| s.hub.login = false);
+                window.click(("scroll-speed", 3usize), cx);
+                window.click(("scroll-duration", 1usize), cx);
+                window.click("scroll-bounce", cx);
+                let scroll = view.read(cx).library.settings.scroll;
+                assert!(scroll.smooth && scroll.bounce);
+                assert_eq!((scroll.speed_percent, scroll.duration_ms), (150, 140));
+                window.click("smooth-scroll", cx);
+                assert!(!view.read(cx).library.settings.scroll.smooth);
+                window.click("reset-section", cx);
+                window.click("accept-confirm", cx);
+                assert_eq!(view.read(cx).library.settings.scroll, Default::default());
+                view.read(cx).hub.scroll.scroll_to_bottom();
+                window.click(("start-page", 2usize), cx);
+            }
             window.click("settings-back", cx);
             assert!(view.read(cx).tab == Tab::Welcome);
             window.click("guide-start", cx);

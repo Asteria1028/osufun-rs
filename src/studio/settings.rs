@@ -425,6 +425,7 @@ impl Studio {
         match section {
             Section::General => {
                 prefs.animations = true;
+                prefs.scroll = defaults.scroll;
                 prefs.start = 0;
                 prefs.palette = 0;
                 prefs.accent = 0;

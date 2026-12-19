@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     cache::{self, Clean, Kind},
-    preferences::{Engine, KEY_LABELS, NAV_KEYS},
+    preferences::{Engine, KEY_LABELS, NAV_KEYS, Scrolling},
     profile::Source,
     studio::{Binding, Confirm, Section},
 };
@@ -636,6 +636,7 @@ impl Studio {
                         |s, v, _| s.library.settings.animations = v,
                     )),
             )
+            .child(self.scroll_settings(cx))
             .child(
                 block(I::Power, "启动与退出")
                     .child(
@@ -679,6 +680,61 @@ impl Studio {
                     },
                 )),
             )))
+    }
+    fn scroll_settings(&self, cx: &mut Context<Self>) -> Div {
+        let scroll = self.library.settings.scroll;
+        block(I::ArrowDown, "滚动体验")
+            .child(toggle(
+                "smooth-scroll",
+                "平滑滚动",
+                "为鼠标滚轮和回到顶部添加缓动，触控板保持原有手感",
+                scroll.smooth,
+                cx,
+                |s, on, _| s.library.settings.scroll.smooth = on,
+            ))
+            .child(rule())
+            .child(setting(
+                "滚动速度",
+                "100% 使用系统设定的滚轮距离",
+                choices(
+                    "scroll-speed",
+                    &["50%", "75%", "100%", "150%", "200%"],
+                    Scrolling::SPEEDS
+                        .iter()
+                        .position(|&v| v == scroll.speed_percent)
+                        .unwrap_or(2),
+                    cx,
+                    |s, i, _, _| s.library.settings.scroll.speed_percent = Scrolling::SPEEDS[i],
+                ),
+            ))
+            .when(scroll.smooth, |b| {
+                b.child(rule())
+                    .child(setting(
+                        "滚动动画时长",
+                        "单位为毫秒，时间越短，停得越快",
+                        choices(
+                            "scroll-duration",
+                            &["100", "140", "180", "240", "320"],
+                            Scrolling::DURATIONS
+                                .iter()
+                                .position(|&v| v == scroll.duration_ms)
+                                .unwrap_or(2),
+                            cx,
+                            |s, i, _, _| {
+                                s.library.settings.scroll.duration_ms = Scrolling::DURATIONS[i]
+                            },
+                        ),
+                    ))
+                    .child(rule())
+                    .child(toggle(
+                        "scroll-bounce",
+                        "边界回弹",
+                        "用滚轮滑到顶部或底部时轻微回弹",
+                        scroll.bounce,
+                        cx,
+                        |s, on, _| s.library.settings.scroll.bounce = on,
+                    ))
+            })
     }
     fn lazer_page(&self, cx: &mut Context<Self>) -> Div {
         let env = self.hub.environment.as_ref();
