@@ -74,7 +74,9 @@ pub(super) fn selection(on: bool, color: u32) -> AnyElement {
 // Mounted inside the button so it shares the parent's stable ID and hit area.
 // Only the translucent overlay changes, never the size of the click target.
 #[derive(IntoElement)]
-pub(super) struct Hover;
+pub(super) struct Hover {
+    pub radius: Pixels,
+}
 
 impl RenderOnce for Hover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -84,7 +86,7 @@ impl RenderOnce for Hover {
             .id("highlight")
             .absolute()
             .inset_0()
-            .rounded(px(9.))
+            .rounded(self.radius)
             .bg(rgba(0xffffff12))
             .on_hover(move |on, window, cx| {
                 hover.update(cx, |v, _| *v = *on);

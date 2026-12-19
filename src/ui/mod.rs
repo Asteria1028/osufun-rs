@@ -170,19 +170,25 @@ fn button(id: impl Into<ElementId>) -> Stateful<Div> {
     button_base(id).hover(|s| s.bg(rgb(HOVER)))
 }
 fn button_base(id: impl Into<ElementId>) -> Stateful<Div> {
+    button_with_radius(id, px(9.))
+}
+fn circle_button(id: impl Into<ElementId>, diameter: f32) -> Stateful<Div> {
+    button_with_radius(id, px(diameter / 2.)).size(px(diameter))
+}
+fn button_with_radius(id: impl Into<ElementId>, radius: Pixels) -> Stateful<Div> {
     row()
         .id(id)
         .flex_shrink_0()
         .justify_center()
         .gap(px(7.))
         .h(px(34.))
-        .rounded(px(9.))
+        .rounded(radius)
         .cursor_pointer()
         .text_color(rgb(INK))
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .active(|s| s.opacity(0.73))
-        .when(motion::enabled(), |el| el.child(motion::Hover))
+        .when(motion::enabled(), |el| el.child(motion::Hover { radius }))
 }
 fn action(
     id: impl Into<ElementId>,

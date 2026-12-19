@@ -600,10 +600,9 @@ impl Studio {
         let swatches = row()
             .gap(px(8.))
             .children(COLORS.iter().enumerate().map(|(i, c)| {
-                button(("accent", i))
-                    .size(px(31.))
-                    .rounded_full()
+                circle_button(("accent", i), 31.)
                     .bg(gpui_kit::rgb(c[0]))
+                    .hover(|h| h.bg(rgb(HOVER)))
                     .when(i == p.accent, |b| b.child(icon(I::Check, 17., BG)))
                     .tooltip(move |w, cx| {
                         Tooltip::new(["樱粉", "紫罗兰", "薄荷", "天蓝"][i]).build(w, cx)

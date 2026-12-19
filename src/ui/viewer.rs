@@ -83,11 +83,12 @@ impl Studio {
                 })),
             )
             .child(
-                tool("play", play, "播放 / 暂停")
-                    .size(px(42.))
-                    .rounded_full()
+                circle_button("play", 42.)
                     .bg(rgb(PINK))
                     .text_color(rgb(0x2c1020))
+                    .hover(|h| h.bg(rgb(ACCENT)))
+                    .child(Icon::new(play).size(px(17.)))
+                    .tooltip(|w, cx| Tooltip::new("播放 / 暂停").build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus, cx);
                         if let Some(p) = &mut s.player {
