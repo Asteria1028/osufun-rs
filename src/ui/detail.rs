@@ -73,7 +73,7 @@ pub(super) fn stats(diff: &Difficulty, bpm: f32) -> Div {
 }
 
 impl Studio {
-    fn hero(&self, map: &Set, height: f32) -> Div {
+    fn hero(&self, map: &Set, height: f32, cx: &mut Context<Self>) -> Div {
         let url = map.link();
         let sid = map.sid;
         let label = self
@@ -102,6 +102,9 @@ impl Studio {
                     .right(px(18.))
                     .child(status(map))
                     .child(space())
+                    .when(!self.selecting, |r| {
+                        r.child(self.sample_button(map, false, cx).mr(px(7.)).test_support())
+                    })
                     .child(
                         button("web")
                             .bg(rgba(0x0a0b14ba))
@@ -232,6 +235,14 @@ impl Studio {
                             })),
                     ),
             )
+            .when(self.music.clip == Some(map.sid), |el| {
+                el.child(motion::enter(
+                    "sample-controls",
+                    self.sample_controls(cx),
+                    -4.,
+                    0,
+                ))
+            })
             .when(self.show_options, |el| {
                 el.child(motion::enter("package-picker", self.packages(cx), -6., 0))
             })
@@ -419,7 +430,7 @@ impl Studio {
             ("detail", map.sid as usize),
             col()
                 .size_full()
-                .child(self.hero(map, ((height - 58.) * 0.265).clamp(143., 244.)))
+                .child(self.hero(map, ((height - 58.) * 0.265).clamp(143., 244.), cx))
                 .child(main),
         ))
     }

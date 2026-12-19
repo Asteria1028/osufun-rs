@@ -1,7 +1,9 @@
 mod bulk;
 mod cleanup;
 mod images;
+mod music;
 pub(crate) use images::{Images, SizeClass};
+pub use music::{MusicPanel, Order};
 mod dashboard;
 mod discovery;
 mod settings;
@@ -45,6 +47,7 @@ pub enum Tab {
     Settings,
     Welcome,
     Cleanup,
+    Music,
 }
 impl Tab {
     pub const PAGES: [Self; 5] = [
@@ -57,6 +60,7 @@ impl Tab {
 }
 
 enum Event {
+    Audio(u64, crate::music::Signal),
     Bulk(BulkEvent),
     IndexFailed(PathBuf, String),
     List(u64, anyhow::Result<Page>),
@@ -89,6 +93,7 @@ pub struct Studio {
     pub bulk: Bulk,
     pub dashboard: Dashboard,
     pub cleanup: cleanup::Cleanup,
+    pub music: music::Music,
     pub tap: crate::tapping::Tapping,
     pub speed_scroll: ScrollHandle,
     pub focus: FocusHandle,
@@ -222,6 +227,9 @@ impl Studio {
         let images = Images::new(&api, &tx);
         cx.observe_window_visibility(window, |s, visibility, _, cx| {
             s.images.hidden = !visibility.is_visible();
+            if s.images.hidden {
+                s.music.animate(false);
+            }
             if s.images.hidden && s.library.settings.trim_hidden {
                 s.images.clear(cx);
             }
@@ -263,6 +271,7 @@ impl Studio {
             tab: Tab::Welcome,
             hub: Hub::new(window, cx),
             cleanup: cleanup::Cleanup::new(window, cx),
+            music: music::Music::new(window, &library.settings, cx),
             search,
             batch,
             focus,
@@ -362,10 +371,18 @@ impl Studio {
         }
         let changed = self.tab != tab;
         if changed {
+            if !matches!(self.tab, Tab::Settings | Tab::Welcome | Tab::Music) {
+                self.music.game_tab = self.tab;
+            }
+            self.music.leave();
             if self.tab == Tab::Cleanup {
                 self.cleanup.leave()
             }
-            self.images.cancel_pending();
+            if self.tab == Tab::Music {
+                self.images.clear_jackets(cx);
+            } else {
+                self.images.cancel_pending();
+            }
             self.feed.selecting_range = None;
             self.tap.unfocus();
         }
@@ -387,8 +404,13 @@ impl Studio {
                 Tab::Discover => self.restore_discovery(cx),
                 Tab::Favorites => self.update_favorite_selection(cx),
                 Tab::Cleanup => self.scan_library(cx),
+                Tab::Music if self.music.collection.is_none() => self.scan_music(cx),
+                Tab::Music => self.filter_music(cx),
                 Tab::Profile if self.dashboard.stale() => self.load_profile(cx),
                 Tab::Profile | Tab::Speed | Tab::Downloads | Tab::Welcome | Tab::Settings => {}
+            }
+            if tab == Tab::Music {
+                self.sync_lyrics(cx);
             }
         }
         cx.notify();
@@ -431,6 +453,9 @@ impl Studio {
         if let Some(map) = self.maps().first().cloned() {
             self.select(map, cx);
         } else {
+            if self.music.clip.is_some() {
+                self.music.stop();
+            }
             self.favorites_panel = Inspector::default();
         }
     }
@@ -450,6 +475,15 @@ impl Studio {
     pub fn select(&mut self, map: Set, cx: &mut Context<Self>) {
         let tab = self.tab;
         let sid = map.sid;
+        let pane = self.inspector();
+        if pane.selected.as_ref().is_some_and(|old| old.sid == sid)
+            && (pane.pending.is_some() || pane.detail.is_some())
+        {
+            return;
+        }
+        if self.music.clip.is_some_and(|active| active != sid) {
+            self.music.stop();
+        }
         self.detail_token += 1;
         let token = self.detail_token;
         *self.inspector_mut(tab) = Inspector {
@@ -637,6 +671,7 @@ impl Studio {
             return;
         };
         // Changing difficulty keeps the same set and its cached star ratings.
+        self.music.interrupt();
         self.stop_player(cx);
         self.preview = true;
         self.preview_error = None;
@@ -846,7 +881,25 @@ impl Studio {
                     _ => return,
                 }
             }
+        } else if self.tab == Tab::Music
+            && self.focus.is_focused(win)
+            && !ev.is_held
+            && !mods.control
+            && !mods.alt
+            && !mods.platform
+            && !mods.shift
+            && matches!(key, "space" | "left" | "right")
+        {
+            if key == "space" {
+                self.toggle_music(cx)
+            } else {
+                self.skip_track(key == "right", cx);
+            }
+            cx.stop_propagation();
         } else if key == "escape" {
+            if self.music.clip.is_some() {
+                self.music.stop();
+            }
             self.bulk.editing_directory = false;
             self.selecting = false;
             self.feed.selecting_range = None;
@@ -859,6 +912,7 @@ impl Studio {
 
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::Audio(token, event) => return self.audio_event(token, event, cx),
             Event::Bulk(event) => return self.bulk_event(event, cx),
             Event::IndexFailed(path, error) => {
                 self.paused = true;

@@ -13,6 +13,7 @@ anyhow = "1"
 async-channel = "2"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
+fastrand = "2"
 gpui-kit = "1"
 html-escape = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }

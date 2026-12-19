@@ -128,6 +128,9 @@ impl Studio {
                     .tooltip(|w, cx| Tooltip::new("批量选择谱面").build(w, cx))
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.selecting = !s.selecting;
+                        if s.selecting && s.music.clip.is_some() {
+                            s.music.stop();
+                        }
                         if !s.selecting {
                             s.feed.selecting_range = None;
                             s.selection.clear();
@@ -292,6 +295,7 @@ impl Studio {
                 .is_some_and(|s| s.sid == sid)
         };
         let mut art = div()
+            .group("beatmap-art")
             .relative()
             .h(px(height))
             .flex_shrink_0()
@@ -328,7 +332,9 @@ impl Studio {
                             .map(|m| icon(mode_icon(m), 15., INK)),
                     ),
             );
-        if self.selecting {
+        if !self.selecting {
+            art = art.child(self.sample_button(map, true, cx).test_support());
+        } else {
             art = art.child(
                 row()
                     .absolute()
@@ -420,7 +426,13 @@ impl Studio {
             .rounded(px(14.))
             .overflow_hidden()
             .border_2()
-            .border_color(rgb(if selected { PINK } else { CARD }))
+            .border_color(rgb(if self.music.clip == Some(sid) {
+                MINT
+            } else if selected {
+                PINK
+            } else {
+                CARD
+            }))
             .bg(rgb(if selected { 0x2e202e } else { CARD }))
             .when(!selected, |b| {
                 b.hover(|h| h.bg(rgb(0x282a38)).border_color(rgb(0x5f526c)))

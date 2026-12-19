@@ -1,0 +1,601 @@
+use super::*;
+use crate::{
+    lazer::music::{self, Collection, Track},
+    music::{Control, Engine, Handle, Request, Signal},
+};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
+use std::collections::HashSet;
+mod words;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum MusicPanel {
+    #[default]
+    Library,
+    Queue,
+    Lyrics,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Order {
+    #[default]
+    Loop,
+    One,
+    Shuffle,
+}
+
+#[derive(Default)]
+struct Queue {
+    original: Vec<usize>,
+    rows: Vec<usize>,
+    cursor: usize,
+    order: Order,
+}
+
+impl Queue {
+    fn begin(&mut self, rows: &[usize], index: usize) {
+        self.original = rows.to_vec();
+        self.reorder(index);
+    }
+    fn reorder(&mut self, index: usize) {
+        self.rows.clone_from(&self.original);
+        self.cursor = self.rows.iter().position(|&i| i == index).unwrap_or(0);
+        if self.order == Order::Shuffle && !self.rows.is_empty() {
+            self.rows.swap(self.cursor, 0);
+            self.cursor = 0;
+            fastrand::shuffle(&mut self.rows[1..]);
+        }
+    }
+    fn step(&mut self, next: bool, auto: bool) -> Option<usize> {
+        let n = self.rows.len();
+        if n == 0 {
+            return None;
+        }
+        if !auto || self.order != Order::One {
+            self.cursor = (self.cursor + if next { 1 } else { n - 1 }) % n;
+        }
+        self.rows.get(self.cursor).copied()
+    }
+}
+
+pub struct Music {
+    pub palette: std::cell::Cell<Option<(ImageId, Hsla, Hsla)>>,
+    pub game_tab: Tab,
+    pub panel: MusicPanel,
+    pub words: words::Words,
+    pub queue_list: UniformListScrollHandle,
+    pub search: Entity<InputState>,
+    pub sample_volume: Entity<SliderState>,
+    pub music_volume: Entity<SliderState>,
+    pub timeline: Entity<SliderState>,
+    pub scrubbing: bool,
+    pub collection: Option<Collection>,
+    pub rows: Vec<usize>,
+    pub list: UniformListScrollHandle,
+    pub favorites_only: bool,
+    pub newest_first: bool,
+    pub scanning: bool,
+    scanner: Latest<1>,
+    pub error: Option<String>,
+    pub current: Option<usize>,
+    pub clip: Option<u32>,
+    pub paused: bool,
+    pub ready: bool,
+    pub position: Duration,
+    pub duration: Option<Duration>,
+    pub art: Option<PathBuf>,
+    pub poster: Option<(usize, PathBuf)>,
+    poster_token: u64,
+    pub levels: [f32; 32],
+    queue: Queue,
+    cancel: Arc<AtomicBool>,
+    engine: Option<Engine>,
+    token: u64,
+    handle: Option<Handle>,
+}
+
+impl Music {
+    pub(super) fn new(
+        w: &mut Window,
+        settings: &crate::preferences::Preferences,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let mut volume = |sample: bool, value: u8| {
+            let slider = cx.new(|_| {
+                SliderState::new()
+                    .min(0.)
+                    .max(100.)
+                    .step(1.)
+                    .default_value(f32::from(value))
+            });
+            cx.subscribe_in(&slider, w, move |s, _, event, window, cx| match event {
+                SliderEvent::Change(value) => {
+                    s.change_volume(sample, value.end().round() as u8, cx)
+                }
+                SliderEvent::Release(_) => {
+                    window.focus(&s.focus, cx);
+                    s.save(cx);
+                }
+            })
+            .detach();
+            slider
+        };
+        let sample_volume = volume(true, settings.sample_volume);
+        let music_volume = volume(false, settings.music_volume);
+        let timeline = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.0001));
+        cx.subscribe_in(&timeline, w, |s, _, event, window, cx| {
+            s.music.scrubbing = matches!(event, SliderEvent::Change(_));
+            if let SliderEvent::Release(position) = event {
+                window.focus(&s.focus, cx);
+                s.music.seek(position.end());
+            }
+            cx.notify();
+        })
+        .detach();
+        let search =
+            cx.new(|cx| InputState::new(w, cx).placeholder("在本机音乐中搜索曲名、歌手或 SID"));
+        cx.subscribe_in(&search, w, |s, _, event, win, cx| match event {
+            InputEvent::Change => {
+                s.music_panel(MusicPanel::Library, cx);
+                s.filter_music(cx);
+            }
+            InputEvent::PressEnter { .. } => {
+                win.focus(&s.focus, cx);
+                if let Some(&i) = s.music.rows.first() {
+                    s.play_track(i, cx);
+                }
+            }
+            _ => {}
+        })
+        .detach();
+        Self {
+            game_tab: Tab::Discover,
+            palette: Default::default(),
+            panel: MusicPanel::Library,
+            words: Default::default(),
+            queue_list: UniformListScrollHandle::new(),
+            search,
+            sample_volume,
+            music_volume,
+            timeline,
+            scrubbing: false,
+            collection: None,
+            rows: vec![],
+            list: UniformListScrollHandle::new(),
+            favorites_only: false,
+            newest_first: true,
+            scanning: false,
+            scanner: Default::default(),
+            error: None,
+            current: None,
+            clip: None,
+            paused: false,
+            ready: false,
+            position: Duration::ZERO,
+            duration: None,
+            art: None,
+            poster: None,
+            poster_token: 0,
+            levels: [0.; 32],
+            queue: Queue::default(),
+            cancel: Default::default(),
+            engine: None,
+            token: 0,
+            handle: None,
+        }
+    }
+    pub fn tracks(&self) -> &[Track] {
+        self.collection.as_ref().map_or(&[], |s| &s.tracks)
+    }
+    pub(crate) fn animate(&self, active: bool) {
+        if let Some(handle) = &self.handle {
+            handle.animate(active);
+        }
+    }
+    pub fn track(&self) -> Option<&Track> {
+        self.tracks().get(self.current?)
+    }
+    pub fn shown(&self) -> Option<usize> {
+        self.current.or_else(|| self.rows.first().copied())
+    }
+    pub fn order(&self) -> Order {
+        self.queue.order
+    }
+    pub fn queued(&self) -> &[usize] {
+        if self.current.is_some() {
+            &self.queue.rows
+        } else {
+            &[]
+        }
+    }
+    pub fn set_order(&mut self, order: Order) {
+        self.queue.order = order;
+        if let Some(index) = self.current {
+            self.queue.reorder(index);
+            self.queue_list
+                .scroll_to_item(self.queue.cursor, ScrollStrategy::Center);
+        }
+    }
+    pub fn locate(&self) -> bool {
+        if self.panel == MusicPanel::Queue && self.current.is_some() {
+            self.queue_list
+                .scroll_to_item(self.queue.cursor, ScrollStrategy::Center);
+            return true;
+        }
+        if let Some(index) = self.current
+            && let Some(i) = self.rows.iter().position(|&k| k == index)
+        {
+            self.list.scroll_to_item(i, ScrollStrategy::Center);
+            return true;
+        }
+        false
+    }
+    fn seek(&mut self, fraction: f32) {
+        if let (Some(handle), Some(duration)) = (&self.handle, self.duration) {
+            self.position = duration.mul_f32(fraction.clamp(0., 1.));
+            handle.send(Control::Seek(self.position));
+        }
+    }
+    fn pause(&mut self, value: bool) {
+        if let Some(handle) = &self.handle {
+            self.paused = value;
+            handle.send(Control::Pause(value));
+        }
+    }
+    pub fn stop(&mut self) {
+        self.words.reset();
+        self.token += 1;
+        self.handle = None;
+        self.clip = None;
+        self.current = None;
+        self.art = None;
+        self.ready = false;
+        self.scrubbing = false;
+        self.paused = false;
+        self.position = Duration::ZERO;
+        self.duration = None;
+        self.levels = [0.; 32];
+    }
+    pub(super) fn interrupt(&mut self) {
+        if self.clip.is_some() || !self.ready {
+            self.stop()
+        } else {
+            self.pause(true)
+        }
+    }
+    pub(super) fn clear_library(&mut self) {
+        if self.current.is_some() {
+            self.stop();
+        }
+        self.cancel.store(true, Ordering::Relaxed);
+        self.collection = None;
+        self.poster = None;
+        self.poster_token += 1;
+        self.scanning = false;
+        self.error = None;
+        self.rows = Vec::new();
+        self.queue.rows = Vec::new();
+        self.queue.original = Vec::new();
+        self.list = UniformListScrollHandle::new();
+    }
+    pub(super) fn leave(&mut self) {
+        self.words.cancel();
+        if self.clip.is_some() {
+            self.stop()
+        }
+        if self.current.is_none() {
+            self.clear_library()
+        }
+    }
+}
+
+impl Drop for Music {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Studio {
+    pub fn switch_mode(&mut self, music: bool, cx: &mut Context<Self>) {
+        let mode = if self.tab == Tab::Settings {
+            self.hub.back
+        } else {
+            self.tab
+        };
+        if music {
+            if self.tab == Tab::Settings && !matches!(mode, Tab::Music | Tab::Welcome) {
+                self.music.game_tab = mode;
+            }
+            self.navigate(Tab::Music, cx);
+        } else if mode == Tab::Music {
+            self.navigate(self.music.game_tab, cx);
+        } else if self.tab == Tab::Settings {
+            self.leave_settings(cx)
+        }
+    }
+
+    pub fn music_panel(&mut self, panel: MusicPanel, cx: &mut Context<Self>) {
+        if self.music.panel != panel {
+            self.music.panel = panel;
+            if panel == MusicPanel::Queue {
+                self.music.locate();
+            }
+            self.sync_lyrics(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn play_queued(&mut self, row: usize, cx: &mut Context<Self>) {
+        if let Some(&index) = self.music.queued().get(row) {
+            self.music.queue.cursor = row;
+            self.open_track(index, cx);
+        }
+    }
+    pub fn scan_music(&mut self, cx: &mut Context<Self>) {
+        self.images.clear_jackets(cx);
+        self.music.clear_library();
+        self.music.scanning = true;
+        self.music.cancel = Default::default();
+        let cancel = self.music.cancel.clone();
+        let location = self.location();
+        let flag = cancel.clone();
+        let pending = self
+            .music
+            .scanner
+            .start(move || music::scan(location, &flag));
+        cx.spawn(async move |view, cx| {
+            let Ok(result) = pending.recv().await else {
+                return;
+            };
+            let _ = view.update(cx, |s, cx| {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                s.music.scanning = false;
+                match result {
+                    Ok(index) => s.music.collection = Some(index),
+                    Err(e) => s.music.error = Some(format!("{e:#}")),
+                }
+                s.filter_music(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn filter_music(&mut self, cx: &mut Context<Self>) {
+        let filter = self.music.search.read(cx).value().to_lowercase();
+        let words: Vec<_> = filter.split_whitespace().collect();
+        let favorites = self.music.favorites_only.then(|| {
+            self.library
+                .favorites
+                .iter()
+                .map(|m| m.sid)
+                .collect::<HashSet<_>>()
+        });
+        // Keep both sort orders in the background-built index. A search only
+        // filters them, without sorting the entire library on each keystroke.
+        let music = &mut self.music;
+        music.rows.clear();
+        if let Some(library) = &music.collection {
+            let indices = (0..library.tracks.len()).map(|i| {
+                if music.newest_first {
+                    library.recent[i]
+                } else {
+                    i
+                }
+            });
+            music.rows.extend(indices.filter(|&i| {
+                let track = &library.tracks[i];
+                favorites
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&track.sid))
+                    && words.iter().all(|word| track.search.contains(word))
+            }));
+        }
+        self.music.list = UniformListScrollHandle::new();
+        self.prepare_poster(cx);
+        cx.notify();
+    }
+
+    pub fn prepare_poster(&mut self, cx: &mut Context<Self>) {
+        self.music.poster_token += 1;
+        let token = self.music.poster_token;
+        if self.music.current.is_some() || self.tab != Tab::Music {
+            return;
+        }
+        let Some(index) = self.music.shown() else {
+            return;
+        };
+        if self.music.poster.as_ref().is_some_and(|p| p.0 == index) {
+            return;
+        }
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+            let Ok(Some((track, root))) = view.update(cx, |s, _| {
+                if token != s.music.poster_token || s.music.current.is_some() {
+                    return None;
+                }
+                let library = s.music.collection.as_ref()?;
+                Some((library.tracks.get(index)?.clone(), library.root.clone()))
+            }) else {
+                return;
+            };
+            let art = cx
+                .background_executor()
+                .spawn(async move { track.files(&root).ok()?.background })
+                .await;
+            if let Some(path) = art {
+                let _ = view.update(cx, |s, cx| {
+                    if s.music.poster_token == token && s.music.current.is_none() {
+                        s.music.poster = Some((index, path));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_music(&mut self, request: Request, cx: &mut Context<Self>) {
+        let volume = if self.music.clip.is_some() {
+            self.library.settings.sample_volume
+        } else {
+            self.library.settings.music_volume
+        };
+        let engine = self.music.engine.get_or_insert_with(|| {
+            let tx = self.tx.clone();
+            Engine::new(self.dl.api.clone(), move |token, event| {
+                tx.try_send(Event::Audio(token, event)).is_ok()
+            })
+        });
+        self.music.handle = Some(engine.start(self.music.token, request, volume));
+        cx.notify();
+    }
+
+    pub fn sample(&mut self, map: Set, cx: &mut Context<Self>) {
+        if self.preview || self.selecting {
+            return;
+        }
+        let sid = map.sid;
+        let stop = self.music.clip == Some(sid);
+        self.music.stop();
+        self.music.clear_library();
+        if stop {
+            cx.notify();
+            return;
+        }
+        if self.inspector().selected.as_ref().map(|s| s.sid) != Some(sid) {
+            self.select(map, cx);
+        }
+        self.music.clip = Some(sid);
+        self.start_music(Request::Sample(sid), cx);
+    }
+
+    pub fn play_track(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.music.rows.contains(&index) {
+            return;
+        }
+        self.music.queue.begin(&self.music.rows, index);
+        self.open_track(index, cx);
+    }
+    fn open_track(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.preview {
+            return;
+        }
+        let Some(collection) = &self.music.collection else {
+            return;
+        };
+        let Some(track) = collection.tracks.get(index) else {
+            return;
+        };
+        let request = Request::Local(collection.root.clone(), track.clone());
+        self.music.stop();
+        self.music.current = Some(index);
+        self.start_music(request, cx);
+    }
+
+    pub fn toggle_music(&mut self, cx: &mut Context<Self>) {
+        if self.preview {
+            return;
+        }
+        if self.music.handle.is_some() {
+            self.music.pause(!self.music.paused);
+            cx.notify();
+        } else if let Some(&index) = self.music.rows.first() {
+            self.play_track(index, cx);
+        }
+    }
+    pub fn skip_track(&mut self, next: bool, cx: &mut Context<Self>) {
+        if self.music.current.is_none() {
+            self.toggle_music(cx);
+        } else if let Some(index) = self.music.queue.step(next, false) {
+            self.open_track(index, cx);
+        }
+    }
+    pub fn change_volume(&mut self, sample: bool, value: u8, cx: &mut Context<Self>) {
+        let field = if sample {
+            &mut self.library.settings.sample_volume
+        } else {
+            &mut self.library.settings.music_volume
+        };
+        if *field == value {
+            return;
+        }
+        *field = value;
+        if sample == self.music.clip.is_some()
+            && let Some(handle) = &self.music.handle
+        {
+            handle.send(Control::Volume(value));
+        }
+        cx.notify();
+    }
+    pub(super) fn audio_event(&mut self, token: u64, event: Signal, cx: &mut Context<Self>) {
+        if self.music.token != token || self.music.handle.is_none() {
+            return;
+        }
+        match event {
+            Signal::Ready(duration, art) => {
+                self.music.ready = true;
+                self.music.duration = duration;
+                self.music.art = art;
+                if self.music.current.is_some() {
+                    self.sync_lyrics(cx);
+                }
+            }
+            Signal::Progress(position, level) => {
+                self.music.position = position;
+                self.music.levels.rotate_left(1);
+                self.music.levels[31] = level;
+                if self.images.hidden || (self.tab != Tab::Music && self.music.clip.is_none()) {
+                    return;
+                }
+            }
+            Signal::SeekFailed => self.message("音频无法跳转到所选位置", cx),
+            Signal::Failed(error) => {
+                self.music.stop();
+                if self.tab != Tab::Music {
+                    self.music.clear_library();
+                }
+                self.message(error, cx);
+            }
+            Signal::Finished => {
+                if self.music.current.is_some()
+                    && !self.preview
+                    && !self.music.paused
+                    && let Some(index) = self.music.queue.step(true, true)
+                {
+                    return self.open_track(index, cx);
+                }
+                self.music.stop();
+            }
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HashSet, Order, Queue};
+    #[test]
+    fn queue_preserves_search_order_and_shuffles_without_duplicates() {
+        let mut queue = Queue::default();
+        queue.begin(&[3, 7, 11], 11);
+        assert_eq!(queue.step(true, true), Some(3));
+        assert_eq!(queue.step(false, false), Some(11));
+        queue.order = Order::One;
+        assert_eq!(queue.step(true, true), Some(11));
+        assert_eq!(queue.step(true, false), Some(3));
+        queue.order = Order::Shuffle;
+        queue.begin(&[1, 3, 5, 7], 5);
+        assert_eq!(queue.rows[0], 5);
+        assert_eq!(queue.rows.iter().collect::<HashSet<_>>().len(), 4);
+        assert_eq!(queue.step(false, false), queue.rows.last().copied());
+        assert_eq!(queue.step(true, true), Some(5));
+        queue.begin(&[12, 7, 91, 2], 7);
+        queue.order = Order::Loop;
+        queue.reorder(7);
+        assert_eq!(queue.step(true, false), Some(91));
+    }
+}

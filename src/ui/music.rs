@@ -1,0 +1,749 @@
+use super::*;
+mod stage;
+mod words;
+use crate::studio::{MusicPanel, Order, Section};
+use gpui_kit::component::slider::Slider;
+use std::ops::Range;
+
+impl Studio {
+    fn meter(&self, color: u32) -> Div {
+        let active = motion::enabled() && self.music.ready && !self.music.paused;
+        row()
+            .h(px(18.))
+            .gap(px(2.))
+            .children(self.music.levels[26..].iter().enumerate().map(|(i, &v)| {
+                let level = if active {
+                    (v * 2.5).min(1.)
+                } else {
+                    [0.3, 0.65, 0.9, 0.55, 0.75, 0.35][i]
+                };
+                div()
+                    .w(px(2.))
+                    .h(px(3. + level * 14.))
+                    .rounded_full()
+                    .bg(rgb(color))
+            }))
+    }
+
+    pub(super) fn sample_button(
+        &self,
+        map: &Set,
+        card: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.music.clip == Some(map.sid);
+        let label = if active { "停止" } else { "试听" };
+        let name = if card { "card-sample" } else { "detail-sample" };
+        let map = map.clone();
+        button_base((name, map.sid as usize))
+            .px(px(9.))
+            .gap(px(5.))
+            .h(px(if card { 30. } else { 27. }))
+            .bg(if active { rgb(MINT) } else { rgba(0x0b0c19df) })
+            .text_color(rgb(if active { BG } else { INK }))
+            .hover(|s| s.bg(rgb(if active { INK } else { SOFT })))
+            .when(card, |b| b.absolute().top(px(9.)).right(px(10.)))
+            .when(card && !active, |b| {
+                b.opacity(0.).group_hover("beatmap-art", |s| s.opacity(1.))
+            })
+            .when(card && active && self.music.ready, |b| {
+                b.child(self.meter(BG))
+            })
+            .child(Icon::new(if active { I::Square } else { I::Headphones }).size(px(14.)))
+            .when(!card || !active, |b| b.child(label))
+            .tooltip(move |w, cx| {
+                Tooltip::new(if active {
+                    "停止试听  Esc"
+                } else {
+                    "试听歌曲片段"
+                })
+                .build(w, cx)
+            })
+            .on_click(cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                w.focus(&s.focus, cx);
+                s.sample(map.clone(), cx);
+            }))
+    }
+
+    fn timeline_slider(&self) -> Div {
+        div().min_w_0().flex_1().child(
+            Slider::new(&self.music.timeline)
+                .bg(rgb(PINK))
+                .text_color(rgb(INK))
+                .disabled(self.music.duration.is_none())
+                .accessibility_label("播放进度"),
+        )
+    }
+    fn volume_slider(&self, sample: bool) -> Div {
+        let (slider, volume, label) = if sample {
+            (
+                &self.music.sample_volume,
+                self.library.settings.sample_volume,
+                "试听音量",
+            )
+        } else {
+            (
+                &self.music.music_volume,
+                self.library.settings.music_volume,
+                "音乐音量",
+            )
+        };
+        row()
+            .gap(px(9.))
+            .child(icon(
+                if volume == 0 { I::VolumeX } else { I::Volume2 },
+                16.,
+                MUTED,
+            ))
+            .child(
+                div().min_w_0().flex_1().child(
+                    Slider::new(slider)
+                        .bg(rgb(ACCENT))
+                        .text_color(rgb(INK))
+                        .accessibility_label(label),
+                ),
+            )
+            .when(!sample, |r| {
+                r.child(
+                    text(format!("{volume}%"), 12., MUTED)
+                        .w(px(35.))
+                        .text_right(),
+                )
+            })
+    }
+    fn elapsed(&self, cx: &App) -> String {
+        let pos = if self.music.scrubbing {
+            self.music
+                .duration
+                .unwrap_or_default()
+                .mul_f32(self.music.timeline.read(cx).value().end())
+        } else {
+            self.music.position
+        };
+        timer(pos.as_secs() as u32)
+    }
+    pub(super) fn sample_controls(&self, cx: &mut Context<Self>) -> Div {
+        row()
+            .gap(px(10.))
+            .h(px(26.))
+            .when(!self.music.ready, |r| {
+                r.child(text("正在加载试听…", 12., MUTED)).child(space())
+            })
+            .when(self.music.ready, |r| {
+                r.child(strong(self.elapsed(cx), 12., MINT))
+                    .child(self.timeline_slider())
+            })
+            .child(divider())
+            .child(self.volume_slider(true).w(px(95.)))
+    }
+
+    pub(super) fn mode_switch(&self, music: bool, width: f32, cx: &mut Context<Self>) -> Div {
+        let width = if width < 1090. { 60. } else { 74. };
+        let mut switch = row()
+            .occlude()
+            .relative()
+            .flex_shrink_0()
+            .h(px(36.))
+            .rounded(px(11.))
+            .bg(rgb(BG))
+            .px(px(3.))
+            .child(motion::spring(
+                "mode-pill",
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .w(px(width))
+                    .h(px(30.))
+                    .rounded(px(8.))
+                    .bg(rgb(SOFT))
+                    .border_1()
+                    .border_color(rgba(0xffffff12)),
+                if music { 1. } else { 0. },
+                None,
+                move |b, t| b.left(px(3. + t * width)),
+            ));
+        for (id, icon_id, label, to_music) in [
+            ("game-mode", I::Gamepad2, "游戏", false),
+            ("music-mode", I::Headphones, "音乐", true),
+        ] {
+            let color = if to_music == music { ACCENT } else { MUTED };
+            switch = switch.child(
+                button_base(id)
+                    .h(px(30.))
+                    .gap(px(5.))
+                    .w(px(width))
+                    .child(icon(icon_id, 15., color))
+                    .child(strong(label, 12.5, color))
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(if to_music {
+                            "音乐播放器模式"
+                        } else {
+                            "游戏模式"
+                        })
+                        .build(w, cx)
+                    })
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.switch_mode(to_music, cx);
+                    }))
+                    .test_support(),
+            );
+        }
+        switch
+    }
+
+    pub(super) fn mini_player(&self, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let title = self
+            .music
+            .track()
+            .map_or_else(String::new, |t| t.title.clone());
+        row()
+            .id("mini-player")
+            .occlude()
+            .gap(px(1.))
+            .flex_shrink_0()
+            .when(width >= 1360., |r| {
+                r.child(
+                    button("mini-music")
+                        .px(px(6.))
+                        .child(strong(title.clone(), 12., INK).max_w(px(82.)).truncate())
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            w.focus(&s.focus, cx);
+                            s.switch_mode(true, cx)
+                        })),
+                )
+            })
+            .child(
+                circle_button("mini-toggle", 32.)
+                    .bg(rgb(CARD))
+                    .hover(|h| h.bg(rgb(HOVER)))
+                    .child(icon(
+                        if self.music.paused { I::Play } else { I::Pause },
+                        15.,
+                        ACCENT,
+                    ))
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(format!("{title}  ·  播放 / 暂停")).build(w, cx)
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| s.toggle_music(cx)))
+                    .test_support(),
+            )
+            .when(width >= 1150., |r| {
+                r.child(
+                    tool("mini-next", I::SkipForward, "下一首")
+                        .on_click(cx.listener(|s, _, _, cx| s.skip_track(true, cx))),
+                )
+            })
+    }
+
+    fn track_row(&self, i: usize, index: usize, queued: bool, cx: &mut Context<Self>) -> Div {
+        let track = &self.music.tracks()[index];
+        let current = self.music.current == Some(index);
+        let playing = current && !self.music.paused;
+        let sid = if track.sid == 0 {
+            "本地".to_owned()
+        } else {
+            format!("#{}", track.sid)
+        };
+        let tip = format!("{}  ·  {}", track.title, track.artist);
+        div().h(px(63.)).px(px(13.)).child(
+            row()
+                .id(("track", index))
+                .h(px(59.))
+                .relative()
+                .cursor_pointer()
+                .gap(px(12.))
+                .px(px(12.))
+                .rounded(px(12.))
+                .when(current, |r| {
+                    r.bg(linear_gradient(
+                        105.,
+                        linear_color_stop(rgb(PINK).opacity(0.23), 0.),
+                        linear_color_stop(rgb(PINK).opacity(0.065), 1.),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .w(px(3.))
+                            .h(px(23.))
+                            .rounded_full()
+                            .bg(rgb(ACCENT)),
+                    )
+                })
+                .when(!current, |r| r.hover(|h| h.bg(rgba(0xffffff0b))))
+                .child(
+                    row()
+                        .w(px(34.))
+                        .justify_center()
+                        .when(playing, |r| r.child(self.meter(ACCENT)))
+                        .when(!playing, |r| {
+                            r.child(text(
+                                format!("{:02}", i + 1),
+                                12.,
+                                if current { ACCENT } else { FAINT },
+                            ))
+                        }),
+                )
+                .child(
+                    row()
+                        .relative()
+                        .size(px(42.))
+                        .flex_shrink_0()
+                        .justify_center()
+                        .rounded(px(8.))
+                        .bg(rgba(0xffffff0e))
+                        .child(icon(I::Music2, 16., FAINT))
+                        .when_some(
+                            self.music
+                                .collection
+                                .as_ref()
+                                .and_then(|c| self.images.jacket(c, index)),
+                            |el, art| {
+                                el.child(fade(
+                                    ("cover-in", index),
+                                    div().absolute().inset_0().child(
+                                        img(art)
+                                            .size_full()
+                                            .rounded(px(8.))
+                                            .object_fit(ObjectFit::Cover),
+                                    ),
+                                ))
+                            },
+                        ),
+                )
+                .child(
+                    col()
+                        .min_w_0()
+                        .flex_1()
+                        .gap(px(2.))
+                        .child(
+                            strong(track.title.clone(), 15., if current { ACCENT } else { INK })
+                                .truncate(),
+                        )
+                        .child(text(track.artist.clone(), 12.5, MUTED).truncate()),
+                )
+                .child(text(sid, 12., if current { ACCENT } else { FAINT }))
+                .child(icon(
+                    if playing { I::Pause } else { I::Play },
+                    15.,
+                    if current { ACCENT } else { MUTED },
+                ))
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    w.focus(&s.focus, cx);
+                    if current {
+                        s.toggle_music(cx)
+                    } else if queued {
+                        s.play_queued(i, cx)
+                    } else {
+                        s.play_track(index, cx)
+                    }
+                }))
+                .test_support(),
+        )
+    }
+
+    fn songs(&self, queued: bool, cx: &mut Context<Self>) -> Div {
+        let m = &self.music;
+        if m.scanning {
+            return loading("正在读取本机音乐…").flex_1();
+        }
+        if let Some(err) = &m.error {
+            return empty(I::HardDrive, "无法读取 osu!lazer 曲库", err)
+                .flex_1()
+                .child(
+                    action("music-setup", I::Settings, "检查曲库位置", false)
+                        .on_click(cx.listener(|s, _, _, cx| s.settings_page(Section::Lazer, cx)))
+                        .test_support(),
+                );
+        }
+        let (count, list) = if queued {
+            (m.queued().len(), &m.queue_list)
+        } else {
+            (m.rows.len(), &m.list)
+        };
+        if queued && count == 0 {
+            return empty(
+                I::ListMusic,
+                "队列为空",
+                "从曲库选择一首歌，当前列表会加入播放队列。",
+            )
+            .flex_1()
+            .child(
+                action("browse-music", I::Library, "打开曲库", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.music_panel(MusicPanel::Library, cx))),
+            );
+        }
+        if count == 0 {
+            let hint = if m.tracks().is_empty() {
+                "在 osu!lazer 中导入谱面后刷新曲库。"
+            } else {
+                "尝试其他关键词，或关闭收藏筛选。"
+            };
+            return empty(I::Music2, "没有找到歌曲", hint).flex_1();
+        }
+        self.scroll_frame(
+            if queued {
+                "play-queue-scroll"
+            } else {
+                "tracks-scroll"
+            },
+            list,
+            uniform_list(
+                if queued { "play-queue" } else { "music-tracks" },
+                count,
+                cx.processor(move |s, range: Range<usize>, _, cx| {
+                    let rows = if queued {
+                        s.music.queued()
+                    } else {
+                        &s.music.rows
+                    };
+                    range
+                        .filter_map(|i| rows.get(i).map(|&index| s.track_row(i, index, queued, cx)))
+                        .collect()
+                }),
+            )
+            .track_scroll(list)
+            .size_full(),
+        )
+    }
+
+    fn music_browser(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let m = &self.music;
+        let size = if width < 490. { 63. } else { 79. };
+        let lyrics = m.panel == MusicPanel::Lyrics;
+        let mut tabs = row()
+            .relative()
+            .h(px(56.))
+            .flex_shrink_0()
+            .px(px(14.))
+            .child(motion::spring(
+                "music-panel-line",
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .w(px(24.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(rgb(PINK)),
+                m.panel as u8 as f32,
+                None,
+                move |el, v| el.left(px(14. + size * (v + 0.5) - 12.)),
+            ));
+        for (id, panel, label) in [
+            ("library-tab", MusicPanel::Library, "曲库"),
+            ("queue-tab", MusicPanel::Queue, "队列"),
+            ("lyrics-tab", MusicPanel::Lyrics, "歌词"),
+        ] {
+            let selected = m.panel == panel;
+            tabs = tabs.child(
+                button_base(id)
+                    .w(px(size))
+                    .h(px(36.))
+                    .child(strong(
+                        label,
+                        if selected { 17. } else { 15. },
+                        if selected { INK } else { MUTED },
+                    ))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.music_panel(panel, cx)
+                    }))
+                    .test_support(),
+            );
+        }
+        tabs = tabs.child(space());
+        if lyrics {
+            tabs = tabs.child(self.lyric_tools(cx));
+        } else {
+            if m.panel == MusicPanel::Library {
+                tabs = tabs.child(
+                    tool("music-favorites", I::Heart, "仅显示收藏中已入库的歌曲")
+                        .when(m.favorites_only, |b| {
+                            b.bg(rgb(SOFT)).text_color(rgb(ACCENT))
+                        })
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.music.favorites_only = !s.music.favorites_only;
+                            s.filter_music(cx)
+                        }))
+                        .test_support(),
+                );
+            }
+            tabs = tabs.child(
+                tool("music-locate", I::LocateFixed, "定位正在播放的歌曲")
+                    .when(m.current.is_none(), |b| b.opacity(0.48))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if s.music.current.is_some() && !s.music.locate() {
+                            s.message("当前歌曲不在筛选结果中", cx);
+                        }
+                        cx.notify();
+                    })),
+            );
+            if m.panel == MusicPanel::Library {
+                tabs = tabs.child(
+                    tool("refresh-music", I::RefreshCw, "停止播放并重新读取本机曲库")
+                        .when(m.scanning, |b| b.opacity(0.42))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if !s.music.scanning {
+                                s.scan_music(cx)
+                            }
+                        }))
+                        .test_support(),
+                );
+            }
+        }
+        let queued = m.panel == MusicPanel::Queue;
+        let body = if lyrics {
+            self.lyric_view(width, height - 58., cx)
+        } else {
+            let info = if queued {
+                format!("当前队列  ·  {} 首", m.queued().len())
+            } else if m.favorites_only {
+                format!("我的收藏  ·  {} 首", m.rows.len())
+            } else if m.rows.len() != m.tracks().len() {
+                format!("找到 {} 首  /  共 {} 首", m.rows.len(), m.tracks().len())
+            } else {
+                format!("本机曲库  ·  {} 首", m.rows.len())
+            };
+            col()
+                .flex_1()
+                .min_h_0()
+                .pb(px(12.))
+                .child(
+                    row()
+                        .px(px(24.))
+                        .h(px(42.))
+                        .flex_shrink_0()
+                        .child(text(info, 12., MUTED))
+                        .child(space())
+                        .when(queued, |r| {
+                            r.child(text("谱面集 ID", 12., FAINT).mr(px(27.)))
+                        })
+                        .when(!queued, |r| {
+                            r.child(
+                                button("music-sort")
+                                    .px(px(9.))
+                                    .h(px(28.))
+                                    .child(icon(
+                                        if m.newest_first {
+                                            I::Clock3
+                                        } else {
+                                            I::ListOrdered
+                                        },
+                                        14.,
+                                        MUTED,
+                                    ))
+                                    .child(text(
+                                        if m.newest_first {
+                                            "最近入库"
+                                        } else {
+                                            "按曲名"
+                                        },
+                                        12.,
+                                        MUTED,
+                                    ))
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new("切换曲名排序与最近入库").build(w, cx)
+                                    })
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.music.newest_first = !s.music.newest_first;
+                                        s.filter_music(cx);
+                                    }))
+                                    .test_support(),
+                            )
+                        }),
+                )
+                .child(self.songs(queued, cx))
+        };
+        col()
+            .h(px(height))
+            .w(px(width))
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(px(23.))
+            .bg(if lyrics {
+                rgba(0x0d0c1a42)
+            } else {
+                rgba(0x0d0d1aa6)
+            })
+            .border_1()
+            .border_color(rgba(0xffffff19))
+            .child(tabs)
+            .child(div().h(px(1.)).bg(rgba(0xffffff13)).flex_shrink_0())
+            .child(motion::enter(
+                ("music-panel", m.panel as usize),
+                body,
+                9.,
+                0,
+            ))
+    }
+
+    fn transport(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let m = &self.music;
+        let active = m.current.is_some();
+        let play = if !active || m.paused {
+            I::Play
+        } else {
+            I::Pause
+        };
+        let duration = m
+            .duration
+            .map_or_else(|| "–:––".to_owned(), |d| timer(d.as_secs() as u32));
+        let shuffle = m.order() == Order::Shuffle;
+        let repeat = m.order() == Order::One;
+        let small = width < 1100.;
+        col()
+            .h(px(110.))
+            .flex_shrink_0()
+            .px(px(if small { 27. } else { 41. }))
+            .pb(px(18.))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(rgba(0x0c0b1600), 0.),
+                linear_color_stop(rgba(0x0a0a14bb), 1.),
+            ))
+            .child(row().h(px(25.)).child(self.timeline_slider()))
+            .child(
+                row()
+                    .flex_1()
+                    .child(
+                        row()
+                            .flex_1()
+                            .gap(px(10.))
+                            .child(strong(self.elapsed(cx), 14., INK))
+                            .child(text("/", 13., FAINT))
+                            .child(text(duration, 14., MUTED))
+                            .child(self.audio_bars(small)),
+                    )
+                    .child(
+                        row()
+                            .gap(px(if small { 14. } else { 22. }))
+                            .child(
+                                tool("music-shuffle", I::Shuffle, "随机播放")
+                                    .when(shuffle, |b| b.bg(rgb(SOFT)).text_color(rgb(ACCENT)))
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        w.focus(&s.focus, cx);
+                                        s.music.set_order(if shuffle {
+                                            Order::Loop
+                                        } else {
+                                            Order::Shuffle
+                                        });
+                                        cx.notify()
+                                    }))
+                                    .test_support(),
+                            )
+                            .child(
+                                button("music-prev")
+                                    .size(px(42.))
+                                    .child(icon(I::SkipBack, 22., INK))
+                                    .tooltip(|w, cx| Tooltip::new("上一首  ←").build(w, cx))
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        w.focus(&s.focus, cx);
+                                        s.skip_track(false, cx)
+                                    })),
+                            )
+                            .child(
+                                circle_button("music-play", 58.)
+                                    .bg(rgb(INK))
+                                    .child(motion::enter(
+                                        ("play-symbol", usize::from(play == I::Play)),
+                                        icon(play, 25., 0x161222),
+                                        4.,
+                                        0,
+                                    ))
+                                    .hover(|h| h.bg(rgb(ACCENT)))
+                                    .tooltip(|w, cx| Tooltip::new("播放 / 暂停  空格").build(w, cx))
+                                    .when(!active && m.rows.is_empty(), |b| b.opacity(0.45))
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        w.focus(&s.focus, cx);
+                                        s.toggle_music(cx)
+                                    }))
+                                    .test_support(),
+                            )
+                            .child(
+                                button("music-next")
+                                    .size(px(42.))
+                                    .child(icon(I::SkipForward, 22., INK))
+                                    .tooltip(|w, cx| Tooltip::new("下一首  →").build(w, cx))
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        w.focus(&s.focus, cx);
+                                        s.skip_track(true, cx)
+                                    }))
+                                    .test_support(),
+                            )
+                            .child(
+                                tool(
+                                    "music-order",
+                                    if repeat { I::Repeat1 } else { I::Repeat },
+                                    if repeat {
+                                        "当前单曲循环，点击切回列表循环"
+                                    } else {
+                                        "切换为单曲循环"
+                                    },
+                                )
+                                .when(repeat, |b| b.bg(rgb(SOFT)).text_color(rgb(ACCENT)))
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    w.focus(&s.focus, cx);
+                                    s.music.set_order(if repeat {
+                                        Order::Loop
+                                    } else {
+                                        Order::One
+                                    });
+                                    cx.notify()
+                                }))
+                                .test_support(),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .flex_1()
+                            .justify_end()
+                            .gap(px(if small { 10. } else { 17. }))
+                            .child(
+                                self.volume_slider(false)
+                                    .w(px(if small { 142. } else { 184. })),
+                            )
+                            .child(divider())
+                            .child(
+                                tool("music-stop", I::Square, "停止播放")
+                                    .when(!active, |b| b.opacity(0.45))
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        w.focus(&s.focus, cx);
+                                        s.music.stop();
+                                        s.prepare_poster(cx);
+                                        cx.notify()
+                                    }))
+                                    .test_support(),
+                            ),
+                    ),
+            )
+    }
+
+    pub(super) fn music_page(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let pad = (width * 0.037).round();
+        let available = height - 58. - 110.;
+        let gap = (available * 0.052).round();
+        let right = (width * 0.455).round();
+        let left = width - right - pad * 2.;
+        let art = self.music_art();
+        col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .overflow_hidden()
+            .child(self.ambient(art.as_deref(), width, height))
+            .child(
+                row()
+                    .relative()
+                    .h(px(available))
+                    .px(px(pad))
+                    .flex_shrink_0()
+                    .child(self.jacket(art, left, available, cx))
+                    .child(self.music_browser(right, available - gap * 2., cx)),
+            )
+            .child(self.transport(width, cx))
+    }
+}

@@ -493,6 +493,8 @@ impl Studio {
         if i == 0 {
             let search = if self.tab == Tab::Cleanup {
                 &self.cleanup.search
+            } else if self.tab == Tab::Music {
+                &self.music.search
             } else {
                 &self.search
             };

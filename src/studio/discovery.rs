@@ -77,6 +77,9 @@ impl Discovery {
 
 impl Studio {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.music.clip.is_some() {
+            self.music.stop();
+        }
         self.images.clear_covers(cx);
         self.feed.reset();
         self.discover_grid = GridScroll::default();

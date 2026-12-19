@@ -3,6 +3,7 @@ mod dashboard;
 mod detail;
 mod library;
 mod motion;
+mod music;
 mod queue;
 mod scroll;
 mod settings;
@@ -306,7 +307,9 @@ fn logo() -> Div {
 
 impl Studio {
     fn nav_width(&self, width: f32) -> f32 {
-        if !self.library.settings.onboarded || matches!(self.tab, Tab::Welcome | Tab::Settings) {
+        if !self.library.settings.onboarded
+            || matches!(self.tab, Tab::Welcome | Tab::Settings | Tab::Music)
+        {
             0.
         } else if width >= 1280. && !self.preview {
             (width * 0.125).clamp(162., 190.)
@@ -463,9 +466,12 @@ impl Studio {
                         ),
                 );
         }
+        let mini = self.music.current.is_some() && self.tab != Tab::Music && !self.preview;
+        let music_mode =
+            self.tab == Tab::Music || (self.tab == Tab::Settings && self.hub.back == Tab::Music);
         let search = row()
             .occlude()
-            .w(px((width * 0.39).clamp(320., 548.)))
+            .w(px((width * 0.34).clamp(280., 498.)))
             .h(px(36.))
             .rounded(px(10.))
             .bg(rgb(CARD))
@@ -474,7 +480,7 @@ impl Studio {
             .px(px(12.))
             .gap(px(6.))
             .child(icon(I::Search, 16., MUTED))
-            .when(self.tab == Tab::Cleanup, |r| {
+            .when(matches!(self.tab, Tab::Cleanup | Tab::Music), |r| {
                 r.child(
                     strong("本机", 11., ACCENT)
                         .bg(rgb(SOFT))
@@ -487,6 +493,8 @@ impl Studio {
                 div().flex_1().min_w_0().child(
                     Input::new(if self.tab == Tab::Cleanup {
                         &self.cleanup.search
+                    } else if self.tab == Tab::Music {
+                        &self.music.search
                     } else {
                         &self.search
                     })
@@ -494,7 +502,7 @@ impl Studio {
                     .cleanable(true),
                 ),
             )
-            .when(width >= 930., |el| {
+            .when(width >= 1050., |el| {
                 el.child(
                     text(
                         format!(
@@ -515,14 +523,16 @@ impl Studio {
             .pl(px(20.))
             .bg(rgb(PANEL))
             .border_color(rgb(LINE))
-            .child(row().flex_1().child(logo()))
+            .child(row().flex_1().min_w(px(144.)).child(logo()))
             .child(search)
             .child(
                 row()
                     .flex_1()
                     .justify_end()
-                    .gap(px(12.))
+                    .gap(px(8.))
                     .mr(px(12.))
+                    .when(mini, |r| r.child(self.mini_player(width, cx)))
+                    .child(self.mode_switch(music_mode, width, cx))
                     .child(
                         tool("open-settings", I::Settings, "设置中心")
                             .occlude()
@@ -632,6 +642,22 @@ impl Render for Studio {
         let rail = self.nav_width(viewport);
         let width = viewport - rail;
         let height = f32::from(window.viewport_size().height);
+        self.music
+            .animate(self.tab == Tab::Music && prefs.animations && !self.images.hidden);
+        if !self.music.scrubbing && (self.tab == Tab::Music || self.music.clip.is_some()) {
+            let fraction = self
+                .music
+                .duration
+                .filter(|d| !d.is_zero())
+                .map_or(0., |d| {
+                    (self.music.position.as_secs_f32() / d.as_secs_f32()).clamp(0., 1.)
+                });
+            if self.music.timeline.read(cx).value().end() != fraction {
+                self.music
+                    .timeline
+                    .update(cx, |slider, cx| slider.set_value(fraction, window, cx));
+            }
+        }
         if self.preview
             && let Some(p) = &mut self.player
         {
@@ -653,6 +679,8 @@ impl Render for Studio {
             self.queue(pane, width, cx)
         } else if self.tab == Tab::Profile {
             self.dashboard_view(width, height, cx)
+        } else if self.tab == Tab::Music {
+            self.music_page(width, height, cx)
         } else if self.tab == Tab::Speed {
             if self
                 .tap
@@ -692,7 +720,7 @@ impl Render for Studio {
                     .items_stretch()
                     .when(rail > 0., |r| r.child(self.sidebar(rail, cx)))
                     .child(motion::enter(
-                        ("page", if self.preview { 8 } else { self.tab as usize }),
+                        ("page", if self.preview { 9 } else { self.tab as usize }),
                         body,
                         8.,
                         0,
