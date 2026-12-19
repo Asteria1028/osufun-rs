@@ -25,13 +25,17 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 for i in $(seq 1 30); do
     kill -0 "$pid"
-    if xwininfo -root -tree | grep -F 'osu!fun'; then
+    # The title contains Chinese text and cannot be converted in the C locale.
+    # WM_CLASS comes from WindowOptions::app_id and survives locale changes.
+    tree=$(LC_ALL=C.UTF-8 xwininfo -root -tree)
+    if grep -F '("osufun" "osufun")' <<< "$tree"; then
         sleep 2
         kill -0 "$pid"
         exit 0
     fi
     sleep 1
 done
+echo "$tree" >&2
 echo "No osu!fun window appeared" >&2
 exit 1
 SMOKE
