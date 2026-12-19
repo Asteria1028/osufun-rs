@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -288,20 +288,40 @@ pub struct Media {
     pub archive: PathBuf,
     pub chart: Arc<Chart>,
     pub background: Option<Background>,
-    audio: Option<Arc<[u8]>>,
+    audio: Option<AudioData>,
 }
 
-fn read_entry(zip: &mut ZipArchive<File>, name: &str, limit: u64) -> Result<Vec<u8>> {
+// Keep the uncompressed buffer directly. Converting Vec to Arc<[u8]> copies
+// the entire track before the original allocation can be released.
+#[derive(Clone)]
+struct AudioData(Arc<Vec<u8>>);
+impl AsRef<[u8]> for AudioData {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+fn read_entry(
+    zip: &mut ZipArchive<File>,
+    name: &str,
+    limit: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
     let key = name.replace('\\', "/");
     let idx = zip
         .file_names()
         .position(|s| s.replace('\\', "/").eq_ignore_ascii_case(&key))
         .context("压缩包内找不到资源")?;
-    let file = zip.by_index(idx)?;
+    let mut file = zip.by_index(idx)?;
     ensure!(file.size() <= limit, "资源过大");
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= limit, "资源过大");
+    let mut bytes = vec![0; file.size() as usize];
+    for chunk in bytes.chunks_mut(64 * 1024) {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        file.read_exact(chunk)?;
+    }
+    // Read to EOF for zip's checksum verification and reject a false size.
+    ensure!(file.read(&mut [0])? == 0, "资源大小与压缩包目录不符");
     Ok(bytes)
 }
 
@@ -317,11 +337,16 @@ fn chart_names(zip: &ZipArchive<File>) -> Result<Vec<String>> {
 }
 
 impl Media {
+    #[cfg(test)]
     pub fn load(path: &Path, diff: &Difficulty) -> Result<Self> {
+        Self::load_until(path, diff, &AtomicBool::new(false))
+    }
+    pub fn load_until(path: &Path, diff: &Difficulty, cancel: &AtomicBool) -> Result<Self> {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
         let mut zip = ZipArchive::new(File::open(path)?)?;
         let mut matched = None;
         for name in chart_names(&zip)? {
-            let bytes = read_entry(&mut zip, &name, 16 * 1024 * 1024)?;
+            let bytes = read_entry(&mut zip, &name, 16 * 1024 * 1024, cancel)?;
             let info: Metadata = rosu_map::from_bytes(&bytes)?;
             // Some mirror entries have a truncated BID. Prefer the exact ID,
             // but keep a matching version in the same ruleset as a fallback.
@@ -339,12 +364,13 @@ impl Media {
             }
         }
         if let Some(map) = matched {
-            let audio = read_entry(&mut zip, &map.audio_file, 128 * 1024 * 1024)
+            let audio = read_entry(&mut zip, &map.audio_file, 128 * 1024 * 1024, cancel)
                 .ok()
-                .map(Arc::from);
-            let background = read_entry(&mut zip, &map.background_file, 24 * 1024 * 1024)
+                .map(|data| AudioData(Arc::new(data)));
+            let background = read_entry(&mut zip, &map.background_file, 24 * 1024 * 1024, cancel)
                 .ok()
                 .and_then(Background::new);
+            ensure!(!cancel.load(Ordering::Relaxed), "已取消");
             return Ok(Self {
                 archive: path.to_owned(),
                 chart: Arc::new(Chart::new(map)?),
@@ -363,7 +389,7 @@ struct Audio {
 }
 
 impl Audio {
-    fn open(bytes: Arc<[u8]>, ms: f32, mods: Mods, muted: bool, playing: bool) -> Result<Self> {
+    fn open(bytes: AudioData, ms: f32, mods: Mods, muted: bool, playing: bool) -> Result<Self> {
         let mut stream = OutputStreamBuilder::open_default_stream()?;
         stream.log_on_drop(false);
         let sink = Sink::connect_new(stream.mixer());
@@ -494,6 +520,19 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancelled_preview_exits_before_reading_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.osz");
+        let detail = ratings::sample_set(&path);
+        let cancel = AtomicBool::new(true);
+        assert!(Media::load_until(&path, &detail.bid_data[0], &cancel).is_err());
+        let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        assert!(read_entry(&mut archive, "1.osu", 1024 * 1024, &cancel).is_err());
+        cancel.store(false, Ordering::Relaxed);
+        assert!(Media::load_until(&path, &detail.bid_data[0], &cancel).is_ok());
+    }
+
     #[test]
     fn mod_exclusions_and_geometry() {
         let mut m = Mods::default();

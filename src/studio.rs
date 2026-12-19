@@ -5,6 +5,7 @@ pub(crate) use images::{Images, SizeClass};
 mod dashboard;
 mod discovery;
 mod settings;
+mod work;
 use crate::{
     api::{self, Detail, Difficulty, Page, Query, Sayo, Set},
     download::import::{ImportBatch, ImportRequest, ImportResults},
@@ -32,6 +33,7 @@ use std::{
     thread,
     time::Duration,
 };
+use work::Latest;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -96,6 +98,9 @@ pub struct Studio {
     discover_panel: Inspector,
     favorites_panel: Inspector,
     detail_token: u64,
+    list_work: Latest,
+    detail_work: [Latest; 2],
+    preview_work: Latest,
     pub images: Images,
     pub selecting: bool,
     pub selection: BTreeMap<u32, Set>,
@@ -127,6 +132,7 @@ pub struct Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
+        self.preview_cancel.store(true, Ordering::Relaxed);
         self.rating_cancel.store(true, Ordering::Relaxed);
         self.cleanup.leave();
         // Receiver lives on the UI executor. Close before dropping the
@@ -272,6 +278,9 @@ impl Studio {
             discover_panel: Inspector::default(),
             favorites_panel: Inspector::default(),
             detail_token: 0,
+            list_work: Default::default(),
+            detail_work: Default::default(),
+            preview_work: Default::default(),
             images,
             selecting: false,
             selection: BTreeMap::new(),
@@ -450,7 +459,7 @@ impl Studio {
         };
         self.show_options = false;
         let (api, tx) = (self.dl.api.clone(), self.tx.clone());
-        thread::spawn(move || {
+        self.detail_work[usize::from(tab == Tab::Favorites)].submit(move || {
             let _ = tx.try_send(Event::Detail(tab, token, api.detail(sid)));
         });
         cx.notify();
@@ -644,13 +653,18 @@ impl Studio {
             .unwrap_or_else(|| Job::new(map, Package::Mini, &cache_dir().join("preview")));
         job.cancel = self.preview_cancel.clone();
         let (token, dl, tx) = (self.preview_token, self.dl.clone(), self.tx.clone());
-        thread::spawn(move || {
+        self.preview_work.submit(move || {
+            if job.cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let media = dl
                 .fetch(&job, |n, total| {
                     let _ = tx.try_send(Event::Buffering(token, n, total));
                 })
-                .and_then(|_| Media::load(&job.path, &diff));
-            let _ = tx.try_send(Event::Ready(token, media));
+                .and_then(|_| Media::load_until(&job.path, &diff, &job.cancel));
+            if !job.cancel.load(Ordering::Relaxed) {
+                let _ = tx.try_send(Event::Ready(token, media));
+            }
         });
         cx.notify();
     }

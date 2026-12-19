@@ -59,7 +59,7 @@ pub fn calculate(
     let mut charts = vec![None; diffs.len()];
     for name in chart_names(&zip)? {
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
-        let Ok(bytes) = read_entry(&mut zip, &name, remaining.min(16 * 1024 * 1024)) else {
+        let Ok(bytes) = read_entry(&mut zip, &name, remaining.min(16 * 1024 * 1024), cancel) else {
             continue;
         };
         remaining -= bytes.len() as u64;

@@ -100,7 +100,7 @@ impl Studio {
         };
         let api = self.dl.api.clone();
         let tx = self.tx.clone();
-        thread::spawn(move || {
+        self.list_work.submit(move || {
             let _ = tx.try_send(Event::List(token, api.list(&query)));
         });
         cx.notify();
