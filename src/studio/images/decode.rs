@@ -20,7 +20,7 @@ pub(super) fn load(key: &Key, source: &Source, path: Option<&Path>) -> Result<Ar
     let data = if let Source::Preview(data) = source {
         data.as_slice()
     } else {
-        let max = if matches!(key, Key::Background(_)) {
+        let max = if matches!(key, Key::Background(_) | Key::Jacket(_)) {
             16 * MIB
         } else {
             4 * MIB
@@ -37,7 +37,7 @@ pub(super) fn load(key: &Key, source: &Source, path: Option<&Path>) -> Result<Ar
 
 pub(super) fn decode(data: &[u8], key: &Key) -> Result<Arc<RenderImage>> {
     let avatar = matches!(key, Key::Avatar(_));
-    let background = matches!(key, Key::Background(_));
+    let background = matches!(key, Key::Background(_) | Key::Jacket(_));
     let format = image::guess_format(data)?;
     let mut limits = Limits::default();
     let dimension = if background { 8192 } else { 4096 };
@@ -77,6 +77,16 @@ pub(super) fn decode(data: &[u8], key: &Key) -> Result<Arc<RenderImage>> {
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
     let bounds = match key {
+        Key::Jacket(_) => {
+            let size = image.width().min(image.height());
+            image = image.crop(
+                (image.width() - size) / 2,
+                (image.height() - size) / 2,
+                size,
+                size,
+            );
+            (88, 88)
+        }
         Key::Cover(_, SizeClass::Thumb) => THUMB,
         Key::Cover(_, SizeClass::Detail) => (1920, 1080),
         Key::Background(_) => (2560, 1440),

@@ -1209,7 +1209,7 @@ impl Studio {
                             [
                                 ("谱面封面", usage.covers, ACCENT),
                                 ("预览背景", usage.preview, LILAC),
-                                ("成绩背景", usage.scores, BLUE),
+                                ("本机背景", usage.local_backgrounds, BLUE),
                                 ("玩家头像", usage.avatars, MINT),
                             ]
                             .into_iter()

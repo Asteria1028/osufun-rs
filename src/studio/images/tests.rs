@@ -26,6 +26,8 @@ fn thumbnail_and_detail_keep_disk_original() {
     )
     .unwrap();
     let data = thumb.as_bytes(0).unwrap();
+    let art = decode(&bytes, &Key::Jacket(1)).unwrap();
+    assert_eq!(art.as_bytes(0).unwrap().len(), 88 * 88 * 4);
     assert_eq!(data.len(), (THUMB.0 * THUMB.1 * 4) as usize);
     assert!(data[0] < data[2] && data[3] == 255);
     assert_eq!(
@@ -98,7 +100,10 @@ fn storage_controls_and_minimize(cx: &mut gpui_kit::TestAppContext) {
                         Key::Background([1; 32]),
                         Source::Preview(Default::default()),
                     ),
-                    (Key::Background([2; 32]), Source::Score("score".into())),
+                    (
+                        Key::Background([2; 32]),
+                        Source::LocalBackground("score".into()),
+                    ),
                     (Key::Avatar("avatar".into()), Source::Avatar),
                 ] {
                     let request = Request {
@@ -119,7 +124,10 @@ fn storage_controls_and_minimize(cx: &mut gpui_kit::TestAppContext) {
                     );
                 }
                 let u = s.images.usage();
-                assert_eq!([u.covers, u.preview, u.scores, u.avatars], [800; 4]);
+                assert_eq!(
+                    [u.covers, u.preview, u.local_backgrounds, u.avatars],
+                    [800; 4]
+                );
                 cx.notify();
             })
         })
@@ -243,15 +251,15 @@ fn local_backgrounds_share_pixels_and_cannot_return_after_close(cx: &mut gpui_ki
     };
 
     cx.update(|cx| {
-        assert!(cache.score(&path).is_none());
+        assert!(cache.local_background(&path).is_none());
         assert!(!cache.pending.borrow().is_empty());
         assert!(cache.accept(next(), 64, cx));
-        let score = cache.score(&path).unwrap();
+        let score = cache.local_background(&path).unwrap();
         assert!(Arc::ptr_eq(&score, &cache.preview(&bg).unwrap()));
         assert_eq!(cache.counts(), (1, 4));
-        assert_eq!(cache.usage().scores, 4);
+        assert_eq!(cache.usage().local_backgrounds, 4);
         cache.end_preview(cx);
-        assert!(Arc::ptr_eq(&score, &cache.score(&path).unwrap()));
+        assert!(Arc::ptr_eq(&score, &cache.local_background(&path).unwrap()));
         cache.clear(cx);
         drop(score);
 
@@ -306,7 +314,7 @@ fn recent_images_have_count_limits_and_charge_all_frames(cx: &mut gpui_kit::Test
                 },
                 (
                     Key::Background([i; 32]),
-                    Source::Score(path),
+                    Source::LocalBackground(path),
                     std::sync::Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(
                         image::RgbaImage::new(5, 4),
                     )])),
@@ -329,13 +337,35 @@ fn recent_images_have_count_limits_and_charge_all_frames(cx: &mut gpui_kit::Test
         }
         let bytes = 5 * 4 * 4;
         let usage = cache.usage();
-        assert_eq!(usage.scores, 3 * bytes);
+        assert_eq!(usage.local_backgrounds, 3 * bytes);
         assert_eq!(usage.avatars, 8 * 2 * bytes);
-        assert_eq!(usage.bytes, usage.avatars + usage.scores);
+        assert_eq!(usage.bytes, usage.avatars + usage.local_backgrounds);
         assert!(!cache.images.contains_key(&Key::Background([9; 32])));
         assert!(cache.images.contains_key(&Key::Background([10; 32])));
         cache.invalidate_avatar(std::path::Path::new("12"), cx);
         assert_eq!(cache.usage().avatars, 7 * 2 * bytes);
+        for index in 0..110 {
+            let request = Request {
+                key: Key::Jacket(index),
+                source: Source::Jacket("mock".into(), Default::default()),
+                epoch: 0,
+            };
+            let image = std::sync::Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(5, 4),
+            )]));
+            assert!(cache.accept(
+                Loaded {
+                    request,
+                    image: Some(image)
+                },
+                64,
+                cx
+            ));
+        }
+        assert_eq!(cache.usage().covers, 96 * bytes);
+        cache.clear_jackets(cx);
+        assert_eq!(cache.usage().covers, 0);
+        assert_eq!(cache.usage().local_backgrounds, 3 * bytes);
         cache.trim(0, cx);
         assert_eq!(cache.counts(), (0, 0));
     })

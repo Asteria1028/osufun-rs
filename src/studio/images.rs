@@ -28,6 +28,7 @@ pub(crate) enum SizeClass {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Cover(u32, SizeClass),
+    Jacket(usize),
     Background([u8; 32]),
     Avatar(PathBuf),
 }
@@ -45,15 +46,17 @@ impl Key {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind {
     Cover,
+    Jacket,
     Preview,
-    Score,
+    LocalBackground,
     Avatar,
 }
 
 enum Source {
+    Jacket(PathBuf, Box<crate::lazer::music::Track>),
     Cover { online: bool },
     Preview(Arc<Vec<u8>>),
-    Score(PathBuf),
+    LocalBackground(PathBuf),
     Avatar,
 }
 
@@ -61,8 +64,9 @@ impl Source {
     fn kind(&self) -> Kind {
         match self {
             Self::Cover { .. } => Kind::Cover,
+            Self::Jacket(..) => Kind::Jacket,
             Self::Preview(_) => Kind::Preview,
-            Self::Score(_) => Kind::Score,
+            Self::LocalBackground(_) => Kind::LocalBackground,
             Self::Avatar => Kind::Avatar,
         }
     }
@@ -106,13 +110,16 @@ impl Workers {
                         continue;
                     }
                     let path = match (&request.key, &request.source) {
+                        (Key::Jacket(_), Source::Jacket(root, track)) => {
+                            track.files(root).ok().and_then(|assets| assets.background)
+                        }
                         (Key::Cover(sid, _), Source::Cover { online: true }) => {
                             api.cover(*sid, &root).ok()
                         }
                         (Key::Cover(sid, _), Source::Cover { online: false }) => {
                             Some(api::cover_path(&root, *sid))
                         }
-                        (Key::Background(_), Source::Score(p))
+                        (Key::Background(_), Source::LocalBackground(p))
                         | (Key::Avatar(p), Source::Avatar) => Some(p.clone()),
                         _ => None,
                     };
@@ -140,7 +147,7 @@ pub(crate) struct Usage {
     pub bytes: usize,
     pub covers: usize,
     pub preview: usize,
-    pub scores: usize,
+    pub local_backgrounds: usize,
     pub avatars: usize,
 }
 
@@ -154,7 +161,7 @@ pub(crate) struct Images {
     epoch: Arc<AtomicU64>,
     covers: Workers,
     local: Workers,
-    pub(super) hidden: bool,
+    pub(crate) hidden: bool,
 }
 
 impl Images {
@@ -183,9 +190,9 @@ impl Images {
         };
         for entry in self.images.values() {
             match entry.kind {
-                Kind::Cover => result.covers += entry.bytes,
+                Kind::Cover | Kind::Jacket => result.covers += entry.bytes,
                 Kind::Preview => result.preview += entry.bytes,
-                Kind::Score => result.scores += entry.bytes,
+                Kind::LocalBackground => result.local_backgrounds += entry.bytes,
                 Kind::Avatar => result.avatars += entry.bytes,
             }
         }
@@ -217,7 +224,17 @@ impl Images {
         if pending.contains(&slot) {
             return;
         }
-        let workers = if matches!(key, Key::Cover(..)) {
+        let workers = if matches!(key, Key::Jacket(_)) {
+            if pending
+                .iter()
+                .filter(|k| matches!(k, Key::Jacket(_)))
+                .count()
+                >= 2
+            {
+                return;
+            }
+            &self.covers
+        } else if matches!(key, Key::Cover(..)) {
             if pending
                 .iter()
                 .filter(|k| matches!(k, Key::Cover(..)))
@@ -282,10 +299,41 @@ impl Images {
         )
     }
 
-    pub fn score(&self, path: &Path) -> Option<Arc<RenderImage>> {
-        // Local::background resolves files/<prefix>/<prefix>/<sha256> in the lazer store.
+    pub fn local_background(&self, path: &Path) -> Option<Arc<RenderImage>> {
+        // Both recent scores and music resolve files/<prefix>/<prefix>/<sha256>.
         let id = crate::lazer::file_id(path.file_name()?.to_str()?)?;
-        self.visible_image(Key::Background(id), Source::Score(path.to_owned()))
+        self.visible_image(
+            Key::Background(id),
+            Source::LocalBackground(path.to_owned()),
+        )
+    }
+
+    // A collection's indices are stable until scan_music clears this class.
+    // Never resolve Realm links or decode full images on the rendering thread.
+    pub fn jacket(
+        &self,
+        library: &crate::lazer::music::Collection,
+        index: usize,
+    ) -> Option<Arc<RenderImage>> {
+        if self.hidden {
+            return None;
+        }
+        let key = Key::Jacket(index);
+        self.visible.borrow_mut().insert(key.clone());
+        if let Some(entry) = self.images.get(&key) {
+            entry.used.set(self.touch());
+            return Some(entry.image.clone());
+        }
+        if !self.pending.borrow().contains(&key)
+            && let Some(track) = library.tracks.get(index)
+            && track.has_background()
+        {
+            self.request(
+                &key,
+                Source::Jacket(library.root.clone(), Box::new(track.clone())),
+            );
+        }
+        None
     }
 
     pub fn avatar(&self, path: &Path) -> Option<Arc<RenderImage>> {
@@ -328,8 +376,9 @@ impl Images {
         self.bytes += bytes;
         let max = match kind {
             Kind::Cover => MAX_ENTRIES,
+            Kind::Jacket => 96,
             Kind::Preview => 1,
-            Kind::Score => RECENT_BACKGROUNDS,
+            Kind::LocalBackground => RECENT_BACKGROUNDS,
             Kind::Avatar => RECENT_AVATARS,
         };
         if kind != Kind::Cover && self.images.values().filter(|e| e.kind == kind).count() > max {
@@ -389,6 +438,9 @@ impl Images {
     }
     pub(super) fn clear_covers(&mut self, cx: &mut App) {
         self.clear_matching(cx, |k| k == Kind::Cover);
+    }
+    pub(super) fn clear_jackets(&mut self, cx: &mut App) {
+        self.clear_matching(cx, |k| k == Kind::Jacket);
     }
     pub(super) fn end_preview(&mut self, cx: &mut App) {
         // A hit on a recent score reuses the existing entry and its LRU slot.

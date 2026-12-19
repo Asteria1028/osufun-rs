@@ -602,7 +602,7 @@ impl Studio {
                 self.dashboard
                     .background
                     .as_deref()
-                    .and_then(|p| self.images.score(p)),
+                    .and_then(|p| self.images.local_background(p)),
                 |el, image| {
                     el.child(
                         img(image)
