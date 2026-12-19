@@ -1,0 +1,62 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod api;
+mod batch;
+mod cache;
+mod download;
+mod lazer;
+mod performance;
+mod playfield;
+mod preferences;
+mod preview;
+mod profile;
+mod studio;
+mod tapping;
+mod ui;
+
+use gpui_kit::{
+    assets::AllAssets,
+    component::{self, Theme, ThemeMode, TitleBar},
+    *,
+};
+
+fn main() {
+    gpui_kit::application().with_assets(AllAssets).run(|cx| {
+        gpui_kit::init(cx);
+        component::set_locale("zh-CN");
+        Theme::change(ThemeMode::Dark, None, cx);
+        let theme = Theme::global_mut(cx);
+        theme.primary = rgb(ui::PINK).into();
+        theme.ring = rgb(ui::PINK).into();
+        theme.background = rgb(ui::BG).into();
+        let screen = cx
+            .primary_display()
+            .map(|d| d.bounds().size)
+            .unwrap_or(size(px(1440.), px(940.)));
+        let initial = size(
+            (screen.width - px(60.)).clamp(px(930.), px(1420.)),
+            (screen.height - px(96.)).clamp(px(600.), px(908.)),
+        );
+        let bounds = Bounds::centered(None, initial, cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(930.), px(600.))),
+                ..TitleBar::window_options()
+            },
+            cx,
+            |window, cx| {
+                window.set_window_title("osu!fun  ·  谱面浏览器");
+                cx.new(|cx| studio::Studio::new(window, cx))
+            },
+        )
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
+}

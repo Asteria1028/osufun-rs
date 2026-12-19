@@ -2,6 +2,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(lazer_calculator)");
     #[cfg(windows)]
     {
+        #[cfg(target_env = "msvc")]
+        println!("cargo:rustc-link-arg-bin=osufun=/PDBALTPATH:%_PDB%");
         println!("cargo:rerun-if-changed=assets/app.rc");
         println!("cargo:rerun-if-changed=assets/osufun.ico");
         embed_resource::compile("assets/app.rc", embed_resource::NONE)

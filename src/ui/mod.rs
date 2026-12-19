@@ -2,6 +2,7 @@ mod dashboard;
 mod detail;
 mod library;
 mod queue;
+mod settings;
 mod speed;
 mod viewer;
 
@@ -523,5 +524,102 @@ impl Studio {
                             .test_support()
                     }),
             )
+    }
+}
+
+impl Render for Studio {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let prefs = &self.library.settings;
+        let old = LOOK.replace((prefs.palette, prefs.accent, prefs.animations));
+        if old.0 != prefs.palette || old.1 != prefs.accent {
+            let theme = gpui_kit::component::Theme::global_mut(cx);
+            theme.primary = rgb(PINK).into();
+            theme.ring = rgb(PINK).into();
+            theme.background = rgb(BG).into();
+        }
+        let width = f32::from(window.viewport_size().width);
+        let height = f32::from(window.viewport_size().height);
+        if self.preview
+            && let Some(p) = &mut self.player
+        {
+            p.tick();
+            if p.playing {
+                window.request_animation_frame();
+            }
+        }
+        let pane = (width * 0.278).clamp(326., 408.);
+        let body = if self.preview {
+            self.viewer(pane, cx)
+        } else if self.tab == Tab::Welcome {
+            self.guide(width, height, cx)
+        } else if self.tab == Tab::Settings {
+            self.settings_center(width, height, cx)
+        } else if self.tab == Tab::Downloads {
+            self.queue(pane, cx)
+        } else if self.tab == Tab::Profile {
+            self.dashboard_view(width, height, cx)
+        } else if self.tab == Tab::Speed {
+            if self
+                .tap
+                .tick(std::time::Instant::now(), &mut self.library.tapping)
+            {
+                self.save(cx);
+            }
+            if self.tap.running() {
+                window.request_animation_frame();
+            }
+            self.speed_view(width, window, cx)
+        } else {
+            self.library_view(width - pane, pane, height, cx)
+        };
+        col()
+            .size_full()
+            .relative()
+            .bg(rgb(BG))
+            .font(Font {
+                fallbacks: Some(FontFallbacks::from_fonts(vec![
+                    "Microsoft YaHei UI".into(),
+                    "Yu Gothic UI".into(),
+                ])),
+                ..font("Segoe UI")
+            })
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(rgb(INK))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_key_up(cx.listener(Self::on_key_up))
+            .child(self.header(width, cx))
+            .child(fade(
+                ("page", if self.preview { 8 } else { self.tab as usize }),
+                body,
+            ))
+            .when_some(self.hub.confirmed, |el, confirm| {
+                el.child(self.settings_dialog(confirm, cx))
+            })
+            .when_some(self.toast.clone(), |el, msg| {
+                el.child(
+                    row()
+                        .absolute()
+                        .bottom(px(48.))
+                        .left_0()
+                        .right_0()
+                        .justify_center()
+                        .child(fade(
+                            "toast",
+                            row()
+                                .gap(px(10.))
+                                .px(px(18.))
+                                .py(px(11.))
+                                .rounded(px(12.))
+                                .shadow_lg()
+                                .bg(rgb(HOVER))
+                                .border_1()
+                                .border_color(rgb(0x494959))
+                                .child(icon(I::Info, 16., ACCENT))
+                                .child(text(msg, 13., INK).max_w(px(520.))),
+                        )),
+                )
+            })
     }
 }
