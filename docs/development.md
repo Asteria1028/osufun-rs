@@ -39,10 +39,10 @@ cargo run --locked
 
 [Desktop packages](https://github.com/Asteria1028/osufun-rs/actions/workflows/release.yml) 统一生成 Windows 和 Linux 的 x86_64 发布包。手动运行工作流，或将打包脚本改动推送到 `main`，只会生成用于验证的 Actions 产物。
 
-1. 确定新版本后更新 `Cargo.toml`、`Cargo.lock` 和同版本的玩家使用说明，提交并等待桌面检查通过。
+1. 确定新版本后更新 `Cargo.toml`、`Cargo.lock` 和同版本的玩家使用说明，核对玩家指南里的链接。可在 `docs/releases/vX.Y.Z.md` 编写本次发布说明，工作流会读取标签对应的版本。提交并等待桌面检查通过。
 2. 在确认发布的提交上创建并推送与清单一致的 `vX.Y.Z` 标签。仅标签推送会触发 GitHub Release。手动运行和普通分支推送均不会发布。
 3. Windows 生成使用相同静态链接程序的安装包和 ZIP，并测试安装、升级和卸载。Linux 在 Ubuntu 22.04 容器生成 AppImage、DEB 和 tar.gz，检查 glibc 依赖、窗口启动和四模式官方计算。两个任务都要求编入官方计算及曲库管理适配器。
-4. 汇总任务只接受五个预期文件，生成 `SHA256SUMS`。发布任务会重新验算，使用现有标签创建 Release，并附上五个文件与校验清单。失败时检查作业日志，避免覆盖已发布的同名版本。
+4. 汇总任务只接受五个预期文件，生成 `SHA256SUMS`。发布任务会重新验算，使用现有标签创建 Release，并附上五个文件与校验清单。没有对应说明文件时会使用简短的平台说明。失败时检查作业日志，避免覆盖已发布的同名版本。
 
 更新游戏参考版本时，同步核对 `tools/ci/fetch.py` 中官方 Release 的资产名和 SHA-256。游戏文件仅用于编译和测试，发布包不携带这些程序集。
 
@@ -79,6 +79,17 @@ UI 测试使用 GPUI Kit 的内存窗口，覆盖两种尺寸的首次引导、�
 普通单元测试会在临时目录验证本机成绩保存、刷新、去重、离线计算和错误版本拒绝。运行 `cargo test --locked local_recent_scores -- --ignored --nocapture` 可只读验证实际成绩和本机 PP。运行 `cargo test --locked local_score_modes -- --ignored --nocapture` 可检查四个模式与官网缓存的合并结果。
 
 在安装了 lazer 的本机，可执行 `cargo test --locked local_library -- --ignored --nocapture` 验证实际目录和有效 SID 数量。将 `OSUFUN_TEST_CONFIG` 环境变量指向含 `client_id` 和 `client_secret` 的 API v2 JSON 文件后，执行 `cargo test --locked live_check -- --ignored --nocapture` 可进行只读查缺测试。可通过 `OSUFUN_TEST_SINCE` 设置测试起始日期。无需真实凭据即可用 `cargo test --locked batch::` 验证模拟授权、令牌续期、游标分页和时间范围。
+
+### 音乐播放测试
+
+普通测试使用临时 Realm 验证歌曲去重、待删除过滤、文件关联和只读访问。以下集成测试需按条件单独执行。
+
+- `cargo test --locked local_music_library -- --ignored --nocapture` 只读扫描当前账号的默认 lazer 曲库，抽样解码音轨、定位并检查背景。
+- `cargo test --locked local_music_output -- --ignored --nocapture` 需要可用的音频输出设备和至少三首本机歌曲，以零音量测试播放、暂停、定位、快速切歌和自然结束。
+- `cargo test --locked live_music_sample -- --ignored --nocapture` 从 osu! 获取一首公开曲目的试听片段，检查解码与跳转，不打开音频设备。
+- `cargo test --locked live_lyrics -- --ignored --nocapture` 使用固定的公开示例曲目验证 [LRCLIB](https://lrclib.net/docs) 同步歌词响应，不读取玩家曲库。常规 UI 测试使用自写的临时 LRC 文件。
+
+播放器的分栏布局和歌词交互参考了 [SPlayer](https://github.com/SPlayer-Dev/SPlayer) 和 [Apple Music-like Lyrics](https://github.com/Steve-xmh/applemusic-like-lyrics)，由 Rust 和 GPUI 原生实现。
 
 ### 图片内存测试
 

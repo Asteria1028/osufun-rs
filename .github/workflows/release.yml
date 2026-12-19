@@ -148,6 +148,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
       - uses: actions/download-artifact@v8
         with:
           path: packages
@@ -160,11 +164,15 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF_NAME" = "v$VERSION"
+          notes="Windows x64 提供安装包和 ZIP。Linux x86_64 需要 glibc 2.35+、OpenSSL 3 和 Vulkan。请对照 SHA256SUMS 校验下载文件。"
+          if [[ -s "docs/releases/$GITHUB_REF_NAME.md" ]]; then
+            notes=$(cat "docs/releases/$GITHUB_REF_NAME.md")
+          fi
           cd packages
           sha256sum -c SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
             --title "osu!fun $GITHUB_REF_NAME" \
-            --notes "Windows x64 提供安装包和 ZIP。Linux x86_64 需要 glibc 2.35+、OpenSSL 3 和 Vulkan，已验证 Ubuntu 22.04 和 Debian 12。请对照 SHA256SUMS 校验下载文件。" \
+            --notes "$notes" \
             "osufun-$VERSION-windows-x64-setup.exe" "osufun-$VERSION-windows-x64.zip" \
             "osufun-$VERSION-linux-x86_64.AppImage" "osufun-$VERSION-linux-x86_64.tar.gz" \
             "osufun_${VERSION}_amd64.deb" SHA256SUMS
