@@ -1,8 +1,8 @@
 [package]
 name = "osufun"
-version = "0.9.2"
+version = "0.10.0"
 edition = "2024"
-description = "Browse, preview and download beatmaps for osu!lazer"
+description = "Browse beatmaps, play local music and review scores for osu!lazer"
 repository = "https://github.com/Asteria1028/osufun-rs"
 
 [features]
