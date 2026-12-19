@@ -244,6 +244,69 @@ impl Studio {
                     cx,
                 ))
             })
+            .when(c.advanced, |body| {
+                body.child(choices(
+                    "clean-size",
+                    "单套占用下限 (MiB)",
+                    SIZES,
+                    f.size,
+                    |f, i| f.size = i,
+                    cx,
+                ))
+                .child(choices(
+                    "clean-media",
+                    "资源文件 · .osb 为外置故事板",
+                    MEDIA,
+                    f.media,
+                    |f, i| f.media = i,
+                    cx,
+                ))
+                .child(choices(
+                    "clean-age",
+                    "加入本机曲库",
+                    ADDED,
+                    f.added,
+                    |f, i| f.added = i,
+                    cx,
+                ))
+                .child(choices(
+                    "clean-count",
+                    "难度数量",
+                    COUNTS,
+                    f.count,
+                    |f, i| f.count = i,
+                    cx,
+                ))
+                .child(choices(
+                    "clean-bpm",
+                    "整套最高 BPM",
+                    TEMPOS,
+                    f.bpm,
+                    |f, i| f.bpm = i,
+                    cx,
+                ))
+                .child(choices(
+                    "clean-keys",
+                    "mania · 整套同键数",
+                    KEYS,
+                    f.keys,
+                    |f, i| {
+                        f.keys = i;
+                        if i > 0 {
+                            f.mode = Some(3);
+                        }
+                    },
+                    cx,
+                ))
+                .child(
+                    text(
+                        "占用包含共享文件，实际释放量可能更少。缺少资源的谱面不参与大小筛选。",
+                        12.,
+                        MUTED,
+                    )
+                    .flex_shrink_0(),
+                )
+            })
             .child(rule())
             .child(caption(I::ShieldCheck, "自动保留"))
             .child(
@@ -307,6 +370,50 @@ impl Studio {
                                 cx.notify()
                             }))
                             .test_support(),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(px(3.))
+                    .mr(px(13.))
+                    .mb(px(14.))
+                    .p(px(3.))
+                    .rounded(px(10.))
+                    .bg(rgb(BG))
+                    .flex_shrink_0()
+                    .children(
+                        [
+                            ("常用", f.standard_count()),
+                            ("更多筛选", f.advanced_count()),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (title, count))| {
+                            let on = c.advanced == (i == 1);
+                            button(("filter-group", i))
+                                .h(px(32.))
+                                .flex_1()
+                                .text_color(rgb(if on { ACCENT } else { MUTED }))
+                                .child(motion::selection(on, SOFT))
+                                .child(title)
+                                .when(count > 0, |b| {
+                                    b.child(
+                                        strong(count.to_string(), 11., ACCENT)
+                                            .px(px(4.))
+                                            .rounded(px(6.))
+                                            .bg(rgb(CARD)),
+                                    )
+                                })
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    w.focus(&s.focus, cx);
+                                    if !on {
+                                        s.cleanup.advanced = i == 1;
+                                        s.cleanup.form = ScrollHandle::new();
+                                        cx.notify();
+                                    }
+                                }))
+                                .test_support()
+                        }),
                     ),
             )
             .child(scroll_frame("cleanup-options-scroll", &c.form, body))
