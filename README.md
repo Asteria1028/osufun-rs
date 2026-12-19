@@ -2,7 +2,7 @@
 
 osu!fun 是一款面向 osu!lazer 玩家的第三方 Windows 工具，使用 Rust 和 GPUI Kit 开发。
 
-**[下载 v0.9.0 · Windows x64 安装包](https://github.com/Asteria1028/osufun-rs/releases/download/v0.9.0/osufun-0.9.0-windows-x64-setup.exe)**　·　[免安装 ZIP](https://github.com/Asteria1028/osufun-rs/releases/download/v0.9.0/osufun-0.9.0-windows-x64.zip)　·　[所有版本](https://github.com/Asteria1028/osufun-rs/releases)
+**[下载 v0.9.1 · Windows x64 安装包](https://github.com/Asteria1028/osufun-rs/releases/download/v0.9.1/osufun-0.9.1-windows-x64-setup.exe)**　·　[免安装 ZIP](https://github.com/Asteria1028/osufun-rs/releases/download/v0.9.1/osufun-0.9.1-windows-x64.zip)　·　[所有版本](https://github.com/Asteria1028/osufun-rs/releases)
 
 ![发现谱面，浏览热门曲目和 quaver 的各个难度][discover]
 
