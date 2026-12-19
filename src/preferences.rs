@@ -188,6 +188,15 @@ mod tests {
         assert_eq!(restored.settings.start, 3);
     }
     #[test]
+    fn image_budget_preserves_existing_cover_preferences() {
+        let mut p: Preferences =
+            serde_json::from_str(r#"{"cover_mib":256,"trim_hidden":false}"#).unwrap();
+        p.validate();
+        assert_eq!(p.image_mib, 256);
+        assert!(!p.trim_hidden);
+        assert_eq!(serde_json::to_value(p).unwrap()["cover_mib"], 256);
+    }
+    #[test]
     fn invalid_saved_values_cannot_cause_fast_polling_or_accidental_cleanups() {
         let mut p = Preferences {
             refresh_ms: 0,

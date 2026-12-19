@@ -89,22 +89,37 @@ fn storage_controls_and_minimize(cx: &mut gpui_kit::TestAppContext) {
     let seed = |cx: &mut gpui_kit::TestAppContext| {
         cx.update(|cx| {
             entity.update(cx, |s, cx| {
-                let r = Request {
-                    key: Key::Cover(3, SizeClass::Thumb),
-                    source: Source::Cover { online: true },
-                    epoch: s.images.epoch.load(Ordering::Relaxed),
-                };
-                let img = gpui_kit::RenderImage::new(vec![image::Frame::new(
-                    image::RgbaImage::new(20, 10),
-                )]);
-                s.images.accept(
-                    Loaded {
-                        request: r,
-                        image: Some(Arc::new(img)),
-                    },
-                    128,
-                    cx,
-                );
+                for (key, source) in [
+                    (
+                        Key::Cover(3, SizeClass::Thumb),
+                        Source::Cover { online: true },
+                    ),
+                    (
+                        Key::Background([1; 32]),
+                        Source::Preview(Default::default()),
+                    ),
+                    (Key::Background([2; 32]), Source::Score("score".into())),
+                    (Key::Avatar("avatar".into()), Source::Avatar),
+                ] {
+                    let request = Request {
+                        key,
+                        source,
+                        epoch: s.images.epoch.load(Ordering::Relaxed),
+                    };
+                    let img = gpui_kit::RenderImage::new(vec![image::Frame::new(
+                        image::RgbaImage::new(20, 10),
+                    )]);
+                    s.images.accept(
+                        Loaded {
+                            request,
+                            image: Some(Arc::new(img)),
+                        },
+                        128,
+                        cx,
+                    );
+                }
+                let u = s.images.usage();
+                assert_eq!([u.covers, u.preview, u.scores, u.avatars], [800; 4]);
                 cx.notify();
             })
         })
@@ -114,7 +129,7 @@ fn storage_controls_and_minimize(cx: &mut gpui_kit::TestAppContext) {
         w.render_frame(cx);
         w.click(("image-mib", 0usize), cx);
         assert_eq!(entity.read(cx).library.settings.image_mib, 64);
-        assert_eq!(entity.read(cx).images.counts(), (1, 800));
+        assert_eq!(entity.read(cx).images.counts(), (4, 3200));
         w.click("release-images", cx);
         assert_eq!(entity.read(cx).images.counts(), (0, 0));
         assert!(disk.is_file());
@@ -135,7 +150,7 @@ fn storage_controls_and_minimize(cx: &mut gpui_kit::TestAppContext) {
     seed(cx);
     cx.simulate_window_visibility_change(main.into(), WindowVisibility::Hidden);
     cx.run_until_parked();
-    cx.update(|cx| assert_eq!(entity.read(cx).images.counts(), (1, 800)));
+    cx.update(|cx| assert_eq!(entity.read(cx).images.counts(), (4, 3200)));
     cx.update_window(main.into(), |_, w, _| w.remove_window())
         .unwrap();
     drop(entity);
@@ -199,4 +214,129 @@ impl super::Images {
         let x = self.usage();
         (x.count, x.bytes)
     }
+}
+
+#[cfg(feature = "ui-tests")]
+#[gpui_kit::test]
+fn local_backgrounds_share_pixels_and_cannot_return_after_close(cx: &mut gpui_kit::TestAppContext) {
+    use super::{Event, Images};
+    use crate::preview::Background;
+    use std::{fmt::Write, sync::Arc};
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut bytes = Vec::new();
+    JpegEncoder::new(&mut bytes)
+        .encode(&[220, 60, 20], 1, 1, ExtendedColorType::Rgb8)
+        .unwrap();
+    let bg = Background::new(bytes).unwrap();
+    let mut name = String::new();
+    for b in bg.id {
+        write!(name, "{b:02x}").unwrap();
+    }
+    let path = temp.path().join(name);
+    std::fs::write(&path, bg.data.as_slice()).unwrap();
+    let (tx, rx) = async_channel::unbounded();
+    let mut cache = Images::new(&crate::api::Sayo::new().unwrap(), &tx);
+    let next = || match rx.recv_blocking().unwrap() {
+        Event::ImageReady(result) => result,
+        _ => unreachable!(),
+    };
+
+    cx.update(|cx| {
+        assert!(cache.score(&path).is_none());
+        assert!(!cache.pending.borrow().is_empty());
+        assert!(cache.accept(next(), 64, cx));
+        let score = cache.score(&path).unwrap();
+        assert!(Arc::ptr_eq(&score, &cache.preview(&bg).unwrap()));
+        assert_eq!(cache.counts(), (1, 4));
+        assert_eq!(cache.usage().scores, 4);
+        cache.end_preview(cx);
+        assert!(Arc::ptr_eq(&score, &cache.score(&path).unwrap()));
+        cache.clear(cx);
+        drop(score);
+
+        assert!(cache.preview(&bg).is_none());
+        assert!(!cache.pending.borrow().is_empty());
+        let stale = next();
+        cache.end_preview(cx);
+        assert!(cache.preview(&bg).is_none());
+        assert!(!cache.pending.borrow().is_empty());
+        assert!(!cache.accept(stale, 64, cx));
+        assert_eq!(cache.counts(), (0, 0));
+        assert!(cache.accept(next(), 64, cx));
+        let weak = Arc::downgrade(&cache.preview(&bg).unwrap());
+        assert_eq!(cache.usage().preview, 4);
+        cache.end_preview(cx);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(cache.counts(), (0, 0));
+        assert!(path.is_file());
+    })
+}
+
+fn gif(frames: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::codecs::gif::GifEncoder::new(&mut bytes)
+        .encode_frames((0..frames).map(|_| image::Frame::new(image::RgbaImage::new(5, 4))))
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn long_avatar_animations_fall_back_to_a_single_frame() {
+    let key = Key::Avatar("test".into());
+    assert_eq!(decode(&gif(2), &key).unwrap().frame_count(), 2);
+    assert_eq!(decode(&gif(181), &key).unwrap().frame_count(), 1);
+}
+
+#[cfg(feature = "ui-tests")]
+#[gpui_kit::test]
+fn recent_images_have_count_limits_and_charge_all_frames(cx: &mut gpui_kit::TestAppContext) {
+    use super::{Images, Loaded, Request};
+    let (tx, _rx) = async_channel::unbounded();
+    let mut cache = Images::new(&crate::api::Sayo::new().unwrap(), &tx);
+    let data = gif(2);
+    cx.update(|cx| {
+        for i in 1u8..=12 {
+            let path = std::path::PathBuf::from(i.to_string());
+            for (key, source, image) in [
+                {
+                    let key = Key::Avatar(path.clone());
+                    let image = decode(&data, &key).unwrap();
+                    (key, Source::Avatar, image)
+                },
+                (
+                    Key::Background([i; 32]),
+                    Source::Score(path),
+                    std::sync::Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(
+                        image::RgbaImage::new(5, 4),
+                    )])),
+                ),
+            ] {
+                let request = Request {
+                    key,
+                    source,
+                    epoch: 0,
+                };
+                assert!(cache.accept(
+                    Loaded {
+                        request,
+                        image: Some(image),
+                    },
+                    64,
+                    cx
+                ));
+            }
+        }
+        let bytes = 5 * 4 * 4;
+        let usage = cache.usage();
+        assert_eq!(usage.scores, 3 * bytes);
+        assert_eq!(usage.avatars, 8 * 2 * bytes);
+        assert_eq!(usage.bytes, usage.avatars + usage.scores);
+        assert!(!cache.images.contains_key(&Key::Background([9; 32])));
+        assert!(cache.images.contains_key(&Key::Background([10; 32])));
+        cache.invalidate_avatar(std::path::Path::new("12"), cx);
+        assert_eq!(cache.usage().avatars, 7 * 2 * bytes);
+        cache.trim(0, cx);
+        assert_eq!(cache.counts(), (0, 0));
+    })
 }
