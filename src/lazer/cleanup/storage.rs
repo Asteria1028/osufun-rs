@@ -356,3 +356,126 @@ pub fn undo(location: Location, operation: &Undo) -> Result<()> {
         b.before,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_uses_only_verified_resource_paths() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let hash = "a".repeat(64);
+        let dir = temp.path().join("files/a/aa");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(&hash), b"test")?;
+        let mut entry = Entry {
+            files: Some(vec![hash]),
+            ..Default::default()
+        };
+        assert_eq!(set_bytes(temp.path(), &entry, None), Some(4));
+        assert_eq!(
+            set_bytes(temp.path(), &entry, Some(&resource_lengths(temp.path()))),
+            Some(4)
+        );
+        entry.files = Some(vec!["../client.realm".into()]);
+        assert_eq!(set_bytes(temp.path(), &entry, None), None);
+        entry.files = Some(vec!["b".repeat(64)]);
+        assert_eq!(set_bytes(temp.path(), &entry, None), None);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Read the configured library and check media and resource size metadata; never apply changes"]
+    fn library_filter_metadata() -> Result<()> {
+        let lib = crate::download::Library::load()?;
+        let location = Location {
+            manual: lib.data_dir,
+            exe: lib.lazer,
+        };
+        let db = location.resolve()?.join("client.realm");
+        let start = Instant::now();
+        let state = scan(location, true)?;
+        let known = state
+            .entries
+            .iter()
+            .filter(|e| e.bytes.is_some_and(|n| n > 0))
+            .count();
+        println!(
+            "eligible {} size known {} video {} storyboard {} mania keys {} in {:.2}s",
+            state.entries.len(),
+            known,
+            state.entries.iter().filter(|e| e.video).count(),
+            state.entries.iter().filter(|e| e.storyboard).count(),
+            state.entries.iter().filter(|e| e.keys > 0).count(),
+            start.elapsed().as_secs_f32()
+        );
+        assert!(known > 0 && state.entries.iter().all(|e| e.lowest <= e.stars));
+        assert_eq!(state.digest, digest(&db)?);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Run the full cleanup and undo against an isolated copy of the local library"]
+    fn isolated_lazer_cleanup() -> Result<()> {
+        let lib = crate::download::Library::load()?;
+        let source = Location {
+            manual: lib.data_dir,
+            exe: lib.lazer.clone(),
+        }
+        .resolve()?
+        .canonicalize()?;
+        let temp = tempfile::tempdir()?;
+        let location = Location {
+            manual: Some(temp.path().to_owned()),
+            exe: lib.lazer,
+        };
+        let db = temp.path().join("client.realm");
+        fs::create_dir(temp.path().join("files"))?;
+        fs::copy(source.join("client.realm"), &db)?;
+        assert_ne!(source, location.resolve()?.canonicalize()?);
+        let lock = temp.path().join("client.realm.lock");
+        File::create(&lock)?;
+        let old = digest(&db)?;
+        let scan1 = Arc::new(scan(location.clone(), false)?);
+        let favorites = lib.favorites.iter().map(|m| m.sid).collect();
+        let filter = Filter {
+            history: 1,
+            ..Default::default()
+        };
+        let (rows, skipped) =
+            filter.candidates(&scan1, &favorites, chrono::Utc::now().timestamp())?;
+        println!(
+            "copy: {} sets, {} eligible for filtering, {} matched, {} protected",
+            scan1.total,
+            scan1.entries.len(),
+            rows.len(),
+            skipped
+        );
+        assert!(rows.len() >= 3);
+        let selected: HashSet<_> = rows.iter().copied().take(3).collect();
+        let ids: HashSet<_> = selected
+            .iter()
+            .map(|&i| scan1.entries[i].id.clone())
+            .collect();
+        let selection = || Plan {
+            scan: scan1.clone(),
+            filter: filter.clone(),
+            selected: selected.clone(),
+            favorites: favorites.clone(),
+        };
+        let undo1 = apply(location.clone(), selection())?;
+        let scan2 = scan(location.clone(), false)?;
+        assert_eq!(scan2.total + ids.len(), scan1.total);
+        assert!(scan2.entries.iter().all(|e| !ids.contains(&e.id)));
+        assert_eq!(scan2.entries.len() + ids.len(), scan1.entries.len());
+        assert!(apply(location.clone(), selection()).is_err());
+        let busy = OpenOptions::new().read(true).share_mode(0).open(&lock)?;
+        assert!(undo(location.clone(), &undo1).is_err());
+        drop(busy);
+        assert_eq!(digest(&db)?, scan2.digest);
+        undo(location, &undo1)?;
+        assert_eq!(old, digest(&db)?);
+        println!("isolated removal, stale-scan refusal, locked-db refusal, byte-exact undo passed");
+        Ok(())
+    }
+}
