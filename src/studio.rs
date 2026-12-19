@@ -139,6 +139,11 @@ impl Studio {
         lib: anyhow::Result<Library>,
         persist: bool,
     ) -> Self {
+        // GPUI's native title-bar close glyph inherits the danger foreground.
+        let theme = gpui_kit::component::Theme::global_mut(cx);
+        theme.danger = rgb(0xc52a41).into();
+        theme.danger_active = rgb(0x9f1830).into();
+        theme.danger_foreground = rgb(0xffffff).into();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索歌曲、谱师或谱面集 ID"));
         let batch = cx.new(|cx| {
