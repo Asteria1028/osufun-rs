@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=osu!fun
+Comment=Browser, downloader and practice tools for osu!lazer
+Comment[zh_CN]=浏览、下载和预览 osu!lazer 谱面
+Exec=osufun
+Icon=osufun
+Terminal=false
+Categories=Game;
+StartupWMClass=osufun
