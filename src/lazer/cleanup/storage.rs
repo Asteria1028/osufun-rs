@@ -2,20 +2,19 @@ use super::*;
 use crate::lazer::file_id;
 use anyhow::bail;
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, Write},
-    os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        process::CommandExt,
-    },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ},
@@ -46,17 +45,23 @@ fn digest(path: &Path) -> Result<[u8; 32]> {
     Ok(sha.finalize().into())
 }
 
+fn regular_file(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return false;
+    }
+    meta.is_file()
+}
+
 fn database(root: &Path) -> Result<PathBuf> {
     let path = root.join("client.realm");
     let meta = fs::symlink_metadata(&path)?;
-    ensure!(
-        meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-        "不能替换链接或非普通文件"
-    );
+    ensure!(regular_file(&meta), "不能替换链接或非普通文件");
     crate::lazer::header(&mut File::open(&path)?)?;
     Ok(path)
 }
 
+#[cfg(windows)]
 fn require_closed() -> Result<()> {
     // A fresh process snapshot is checked both before preparing and just
     // before committing. Also lock the database against writers during commit.
@@ -102,11 +107,16 @@ fn worker(
         .and_then(crate::preferences::environment::rules_root)
         .context("请在设置中选择安装好的 osu!lazer 客户端")?;
     ensure!(
-        game.join("Realm.dll").is_file() && game.join("realm-wrappers.dll").is_file(),
+        game.join("Realm.dll").is_file()
+            && game
+                .join(if cfg!(windows) {
+                    "realm-wrappers.dll"
+                } else {
+                    "librealm-wrappers.so"
+                })
+                .is_file(),
         "客户端缺少 Realm 组件"
     );
-    let host = PathBuf::from(std::env::var_os("ProgramFiles").context("找不到 .NET 运行时")?)
-        .join("dotnet/dotnet.exe");
     let tools = tempfile::tempdir()?;
     let dll = tools.path().join("LazerLibrary.dll");
     fs::write(
@@ -120,12 +130,10 @@ fn worker(
     let input = tools.path().join("input.json");
     let mut output = tempfile::tempfile()?;
     fs::write(&input, serde_json::to_vec(&request)?)?;
-    let mut process = Command::new(host)
+    let mut process = crate::platform::dotnet()?
         .arg(dll)
-        .arg(game)
+        .arg(&game)
         .current_dir(staging)
-        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
-        .creation_flags(0x08000000)
         .stdin(File::open(input)?)
         .stdout(output.try_clone()?)
         .stderr(Stdio::null())
@@ -207,8 +215,7 @@ fn resource_lengths(root: &Path, cancel: &AtomicBool) -> Lengths {
             }
             if let Some(id) = file_id(&name)
                 && let Ok(meta) = item.metadata()
-                && meta.is_file()
-                && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && regular_file(&meta)
             {
                 sizes.insert(id, meta.len());
             }
@@ -234,7 +241,7 @@ fn set_bytes(root: &Path, files: &[String], cache: Option<&Lengths>) -> Option<u
             .join(&hash[..2])
             .join(hash);
         let meta = fs::symlink_metadata(file).ok()?;
-        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if !regular_file(&meta) {
             return None;
         }
         total = total.checked_add(meta.len())?;
@@ -292,6 +299,35 @@ pub fn scan(location: Location, measure: bool, cancel: &AtomicBool) -> Result<Sn
     Ok(snapshot)
 }
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::{guard_file, lock_database, require_closed};
+
+#[cfg(windows)]
+fn lock_database(lock: &Path) -> Result<Option<File>> {
+    if !lock.try_exists()? {
+        return Ok(None);
+    }
+    Ok(Some(
+        OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(lock)
+            .context("曲库正在使用，请完全退出游戏")?,
+    ))
+}
+
+#[cfg(windows)]
+fn guard_file(path: &Path, write: bool) -> Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(write)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(path)
+        .context("曲库正在使用，请完全退出游戏")
+}
+
 // Only swap a finished, verified sibling file. A crash, full disk, incompatible
 // schema or changed selection before this point leaves client.realm untouched.
 fn commit(
@@ -307,27 +343,9 @@ fn commit(
     );
     let db = database(root)?;
     let lock = root.join("client.realm.lock");
-    let _lock = if lock.try_exists()? {
-        Some(
-            OpenOptions::new()
-                .read(true)
-                .share_mode(0)
-                .open(lock)
-                .context("曲库正在使用，请完全退出游戏")?,
-        )
-    } else {
-        None
-    };
-    let _guard = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-        .open(&db)
-        .context("曲库正在使用，请完全退出游戏")?;
-    let mut input = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-        .open(replacement)?;
+    let _lock = lock_database(&lock)?;
+    let _guard = guard_file(&db, false)?;
+    let mut input = guard_file(replacement, true)?;
     crate::lazer::header(&mut input)?;
     input.flush()?;
     input.sync_all()?;
@@ -543,7 +561,7 @@ mod tests {
         assert!(scan2.entries.iter().all(|e| !ids.contains(&e.id)));
         assert_eq!(scan2.entries.len() + ids.len(), scan1.entries.len());
         assert!(apply(location.clone(), selection()).is_err());
-        let busy = OpenOptions::new().read(true).share_mode(0).open(&lock)?;
+        let busy = lock_database(&lock)?.unwrap();
         assert!(undo(location.clone(), &undo1).is_err());
         drop(busy);
         assert_eq!(digest(&db)?, scan2.digest);

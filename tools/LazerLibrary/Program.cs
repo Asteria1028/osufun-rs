@@ -28,8 +28,9 @@ internal static class Program
         {
             var runtime = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(root, "Realm.dll"));
             NativeLibrary.SetDllImportResolver(runtime, (lib, _, _) =>
-                lib is "realm-wrappers" or "realm-wrappers.dll"
-                    ? NativeLibrary.Load(Path.Combine(root, "realm-wrappers.dll")) : IntPtr.Zero);
+                lib is "realm-wrappers" or "realm-wrappers.dll" or "librealm-wrappers.so"
+                    ? NativeLibrary.Load(Path.Combine(root, OperatingSystem.IsLinux() ? "librealm-wrappers.so" : "realm-wrappers.dll"))
+                    : IntPtr.Zero);
             Run();
             return 0;
         }

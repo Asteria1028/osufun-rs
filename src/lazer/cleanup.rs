@@ -281,7 +281,7 @@ pub use storage::{apply, scan, undo};
 #[cfg(not(lazer_library))]
 mod unavailable {
     use super::*;
-    const UNAVAILABLE: &str = "当前构建缺少曲库管理组件，请使用包含该组件的 Windows 版本";
+    const UNAVAILABLE: &str = "当前构建缺少曲库管理组件，请使用包含该组件的完整版本";
     pub fn scan(_: Location, _: bool, _: &std::sync::atomic::AtomicBool) -> Result<Snapshot> {
         anyhow::bail!(UNAVAILABLE)
     }
