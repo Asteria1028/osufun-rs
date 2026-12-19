@@ -1,8 +1,12 @@
 //! Whole-set cleanup. The worker never opens the user's database. It reads and
 //! changes disposable snapshots only, using the installed client's Realm schema.
+use super::Location;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Arc};
+
+#[cfg(lazer_library)]
+mod storage;
 
 #[derive(Deserialize, Debug, Clone, Default)]
 pub struct Entry {
@@ -247,6 +251,12 @@ impl Filter {
     }
 }
 
+pub struct Undo {
+    pub count: usize,
+    #[cfg(lazer_library)]
+    backup: storage::Backup,
+}
+
 pub struct Plan {
     pub scan: Arc<Snapshot>,
     pub filter: Filter,
@@ -270,6 +280,26 @@ impl Plan {
     }
 }
 
+#[cfg(lazer_library)]
+pub use storage::{apply, scan, undo};
+
+#[cfg(not(lazer_library))]
+mod unavailable {
+    use super::*;
+    const UNAVAILABLE: &str = "当前构建缺少曲库管理组件，请使用包含该组件的 Windows 版本";
+    pub fn scan(_: Location, _: bool) -> Result<Snapshot> {
+        anyhow::bail!(UNAVAILABLE)
+    }
+    pub fn apply(_: Location, plan: Plan) -> Result<Undo> {
+        plan.validate()?;
+        anyhow::bail!(UNAVAILABLE)
+    }
+    pub fn undo(_: Location, _: &Undo) -> Result<()> {
+        anyhow::bail!(UNAVAILABLE)
+    }
+}
+#[cfg(not(lazer_library))]
+pub use unavailable::{apply, scan, undo};
 #[cfg(test)]
 pub(crate) fn fixture() -> Snapshot {
     let mut entries = Vec::new();
