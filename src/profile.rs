@@ -355,7 +355,8 @@ pub fn get(api: &Sayo, url: impl reqwest::IntoUrl, limit: u64) -> Result<Vec<u8>
 pub fn avatar(id: u32) -> PathBuf {
     cache(&format!("avatar-{id}.img"))
 }
-pub fn fetch_avatar(api: &Sayo, id: u32, source: Option<&str>) -> Result<()> {
+/// Returns true only if the file on disk has been replaced.
+pub fn fetch_avatar(api: &Sayo, id: u32, source: Option<&str>) -> Result<bool> {
     let path = avatar(id);
     if path
         .metadata()
@@ -364,7 +365,7 @@ pub fn fetch_avatar(api: &Sayo, id: u32, source: Option<&str>) -> Result<()> {
         .and_then(|t| t.elapsed().ok())
         .is_some_and(|age| age < Duration::from_secs(86400))
     {
-        return Ok(());
+        return Ok(false);
     }
     let base = format!("https://a.ppy.sh/{id}");
     let versioned = source.filter(|url| {
@@ -380,7 +381,8 @@ pub fn fetch_avatar(api: &Sayo, id: u32, source: Option<&str>) -> Result<()> {
             || data.starts_with(b"RIFF"),
         "头像格式不支持"
     );
-    store(&path, &data)
+    store(&path, &data)?;
+    Ok(true)
 }
 
 fn parse_user(page: &str) -> Result<User> {

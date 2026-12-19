@@ -545,7 +545,7 @@ impl Studio {
                     .justify_center()
                     .child(icon(I::Music2, 32., FAINT)),
             )
-            .when_some(self.covers.image(sid, class, online), |el, p| {
+            .when_some(self.images.cover(sid, class, online), |el, p| {
                 el.child(fade(
                     ("art", sid as usize),
                     div().absolute().inset_0().child(
@@ -602,7 +602,7 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.covers.begin_frame();
+        self.images.begin_frame();
         let prefs = &self.library.settings;
         let old = LOOK.replace((prefs.palette, prefs.accent, prefs.animations));
         if old.0 != prefs.palette || old.1 != prefs.accent {

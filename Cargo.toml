@@ -15,7 +15,7 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 gpui-kit = "1"
 html-escape = "0.2"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 md-5 = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls", "gzip"] }
 rodio = "0.21.1"

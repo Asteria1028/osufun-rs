@@ -11,6 +11,19 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub(crate) fn file_id(name: &str) -> Option<[u8; 32]> {
+    if name.len() != 64 {
+        return None;
+    }
+    let mut id = [0; 32];
+    for (byte, pair) in id.iter_mut().zip(name.as_bytes().as_chunks::<2>().0) {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        *byte = (high * 16 + low) as u8;
+    }
+    Some(id)
+}
+
 #[derive(Clone, Default)]
 pub struct Location {
     pub manual: Option<PathBuf>,

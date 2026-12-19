@@ -23,7 +23,7 @@ impl Retention {
         self.gib as u64 * 1024 * 1024 * 1024
     }
 }
-pub const COVER_LIMITS_MIB: [u32; 4] = [64, 128, 256, 512];
+pub const IMAGE_LIMITS_MIB: [u32; 4] = [64, 128, 256, 512];
 pub const DEFAULT_KEYS: [&str; 11] = [
     "k", "1", "2", "3", "4", "5", ",", "space", "left", "right", "m",
 ];
@@ -53,7 +53,9 @@ pub struct Preferences {
     pub tray: bool,
     pub shortcuts: [String; DEFAULT_KEYS.len()],
     pub retention: Retention,
-    pub cover_mib: u32,
+    // Retain the on-disk key for upgrades from 0.9.1 and downgrades.
+    #[serde(rename = "cover_mib")]
+    pub image_mib: u32,
     pub trim_hidden: bool,
     pub live: bool,
     pub refresh_ms: u64,
@@ -79,7 +81,7 @@ impl Default for Preferences {
             animations: true,
             tray: false,
             shortcuts: DEFAULT_KEYS.map(String::from),
-            cover_mib: 128,
+            image_mib: 128,
             trim_hidden: true,
             retention: Retention {
                 automatic: false,
@@ -118,8 +120,8 @@ impl Preferences {
         if self.palette >= 3 {
             self.palette = 0
         }
-        if !COVER_LIMITS_MIB.contains(&self.cover_mib) {
-            self.cover_mib = 128;
+        if !IMAGE_LIMITS_MIB.contains(&self.image_mib) {
+            self.image_mib = 128;
         }
         if ![1000, 1500, 3000, 5000].contains(&self.refresh_ms) {
             self.refresh_ms = 1500
@@ -190,7 +192,7 @@ mod tests {
         let mut p = Preferences {
             refresh_ms: 0,
             start: 10,
-            cover_mib: 0,
+            image_mib: 0,
             retention: Retention {
                 automatic: true,
                 gib: 9,
@@ -205,7 +207,7 @@ mod tests {
         assert!(!p.retention.automatic);
         assert_eq!(p.start, 0);
         assert_eq!(p.refresh_ms, 1500);
-        assert_eq!(p.cover_mib, 128);
+        assert_eq!(p.image_mib, 128);
         assert_eq!(p.shortcuts[1], "1");
     }
 }

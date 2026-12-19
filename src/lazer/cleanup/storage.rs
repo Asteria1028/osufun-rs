@@ -1,4 +1,5 @@
 use super::*;
+use crate::lazer::file_id;
 use anyhow::bail;
 use sha2::{Digest, Sha256};
 use std::{
@@ -182,19 +183,6 @@ fn read_scan(
 }
 
 type Lengths = std::collections::HashMap<[u8; 32], u64>;
-fn file_id(name: &str) -> Option<[u8; 32]> {
-    if name.len() != 64 {
-        return None;
-    }
-    let mut id = [0; 32];
-    for (byte, pair) in id.iter_mut().zip(name.as_bytes().as_chunks::<2>().0) {
-        let high = (pair[0] as char).to_digit(16)?;
-        let low = (pair[1] as char).to_digit(16)?;
-        *byte = (high * 16 + low) as u8;
-    }
-    Some(id)
-}
-
 // Only read metadata for hashes from the snapshot. Never trust a map's
 // resource filename as a path. A missing asset makes the set's size unknown.
 fn resource_lengths(root: &Path, cancel: &AtomicBool) -> Lengths {

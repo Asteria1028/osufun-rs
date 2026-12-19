@@ -203,7 +203,7 @@ impl Studio {
                             .child("返回")
                             .tooltip(|w, cx| Tooltip::new("退出预览  Esc").build(w, cx))
                             .on_click(cx.listener(|s, _, _, cx| {
-                                s.close_preview();
+                                s.close_preview(cx);
                                 cx.notify();
                             }))
                             .test_support(),
@@ -216,7 +216,11 @@ impl Studio {
             )
             .child(rule());
         if let Some(p) = &self.player {
-            let bg = p.media.background.clone();
+            let bg = p
+                .media
+                .background
+                .as_ref()
+                .and_then(|bg| self.images.preview(bg));
             let scene = div()
                 .relative()
                 .flex_1()

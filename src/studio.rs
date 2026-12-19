@@ -1,7 +1,7 @@
 mod bulk;
 mod cleanup;
-mod covers;
-pub(crate) use covers::{Covers, SizeClass};
+mod images;
+pub(crate) use images::{Images, SizeClass};
 mod dashboard;
 mod discovery;
 mod settings;
@@ -59,7 +59,7 @@ enum Event {
     IndexFailed(PathBuf, String),
     List(u64, anyhow::Result<Page>),
     Detail(Tab, u64, anyhow::Result<Detail>),
-    Cover(covers::Loaded),
+    ImageReady(images::Loaded),
     Progress(PathBuf, u64, u64),
     Complete(PathBuf, anyhow::Result<Option<Receipt>>),
     Imported(ImportResults),
@@ -96,7 +96,7 @@ pub struct Studio {
     discover_panel: Inspector,
     favorites_panel: Inspector,
     detail_token: u64,
-    pub covers: Covers,
+    pub images: Images,
     pub selecting: bool,
     pub selection: BTreeMap<u32, Set>,
     pub paused: bool,
@@ -185,7 +185,7 @@ impl Studio {
                         && text.is_empty()
                         && !s.query.text.is_empty())
                 {
-                    s.close_preview();
+                    s.close_preview(cx);
                     if s.tab == Tab::Cleanup {
                         s.cleanup.leave()
                     }
@@ -213,13 +213,13 @@ impl Studio {
         })
         .detach();
 
-        let covers = Covers::new(&api, &tx);
+        let images = Images::new(&api, &tx);
         cx.observe_window_visibility(window, |s, visibility, _, cx| {
-            s.covers.hidden = !visibility.is_visible();
-            if s.covers.hidden && s.library.settings.trim_hidden {
-                s.covers.clear(cx);
+            s.images.hidden = !visibility.is_visible();
+            if s.images.hidden && s.library.settings.trim_hidden {
+                s.images.clear(cx);
             }
-            if !s.covers.hidden {
+            if !s.images.hidden {
                 cx.notify()
             }
         })
@@ -234,7 +234,7 @@ impl Studio {
             }
         });
         cx.on_release(move |s, cx| {
-            s.covers.clear(cx);
+            s.images.clear(cx);
             if let Some(batch) = s.library.take_import(ImportRequest::Pending) {
                 let _ = s.import_tx.try_send(batch);
             }
@@ -272,7 +272,7 @@ impl Studio {
             discover_panel: Inspector::default(),
             favorites_panel: Inspector::default(),
             detail_token: 0,
-            covers,
+            images,
             selecting: false,
             selection: BTreeMap::new(),
             paused: false,
@@ -356,14 +356,14 @@ impl Studio {
             if self.tab == Tab::Cleanup {
                 self.cleanup.leave()
             }
-            self.covers.cancel_pending();
+            self.images.cancel_pending();
             self.feed.selecting_range = None;
             self.tap.unfocus();
         }
         self.hub.binding = None;
         self.hub.confirmed = None;
         self.bulk.editing_directory = false;
-        self.close_preview();
+        self.close_preview(cx);
         self.tab = tab;
         if tab == Tab::Welcome {
             self.hub.guide_scroll = ScrollHandle::new();
@@ -610,12 +610,16 @@ impl Studio {
         pane.detail.as_ref()?.bid_data.get(pane.difficulty)
     }
 
-    pub fn close_preview(&mut self) {
+    pub fn close_preview(&mut self, cx: &mut App) {
+        if !self.preview && self.player.is_none() {
+            return;
+        }
         self.preview = false;
         self.preview_ratings.clear();
-        self.stop_player();
+        self.stop_player(cx);
     }
-    fn stop_player(&mut self) {
+    fn stop_player(&mut self, cx: &mut App) {
+        self.images.end_preview(cx);
         self.preview_token += 1;
         self.preview_cancel.store(true, Ordering::Relaxed);
         self.rating_cancel.store(true, Ordering::Relaxed);
@@ -627,7 +631,7 @@ impl Studio {
             return;
         };
         // Changing difficulty keeps the same set and its cached star ratings.
-        self.stop_player();
+        self.stop_player(cx);
         self.preview = true;
         self.preview_error = None;
         self.buffer = "正在读取谱面与音频…".into();
@@ -815,7 +819,7 @@ impl Studio {
             cx.stop_propagation();
         } else if self.preview {
             if key == "escape" {
-                self.close_preview();
+                self.close_preview(cx);
             } else if let Some(p) = &mut self.player {
                 match self.library.settings.shortcuts[crate::preferences::NAV_KEYS..]
                     .iter()
@@ -874,10 +878,10 @@ impl Studio {
                     Err(e) => pane.detail_error = Some(format!("{e:#}")),
                 }
             }
-            Event::Cover(loaded) => {
+            Event::ImageReady(loaded) => {
                 if !self
-                    .covers
-                    .accept(loaded, self.library.settings.cover_mib, cx)
+                    .images
+                    .accept(loaded, self.library.settings.image_mib, cx)
                 {
                     return;
                 }

@@ -513,7 +513,7 @@ impl Studio {
                         .chain((visible.start.saturating_sub(2)..visible.start).rev())
                     {
                         for m in &maps[row * cols..((row + 1) * cols).min(maps.len())] {
-                            s.covers.prefetch(m.sid);
+                            s.images.prefetch(m.sid);
                         }
                     }
                 }

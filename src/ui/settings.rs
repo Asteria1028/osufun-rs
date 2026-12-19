@@ -1051,9 +1051,10 @@ impl Studio {
         let days = [0, 30, 90, 180];
         let estimate = inv.estimate(Clean::Policy(policy), SystemTime::now());
         let folder = self.hub.cache_root.clone();
-        let (count, bytes) = self.covers.usage();
-        let memory = self.library.settings.cover_mib;
-        let limits = crate::preferences::COVER_LIMITS_MIB;
+        let usage = self.images.usage();
+        let (count, bytes) = (usage.count, usage.bytes);
+        let memory = self.library.settings.image_mib;
+        let limits = crate::preferences::IMAGE_LIMITS_MIB;
         stack()
             .child(
                 overview
@@ -1099,7 +1100,7 @@ impl Studio {
                     ),
             )
             .child(
-                block(I::Image, "封面内存")
+                block(I::Image, "图片内存")
                     .child(
                         row()
                             .gap(px(9.))
@@ -1112,38 +1113,71 @@ impl Studio {
                             .child(text(format!("共 {count} 张"), 13., MUTED))
                             .child(space())
                             .child(
-                                action("release-covers", I::Eraser, "释放内存", false)
+                                action("release-images", I::Eraser, "释放内存", false)
                                     .on_click(cx.listener(|s, _, _, cx| {
-                                        s.covers.clear(cx);
-                                        s.message("已释放封面内存，磁盘缓存已保留", cx);
+                                        s.images.clear(cx);
+                                        s.message("已释放图片内存，磁盘缓存已保留", cx);
                                     }))
                                     .test_support(),
                             ),
                     )
                     .child(bar_track(
-                        "cover-memory",
+                        "image-memory",
                         bytes as f32 / (memory as f32 * 1048576.),
                         PINK,
                         6.,
                     ))
+                    .child(
+                        row().gap(px(8.)).children(
+                            [
+                                ("谱面封面", usage.covers, ACCENT),
+                                ("预览背景", usage.preview, LILAC),
+                                ("成绩背景", usage.scores, BLUE),
+                                ("玩家头像", usage.avatars, MINT),
+                            ]
+                            .into_iter()
+                            .map(|(label, n, color)| {
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .rounded(px(10.))
+                                    .bg(rgb(BG))
+                                    .px(px(12.))
+                                    .py(px(10.))
+                                    .gap(px(5.))
+                                    .child(
+                                        row()
+                                            .gap(px(6.))
+                                            .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
+                                            .child(text(label, 12., MUTED)),
+                                    )
+                                    .child(strong(crate::cache::size(n as u64), 15., INK))
+                            }),
+                        ),
+                    )
+                    .child(text(
+                        "仅统计已解码的图片。共享背景只计一次，释放内存会保留磁盘文件。",
+                        12.,
+                        FAINT,
+                    ))
                     .child(setting(
                         "内存上限",
-                        "单位为 MiB，仅统计解码后的封面",
+                        "单位为 MiB，四类图片共用同一上限",
                         choices(
-                            "cover-mib",
+                            "image-mib",
                             &["64", "128", "256", "512"],
                             limits.iter().position(|v| *v == memory).unwrap_or(1),
                             cx,
                             move |s, i, _, cx| {
-                                s.library.settings.cover_mib = limits[i];
-                                s.covers.trim(limits[i], cx);
+                                s.library.settings.image_mib = limits[i];
+                                s.images.trim(limits[i], cx);
                             },
                         ),
                     ))
                     .child(toggle(
                         "trim-hidden",
-                        "最小化时释放封面",
-                        "隐藏到托盘时也会释放，恢复窗口后从磁盘重新加载。",
+                        "最小化时释放图片",
+                        "隐藏到托盘时同步释放，恢复窗口后按需重新加载。",
                         self.library.settings.trim_hidden,
                         cx,
                         |s, on, _| s.library.settings.trim_hidden = on,

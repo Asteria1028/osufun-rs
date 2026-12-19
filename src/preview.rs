@@ -1,7 +1,6 @@
 pub mod ratings;
 use crate::api::Difficulty;
 use anyhow::{Context, Result, bail, ensure};
-use gpui_kit::{Image, ImageFormat};
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 use rosu_map::{
     Beatmap,
@@ -10,6 +9,7 @@ use rosu_map::{
         metadata::Metadata,
     },
 };
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Cursor, Read},
@@ -264,10 +264,30 @@ impl Chart {
     }
 }
 
+/// The same image in a lazer file store and a preview archive has the
+/// same SHA-256. Compute it with the archive reader, off the render thread.
+pub struct Background {
+    pub id: [u8; 32],
+    pub data: Arc<Vec<u8>>,
+}
+
+impl Background {
+    pub fn new(data: Vec<u8>) -> Option<Self> {
+        if !data.starts_with(&[255, 216]) && !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return None;
+        }
+        let hash = Sha256::digest(&data);
+        Some(Self {
+            id: hash.into(),
+            data: Arc::new(data),
+        })
+    }
+}
+
 pub struct Media {
     pub archive: PathBuf,
     pub chart: Arc<Chart>,
-    pub background: Option<Arc<Image>>,
+    pub background: Option<Background>,
     audio: Option<Arc<[u8]>>,
 }
 
@@ -324,16 +344,7 @@ impl Media {
                 .map(Arc::from);
             let background = read_entry(&mut zip, &map.background_file, 24 * 1024 * 1024)
                 .ok()
-                .and_then(|data| {
-                    let format = if data.starts_with(&[255, 216]) {
-                        ImageFormat::Jpeg
-                    } else if data.starts_with(b"\x89PNG") {
-                        ImageFormat::Png
-                    } else {
-                        return None;
-                    };
-                    Some(Arc::new(Image::from_bytes(format, data)))
-                });
+                .and_then(Background::new);
             return Ok(Self {
                 archive: path.to_owned(),
                 chart: Arc::new(Chart::new(map)?),

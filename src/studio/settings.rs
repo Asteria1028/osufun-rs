@@ -248,7 +248,7 @@ impl Studio {
                                 report.skipped
                             ));
                             if !report.art.is_empty() {
-                                s.covers.clear(cx);
+                                s.images.clear(cx);
                                 if s.dashboard
                                     .avatar
                                     .as_ref()
@@ -471,9 +471,9 @@ impl Studio {
             }
             Section::Storage => {
                 prefs.retention = defaults.retention;
-                prefs.cover_mib = defaults.cover_mib;
+                prefs.image_mib = defaults.image_mib;
                 prefs.trim_hidden = defaults.trim_hidden;
-                self.covers.trim(prefs.cover_mib, cx);
+                self.images.trim(prefs.image_mib, cx);
             }
             Section::Shortcuts => {
                 prefs.shortcuts = DEFAULT_KEYS.map(String::from);

@@ -245,15 +245,19 @@ impl Studio {
                         s.show_profile(fresh, cx);
                         let api = s.dl.api.clone();
                         cx.spawn(async move |view, cx| {
-                            let path = cx
+                            let (path, replaced) = cx
                                 .background_executor()
                                 .spawn(async move {
-                                    let _ = profile::fetch_avatar(&api, id, url.as_deref());
+                                    let replaced = profile::fetch_avatar(&api, id, url.as_deref())
+                                        .unwrap_or(false);
                                     let path = profile::avatar(id);
-                                    path.is_file().then_some(path)
+                                    (path.is_file().then_some(path), replaced)
                                 })
                                 .await;
                             let _ = view.update(cx, |s, cx| {
+                                if replaced && let Some(p) = &path {
+                                    s.images.invalidate_avatar(p, cx);
+                                }
                                 if token == s.dashboard.web_token {
                                     s.dashboard.avatar = path;
                                     cx.notify();

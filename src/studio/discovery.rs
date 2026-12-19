@@ -77,7 +77,7 @@ impl Discovery {
 
 impl Studio {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.covers.clear(cx);
+        self.images.clear_covers(cx);
         self.feed.reset();
         self.discover_grid = GridScroll::default();
         self.discover_panel = Inspector::default();

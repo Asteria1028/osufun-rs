@@ -184,6 +184,12 @@ impl Studio {
     }
 
     fn player_card(&self, overview: &Overview, compact: bool) -> Div {
+        let avatar = self
+            .dashboard
+            .avatar
+            .as_deref()
+            .and_then(|p| self.images.avatar(p));
+        let missing = avatar.is_none();
         let user = &overview.user;
         let name = user.username.clone();
         let url = format!("https://osu.ppy.sh/users/{}", user.id);
@@ -211,17 +217,21 @@ impl Studio {
                             .bg(rgb(CARD))
                             .rounded(px(13.))
                             .overflow_hidden()
-                            .when_some(self.dashboard.avatar.clone(), |el, path| {
-                                el.child(
-                                    img(path)
-                                        .size_full()
-                                        .object_fit(ObjectFit::Cover)
-                                        .rounded(px(13.)),
-                                )
+                            .when_some(avatar, |el, image| {
+                                let animate =
+                                    image.frame_count() > 1 && self.library.settings.animations;
+                                let avatar = img(image)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .rounded(px(13.));
+                                // GPUI advances animated image frames only for stateful elements.
+                                if animate {
+                                    el.child(avatar.id(("player-avatar", user.id as usize)))
+                                } else {
+                                    el.child(avatar)
+                                }
                             })
-                            .when(self.dashboard.avatar.is_none(), |el| {
-                                el.child(icon(I::UserRound, 24., MUTED))
-                            }),
+                            .when(missing, |el| el.child(icon(I::UserRound, 24., MUTED))),
                     )
                     .child(
                         col()
@@ -588,16 +598,22 @@ impl Studio {
             .overflow_hidden()
             .h(px(h))
             .child(self.cover(sid, SizeClass::Detail, self.web_cover(p), 15., 15.))
-            .when_some(self.dashboard.background.clone(), |el, path| {
-                el.child(
-                    img(path)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .rounded(px(15.))
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
+            .when_some(
+                self.dashboard
+                    .background
+                    .as_deref()
+                    .and_then(|p| self.images.score(p)),
+                |el, image| {
+                    el.child(
+                        img(image)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .rounded(px(15.))
+                            .object_fit(ObjectFit::Cover),
+                    )
+                },
+            )
             .child(div().absolute().inset_0().bg(linear_gradient(
                 90.,
                 linear_color_stop(rgba(0x0c0e1ce6), 0.),
