@@ -134,6 +134,10 @@ impl Covers {
         }
     }
 
+    pub fn usage(&self) -> (usize, usize) {
+        (self.images.len(), self.bytes)
+    }
+
     pub fn begin_frame(&mut self) {
         self.visible.get_mut().clear()
     }

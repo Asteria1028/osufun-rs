@@ -1051,6 +1051,9 @@ impl Studio {
         let days = [0, 30, 90, 180];
         let estimate = inv.estimate(Clean::Policy(policy), SystemTime::now());
         let folder = self.hub.cache_root.clone();
+        let (count, bytes) = self.covers.usage();
+        let memory = self.library.settings.cover_mib;
+        let limits = crate::preferences::COVER_LIMITS_MIB;
         stack()
             .child(
                 overview
@@ -1094,6 +1097,57 @@ impl Studio {
                                     }),
                             ),
                     ),
+            )
+            .child(
+                block(I::Image, "封面内存")
+                    .child(
+                        row()
+                            .gap(px(9.))
+                            .items_baseline()
+                            .child(strong(
+                                format!("{:.1} MiB", bytes as f64 / 1048576.),
+                                23.,
+                                INK,
+                            ))
+                            .child(text(format!("共 {count} 张"), 13., MUTED))
+                            .child(space())
+                            .child(
+                                action("release-covers", I::Eraser, "释放内存", false)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.covers.clear(cx);
+                                        s.message("已释放封面内存，磁盘缓存已保留", cx);
+                                    }))
+                                    .test_support(),
+                            ),
+                    )
+                    .child(bar_track(
+                        "cover-memory",
+                        bytes as f32 / (memory as f32 * 1048576.),
+                        PINK,
+                        6.,
+                    ))
+                    .child(setting(
+                        "内存上限",
+                        "单位为 MiB，仅统计解码后的封面",
+                        choices(
+                            "cover-mib",
+                            &["64", "128", "256", "512"],
+                            limits.iter().position(|v| *v == memory).unwrap_or(1),
+                            cx,
+                            move |s, i, _, cx| {
+                                s.library.settings.cover_mib = limits[i];
+                                s.covers.trim(limits[i], cx);
+                            },
+                        ),
+                    ))
+                    .child(toggle(
+                        "trim-hidden",
+                        "最小化时释放封面",
+                        "隐藏到托盘时也会释放，恢复窗口后从磁盘重新加载。",
+                        self.library.settings.trim_hidden,
+                        cx,
+                        |s, on, _| s.library.settings.trim_hidden = on,
+                    )),
             )
             .child(
                 block(I::Timer, "清理策略")
