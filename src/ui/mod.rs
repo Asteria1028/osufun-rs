@@ -613,7 +613,7 @@ impl Render for Studio {
         } else if self.tab == Tab::Settings {
             self.settings_center(width, height, cx)
         } else if self.tab == Tab::Downloads {
-            self.queue(pane, cx)
+            self.queue(pane, width, cx)
         } else if self.tab == Tab::Profile {
             self.dashboard_view(width, height, cx)
         } else if self.tab == Tab::Speed {

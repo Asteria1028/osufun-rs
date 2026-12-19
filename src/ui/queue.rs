@@ -583,7 +583,7 @@ impl Studio {
             ))
     }
 
-    pub(super) fn queue(&self, pane: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn queue(&self, pane: f32, width: f32, cx: &mut Context<Self>) -> Div {
         let jobs = &self.library.jobs;
         let done = jobs.iter().filter(|j| j.status == Status::Done).count();
         let can_import = jobs
@@ -603,17 +603,29 @@ impl Studio {
                 .px(px(24.))
                 .gap(px(10.))
                 .flex_shrink_0()
-                .child(strong("下载队列", 21., INK))
-                .child(text(
-                    if skipped > 0 {
-                        format!("已完成 {done} · 已跳过 {skipped}")
-                    } else {
-                        format!("{done} / {} 已完成", jobs.len())
-                    },
-                    13.,
-                    MUTED,
-                ))
-                .child(space())
+                .child(
+                    row()
+                        .min_w_0()
+                        .flex_1()
+                        .gap(px(10.))
+                        .when(width - pane < 650., |r| {
+                            r.flex_col().items_start().gap(px(2.))
+                        })
+                        .child(strong("下载队列", 21., INK).flex_shrink_0())
+                        .child(
+                            text(
+                                if skipped > 0 {
+                                    format!("已完成 {done} · 已跳过 {skipped}")
+                                } else {
+                                    format!("{done} / {} 已完成", jobs.len())
+                                },
+                                13.,
+                                MUTED,
+                            )
+                            .min_w_0()
+                            .truncate(),
+                        ),
+                )
                 .when(failed > 0, |bar| {
                     bar.child(
                         action("retry-all", I::RotateCw, "全部重试", false).on_click(cx.listener(

@@ -69,11 +69,11 @@ impl Studio {
         let d = &self.dashboard;
         row()
             .flex_shrink_0()
-            .gap(px(8.))
+            .gap(px(if narrow { 5. } else { 8. }))
             .h(px(36.))
-            .child(icon(I::CircleUser, 22., ACCENT))
+            .when(!narrow, |r| r.child(icon(I::CircleUser, 22., ACCENT)))
             .child(strong("个人数据", if narrow { 18. } else { 21. }, INK))
-            .child(divider().mx(px(5.)))
+            .when(!narrow, |r| r.child(divider().mx(px(5.))))
             .children(MODES.into_iter().enumerate().map(|(i, mode)| {
                 let on = d.mode as usize == i;
                 button(("profile-mode", i))
@@ -174,12 +174,12 @@ impl Studio {
                     })),
             )
             .child(
-                tool("refresh-profile", I::RefreshCw, "刷新资料与最近成绩").on_click(cx.listener(
-                    |s, _, w, cx| {
+                tool("refresh-profile", I::RefreshCw, "刷新资料与最近成绩")
+                    .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus, cx);
                         s.load_profile(cx)
-                    },
-                )),
+                    }))
+                    .test_support(),
             )
     }
 
