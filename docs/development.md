@@ -17,7 +17,9 @@ cargo build --release --locked
 
 ## Linux x86_64
 
-使用稳定版 Rust 和 Cargo，图形界面需要支持 Vulkan 的 Wayland 或 X11 会话。[GPUI Kit 安装文档](https://github.com/longbridge/gpui-kit/blob/main/website/docs/installation.md)列出了图形后端的依赖。在 Ubuntu 上可执行以下命令。
+发布包的最低运行基线为 glibc 2.35 和 OpenSSL 3。已用 Ubuntu 22.04 和 Debian 12 验证图形窗口，Ubuntu 20.04 的默认库版本不满足要求。版本号指用户空间库，发行版和内核的版本号不能代替这些依赖。实际运行还需要支持 Vulkan 的驱动和 Wayland 或 X11 会话。
+
+使用稳定版 Rust 和 Cargo。[GPUI Kit 安装文档](https://github.com/longbridge/gpui-kit/blob/main/website/docs/installation.md)列出了图形后端的依赖。在 Ubuntu 22.04 及以上版本可执行以下命令。
 
 ```bash
 sudo apt-get update
@@ -33,7 +35,18 @@ cargo run --locked
 
 `cargo test --locked --features ui-tests` 在内存窗口运行。测试真实导入时，仅在独立 Linux 测试账号或隔离的 HOME 下使用空曲库，将测试用游戏放到 `~/Applications/osu.AppImage`，运行 `OSUFUN_TEST_LINUX_IMPORT=873811,1,3 cargo test --locked linux_import_round_trip -- --ignored --nocapture`。该测试会下载三套谱面、启动客户端并轮询测试曲库，需有图形会话。另设 `OSUFUN_TEST_FLATPAK=1` 可在安装了用户级 Flatpak 的独立账号中验证沙箱导入。
 
-## 打包
+## GitHub Actions 发布
+
+[Desktop packages](https://github.com/Asteria1028/osufun-rs/actions/workflows/release.yml) 统一生成 Windows 和 Linux 的 x86_64 发布包。手动运行工作流，或将打包脚本改动推送到 `main`，只会生成用于验证的 Actions 产物。
+
+1. 确定新版本后更新 `Cargo.toml`、`Cargo.lock` 和同版本的玩家使用说明，提交并等待桌面检查通过。
+2. 在确认发布的提交上创建并推送与清单一致的 `vX.Y.Z` 标签。仅标签推送会触发 GitHub Release。手动运行和普通分支推送均不会发布。
+3. Windows 生成使用相同静态链接程序的安装包和 ZIP，并测试安装、升级和卸载。Linux 在 Ubuntu 22.04 容器生成 AppImage、DEB 和 tar.gz，检查 glibc 依赖、窗口启动和四模式官方计算。两个任务都要求编入官方计算及曲库管理适配器。
+4. 汇总任务只接受五个预期文件，生成 `SHA256SUMS`。发布任务会重新验算，使用现有标签创建 Release，并附上五个文件与校验清单。失败时检查作业日志，避免覆盖已发布的同名版本。
+
+更新游戏参考版本时，同步核对 `tools/ci/fetch.py` 中官方 Release 的资产名和 SHA-256。游戏文件仅用于编译和测试，发布包不携带这些程序集。
+
+## 本地打包
 
 在 Windows x64 上使用 PowerShell 7 运行 `./tools/package.ps1` 可生成发布 ZIP。脚本会重新映射编译路径、汇总依赖许可信息，并校验压缩包中的每个文件。打包输出位于 `target/release`。
 

@@ -20,7 +20,7 @@
 
 ### Linux
 
-使用 x86_64 版及支持 Vulkan 的 Wayland 或 X11 会话。参见[构建与运行](development.md#linux-x86_64)。AppImage 需要执行权限，压缩包解压后运行 `AppRun`。打包时使用的系统库版本会影响兼容性，旧发行版可以在本机从源码构建。
+Linux 发布包面向 x86_64，要求 glibc 2.35 及以上、OpenSSL 3 和支持 Vulkan 的 Wayland 或 X11 会话。已验证 Ubuntu 22.04 和 Debian 12。Ubuntu 20.04 的默认运行库版本过低。参见[构建与运行](development.md#linux-x86_64)。AppImage 需要执行权限，压缩包解压后运行 `AppRun`。打包时使用的系统库版本会影响兼容性，旧发行版可以在本机从源码构建。
 
 在「设置中心 → osu!lazer」选择客户端。AppImage 建议放在 `~/Applications/osu.AppImage`，也可以手动指定。若同时装有两种客户端，点「使用 Flatpak」可指定 `sh.ppy.osu`。自动导入通过客户端启动参数交付下载文件，Flatpak 使用[文件转交](https://docs.flatpak.org/en/latest/flatpak-command-reference.html)访问沙箱外的谱面，需要桌面门户正常运行。
 
