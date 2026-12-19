@@ -323,6 +323,15 @@ impl Studio {
                     "确认清理",
                 )
             }
+            Confirm::RemoveMaps => self.cleanup.confirmation(),
+            Confirm::UndoMaps => (
+                "撤销上次删除？".into(),
+                format!(
+                    "将恢复上次标记的 {} 套谱面。若游戏已经更改曲库，将停止恢复以保护新数据。",
+                    self.cleanup.undo.as_ref().map_or(0, |u| u.count)
+                ),
+                "确认撤销",
+            ),
             Confirm::Forget => {
                 if self.library.catalog.vault {
                     (
@@ -559,7 +568,7 @@ impl Studio {
                         div().flex_1().rounded_full().h(px(5.+wave*if short{38.}else{63.}))
                             .bg(rgb(if i%11<6{ACCENT}else{LILAC})).opacity(0.55+wave*0.44)
                     })))
-                    .child(row().gap(px(7.)).child(icon(I::ShieldCheck,15.,MINT)).child(text("只读访问曲库 · 无需游戏密码",12.,MINT))))
+                    .child(row().gap(px(7.)).child(icon(I::ShieldCheck,15.,MINT)).child(text("清理前需确认 · 无需游戏密码",12.,MINT))))
                 .child(self.health_card(short,cx)))
             .child(row().gap(px(10.)).child(text("缺少可选组件也能开始。稍后可在设置中补充。",13.,MUTED).flex_1())
                 .child(action("guide-settings",I::SlidersHorizontal,"修改配置",false).h(px(42.))
@@ -1176,7 +1185,7 @@ impl Studio {
                 .child(external("updates","查看发布版本",concat!(env!("CARGO_PKG_REPOSITORY"),"/releases")))
                 .child(external("issues","反馈问题",concat!(env!("CARGO_PKG_REPOSITORY"),"/issues")))))
         .child(block(I::ShieldCheck,"数据与隐私")
-            .child(text("本机成绩和曲库只读访问，不会从本工具上传游戏成绩。合并与官网模式会向 osu! 官网查询公开玩家资料。PP 仅供参考。",13.,MUTED))
+            .child(text("查重和成绩分析只读访问曲库。仅在你确认清理或撤销后更新本地曲库。游戏成绩不会上传，官网查询仅获取公开玩家资料。",13.,MUTED))
             .child(text("谱面与封面使用 Sayobot，下载包也可使用 osu.direct。API v2 凭据只用于官网授权，按日期补图和测试配置使用公开读取权限。",13.,MUTED))
             .child(text("设置与下载历史默认保存到 %APPDATA%\\osuFun，缓存保存在 %LOCALAPPDATA%\\osuFun\\cache。",13.,MUTED)))
         .child(block(I::Info,"运行诊断")

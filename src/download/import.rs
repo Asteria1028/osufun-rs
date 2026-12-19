@@ -39,7 +39,7 @@ pub type ImportResults = HashMap<PathBuf, Result<(), String>>;
 impl Job {
     // lazer may remove the source archive after import. This also recovers
     // entries that older versions marked as missing without checking the SID.
-    pub(super) fn check_download_on_load(&mut self) {
+    pub(crate) fn check_download_on_load(&mut self) {
         if self.status == Status::Done
             || matches!(&self.status, Status::Failed(reason) if reason == MISSING_PACKAGE)
         {

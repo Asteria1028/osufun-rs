@@ -1,3 +1,4 @@
+mod cleanup;
 mod dashboard;
 mod detail;
 mod library;
@@ -326,6 +327,7 @@ impl Studio {
             (Tab::Downloads, I::Download, "下载队列"),
             (Tab::Profile, I::UserRound, "个人数据"),
             (Tab::Speed, I::Keyboard, "手速测试"),
+            (Tab::Cleanup, I::HardDrive, "曲库清理"),
         ];
         for (index, (tab, i, label)) in tabs.into_iter().enumerate() {
             if index == 0 || index == 3 {
@@ -455,9 +457,24 @@ impl Studio {
             .px(px(12.))
             .gap(px(6.))
             .child(icon(I::Search, 16., MUTED))
+            .when(self.tab == Tab::Cleanup, |r| {
+                r.child(
+                    strong("本机", 11., ACCENT)
+                        .bg(rgb(SOFT))
+                        .rounded(px(5.))
+                        .px(px(5.))
+                        .py(px(2.)),
+                )
+            })
             .child(
                 div().flex_1().min_w_0().child(
-                    Input::new(&self.search).appearance(false).cleanable(true),
+                    Input::new(if self.tab == Tab::Cleanup {
+                        &self.cleanup.search
+                    } else {
+                        &self.search
+                    })
+                    .appearance(false)
+                    .cleanable(true),
                 ),
             )
             .when(width >= 930., |el| {
@@ -610,6 +627,8 @@ impl Render for Studio {
             self.viewer(pane, cx)
         } else if self.tab == Tab::Welcome {
             self.guide(width, height, cx)
+        } else if self.tab == Tab::Cleanup {
+            self.cleanup_page(pane, width, cx)
         } else if self.tab == Tab::Settings {
             self.settings_center(width, height, cx)
         } else if self.tab == Tab::Downloads {
@@ -661,6 +680,17 @@ impl Render for Studio {
                         0,
                     )),
             )
+            .when(self.cleanup.writing, |el| {
+                el.child(
+                    div()
+                        .id("library-busy")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(rgba(0x060713dd))
+                        .child(loading("正在验证并更新曲库，请勿启动游戏…")),
+                )
+            })
             .when_some(self.hub.confirmed, |el, confirm| {
                 el.child(fade("confirm-dialog", self.settings_dialog(confirm, cx)))
             })

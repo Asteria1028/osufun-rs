@@ -44,6 +44,8 @@ pub enum Confirm {
     Clean(Clean, SystemTime),
     Reset(Section),
     Forget,
+    RemoveMaps,
+    UndoMaps,
 }
 #[derive(Clone, Copy)]
 pub enum Binding {
@@ -279,6 +281,8 @@ impl Studio {
             Some(Confirm::Clean(action, now)) => self.refresh_cache(Some((action, now)), cx),
             Some(Confirm::Reset(section)) => self.restore_section(section, w, cx),
             Some(Confirm::Forget) => self.change_key(false, w, cx),
+            Some(Confirm::RemoveMaps) => self.change_library(false, cx),
+            Some(Confirm::UndoMaps) => self.change_library(true, cx),
             None => {}
         }
         cx.notify()
@@ -489,7 +493,12 @@ impl Studio {
             return false;
         };
         if i == 0 {
-            self.search.update(cx, |s, cx| s.focus(win, cx))
+            let search = if self.tab == Tab::Cleanup {
+                &self.cleanup.search
+            } else {
+                &self.search
+            };
+            search.update(cx, |s, cx| s.focus(win, cx))
         } else {
             win.focus(&self.focus, cx);
             if i <= Tab::PAGES.len() {

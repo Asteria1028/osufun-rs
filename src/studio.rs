@@ -1,4 +1,5 @@
 mod bulk;
+mod cleanup;
 mod dashboard;
 mod discovery;
 mod settings;
@@ -39,6 +40,7 @@ pub enum Tab {
     Speed,
     Settings,
     Welcome,
+    Cleanup,
 }
 impl Tab {
     pub const PAGES: [Self; 5] = [
@@ -82,6 +84,7 @@ pub struct Studio {
     pub batch: Entity<TextareaState>,
     pub bulk: Bulk,
     pub dashboard: Dashboard,
+    pub cleanup: cleanup::Cleanup,
     pub tap: crate::tapping::Tapping,
     pub speed_scroll: ScrollHandle,
     pub focus: FocusHandle,
@@ -171,6 +174,9 @@ impl Studio {
             &search,
             window,
             |s, entity, event: &InputEvent, window, cx| {
+                if s.cleanup.writing || s.hub.confirmed.is_some() {
+                    return;
+                }
                 let text = entity.read(cx).value().trim().to_owned();
                 if matches!(event, InputEvent::PressEnter { .. })
                     || (matches!(event, InputEvent::Change)
@@ -245,6 +251,7 @@ impl Studio {
         let mut studio = Self {
             tab: Tab::Welcome,
             hub: Hub::new(window, cx),
+            cleanup: cleanup::Cleanup::new(window, cx),
             search,
             batch,
             focus,
@@ -340,6 +347,9 @@ impl Studio {
     }
 
     pub fn navigate(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.cleanup.writing {
+            return;
+        }
         let changed = self.tab != tab;
         if changed {
             self.feed.selecting_range = None;
@@ -387,6 +397,7 @@ impl Studio {
                 }
                 Tab::Discover => self.restore_discovery(cx),
                 Tab::Favorites => self.update_favorite_selection(cx),
+                Tab::Cleanup => self.scan_library(cx),
                 Tab::Profile if self.dashboard.stale() => self.load_profile(cx),
                 Tab::Profile | Tab::Speed | Tab::Downloads | Tab::Welcome | Tab::Settings => {}
             }
@@ -750,6 +761,10 @@ impl Studio {
         }
     }
     pub fn on_key(&mut self, ev: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
+        if self.cleanup.writing {
+            cx.stop_propagation();
+            return;
+        }
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
         if self.hub.confirmed.is_some() {
