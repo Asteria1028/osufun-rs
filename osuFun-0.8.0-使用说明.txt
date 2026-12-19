@@ -1,9 +1,9 @@
-osu!fun v0.7.0　｜　玩家使用说明
+osu!fun v0.8.0　｜　玩家使用说明
 Windows x64 · 面向 osu!lazer 的第三方工具
 
 第一次使用
 
-建议使用 64 位 Windows 10 或 11。双击 osufun-0.7.0-windows-x64-setup.exe 按向导安装，默认安装到当前用户的 %LOCALAPPDATA%\Programs\osuFun。可以从开始菜单启动，也可在安装时选择创建桌面快捷方式。使用免安装 ZIP 时请解压后运行 osufun.exe。
+建议使用 64 位 Windows 10 或 11。双击 osufun-0.8.0-windows-x64-setup.exe 按向导安装，默认安装到当前用户的 %LOCALAPPDATA%\Programs\osuFun。可以从开始菜单启动，也可在安装时选择创建桌面快捷方式。使用免安装 ZIP 时请解压后运行 osufun.exe。
 
 更新前请完全退出 osu!fun，包括系统托盘中的程序。重新运行安装包即可升级或修复。可在 Windows「设置 → 应用 → 已安装的应用」中卸载，保留设置、收藏、缓存和下载的谱面。
 
@@ -24,9 +24,13 @@ Windows x64 · 面向 osu!lazer 的第三方工具
 
 批量下载默认跳过曲库已有的谱面集。关闭查重后可以不读取曲库，可能重复下载。单张下载可单独保留一份。自动导入默认关闭，开启后单张下载完成即提交，批量分组提交。游戏可能启动并移走已导入的 .osz。如需保留原包，先备份再手动导入。
 
-只有按上架日期补图需要 osu! API 凭据。在「设置中心 → 账号与数据」查看 API 版本。若显示 API v2，点击「管理 OAuth 应用」，将自己的 Client ID 和 Client Secret 填入后点「保存到系统」，再点「测试配置」。也可关联含 client_id 和 client_secret 的 download_config.json。若显示 API v1，请使用旧版个人 API Key。两个版本的凭据无法互换。
+只有按上架日期补图需要 osu! API v2 凭据。请打开「设置中心 → 账号与数据」，点击「管理 OAuth 应用」，将自己的 Client ID 和 Client Secret 填入后点「保存到系统」，再点「测试配置」。也可关联含 client_id 和 client_secret 的 download_config.json。旧版 API Key 无法沿用。
 
 不要分享真实密钥或配置文件。建议先点「仅检查」确认数量。没有凭据也可以批量选择或按 ID 和链接下载。
+
+谱面预览
+
+切换 Mods 后，右侧显示原始星级与当前星级，难度列表也会更新。≈ 表示 Rust 估算。部分 Mods 可能不改变星级。可在「设置中心 → 通用设置」关闭界面动画。
 
 个人数据与表现分
 
