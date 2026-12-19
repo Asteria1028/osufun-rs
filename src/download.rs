@@ -29,3 +29,18 @@ impl Package {
         dir.join(format!("{sid} - {}.osz", self.slug()))
     }
 }
+
+fn portable() -> Option<PathBuf> {
+    std::env::var_os("OSUFUN_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+pub fn cache_dir() -> PathBuf {
+    if let Some(home) = portable() {
+        return home.join("cache");
+    }
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("osuFun")
+        .join("cache")
+}

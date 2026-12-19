@@ -1,5 +1,6 @@
 //! Resolve the actual storage root and read snapshots of lazer's Realm.
 //! No Realm runtime, lock files, migration, mmap, or writes to game storage.
+pub mod scores;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
