@@ -13,6 +13,8 @@ mod profile;
 mod studio;
 mod tapping;
 mod ui;
+#[cfg(all(test, feature = "ui-tests"))]
+mod ui_tests;
 
 use gpui_kit::{
     assets::AllAssets,
