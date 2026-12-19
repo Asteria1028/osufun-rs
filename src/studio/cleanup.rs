@@ -16,6 +16,7 @@ pub struct Cleanup {
     pub advanced: bool,
     pub measuring: bool,
     pub scanning: bool,
+    scan_cancel: Arc<AtomicBool>,
     pub writing: bool,
     pub error: Option<String>,
     pub undo: Option<Arc<Undo>>,
@@ -56,10 +57,26 @@ impl Cleanup {
             advanced: false,
             measuring: false,
             scanning: false,
+            scan_cancel: Default::default(),
             writing: false,
             error: None,
             undo: None,
         }
+    }
+
+    /// Leave filters and the independent undo backup intact. Resuming this
+    /// page always takes a fresh snapshot of the current library.
+    pub(super) fn leave(&mut self) {
+        self.scan_cancel.store(true, Ordering::Relaxed);
+        self.scanning = false;
+        self.measuring = false;
+        self.snapshot = None;
+        self.selected = HashSet::new();
+        self.favorites = HashSet::new();
+        self.rows = Vec::new();
+        self.protected = 0;
+        self.list = UniformListScrollHandle::new();
+        self.error = None;
     }
 
     pub fn refilter(&mut self) {
@@ -155,17 +172,23 @@ impl Studio {
         }
         let location = self.location();
         self.cleanup.scanning = true;
+        self.cleanup.scan_cancel = Default::default();
+        let cancel = self.cleanup.scan_cancel.clone();
         let measure = self.cleanup.filter.size != 0;
         self.cleanup.measuring = measure;
         self.cleanup.error = None;
         self.cleanup.snapshot = None;
         self.cleanup.refilter();
         cx.spawn(async move |view, cx| {
+            let stop = cancel.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { cleanup::scan(location, measure) })
+                .spawn(async move { cleanup::scan(location, measure, &stop) })
                 .await;
             let _ = view.update(cx, |s, cx| {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
                 s.cleanup.scanning = false;
                 s.cleanup.measuring = false;
                 if !measure && s.tab == Tab::Cleanup && s.cleanup.filter.size != 0 && result.is_ok()

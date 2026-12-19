@@ -129,19 +129,26 @@ internal static class Program
     static void Run()
     {
         var request = JsonSerializer.Deserialize<Request>(Console.In.ReadToEnd()) ?? throw new InvalidDataException();
-        if (request.ids.Length == 0)
+        // A measurement request never writes. With IDs, only recheck the
+        // selected sets in the validated working copy before a separate apply.
+        if (request.ids.Length == 0 || request.measure)
         {
             using var realm = Realm.GetInstance(Config(true));
             var protection = new Protection(realm);
+            using var output = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false), 65536);
+            IEnumerable<BeatmapSetInfo> sets = request.ids.Length == 0
+                ? realm.All<BeatmapSetInfo>()
+                : request.ids.Select(id => realm.Find<BeatmapSetInfo>(id) ?? throw new InvalidDataException("Missing beatmap set"));
             int total = 0;
-            var entries = new List<Entry>();
-            foreach (var set in realm.All<BeatmapSetInfo>())
+            foreach (var set in sets)
             {
                 if (set.DeletePending) continue;
                 total++;
-                if (protection.Describe(set, request.measure) is { } entry) entries.Add(entry);
+                if (protection.Describe(set, request.measure) is { } entry)
+                    output.WriteLine(JsonSerializer.Serialize(entry));
             }
-            JsonSerializer.Serialize(Console.OpenStandardOutput(), new { total, entries });
+            // Count trailer distinguishes a complete scan from truncated output.
+            output.WriteLine(total);
             return;
         }
 

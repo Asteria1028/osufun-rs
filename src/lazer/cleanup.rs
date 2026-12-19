@@ -25,8 +25,6 @@ pub struct Entry {
     pub keys: u8,
     pub video: bool,
     pub storyboard: bool,
-    #[cfg(lazer_library)]
-    pub files: Option<Vec<String>>,
     #[serde(skip)]
     pub bytes: Option<u64>,
     pub length: f64,
@@ -37,16 +35,13 @@ pub struct Entry {
     pub search: String,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Default)]
 pub struct Snapshot {
     pub total: usize,
-    #[serde(skip)]
     pub measured: bool,
     pub entries: Vec<Entry>,
-    #[serde(skip)]
     #[cfg(lazer_library)]
     pub root: std::path::PathBuf,
-    #[serde(skip)]
     #[cfg(lazer_library)]
     digest: [u8; 32],
 }
@@ -287,7 +282,7 @@ pub use storage::{apply, scan, undo};
 mod unavailable {
     use super::*;
     const UNAVAILABLE: &str = "当前构建缺少曲库管理组件，请使用包含该组件的 Windows 版本";
-    pub fn scan(_: Location, _: bool) -> Result<Snapshot> {
+    pub fn scan(_: Location, _: bool, _: &std::sync::atomic::AtomicBool) -> Result<Snapshot> {
         anyhow::bail!(UNAVAILABLE)
     }
     pub fn apply(_: Location, plan: Plan) -> Result<Undo> {

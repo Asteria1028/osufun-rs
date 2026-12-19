@@ -128,6 +128,7 @@ pub struct Studio {
 impl Drop for Studio {
     fn drop(&mut self) {
         self.rating_cancel.store(true, Ordering::Relaxed);
+        self.cleanup.leave();
         // Receiver lives on the UI executor. Close before dropping the
         // worker-side senders, even during full application teardown.
         self.tx.close();
@@ -185,6 +186,9 @@ impl Studio {
                         && !s.query.text.is_empty())
                 {
                     s.close_preview();
+                    if s.tab == Tab::Cleanup {
+                        s.cleanup.leave()
+                    }
                     s.tab = Tab::Discover;
                     s.query.text = text;
                     if api::parse_sid(&s.query.text).is_some() {
@@ -349,6 +353,9 @@ impl Studio {
         }
         let changed = self.tab != tab;
         if changed {
+            if self.tab == Tab::Cleanup {
+                self.cleanup.leave()
+            }
             self.covers.cancel_pending();
             self.feed.selecting_range = None;
             self.tap.unfocus();

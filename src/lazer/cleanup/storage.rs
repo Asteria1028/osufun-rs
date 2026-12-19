@@ -3,13 +3,14 @@ use anyhow::bail;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -88,11 +89,12 @@ fn require_closed() -> Result<()> {
     Ok(())
 }
 
-fn worker<T: serde::de::DeserializeOwned>(
+fn worker(
     location: &Location,
     staging: &Path,
     request: serde_json::Value,
-) -> Result<T> {
+    cancel: Option<&AtomicBool>,
+) -> Result<BufReader<File>> {
     let game = location
         .exe
         .as_deref()
@@ -115,7 +117,7 @@ fn worker<T: serde::de::DeserializeOwned>(
         include_bytes!(concat!(env!("OUT_DIR"), "/LazerLibrary.runtimeconfig.json")),
     )?;
     let input = tools.path().join("input.json");
-    let output = tools.path().join("output.json");
+    let mut output = tempfile::tempfile()?;
     fs::write(&input, serde_json::to_vec(&request)?)?;
     let mut process = Command::new(host)
         .arg(dll)
@@ -124,7 +126,7 @@ fn worker<T: serde::de::DeserializeOwned>(
         .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
         .creation_flags(0x08000000)
         .stdin(File::open(input)?)
-        .stdout(File::create(&output)?)
+        .stdout(output.try_clone()?)
         .stderr(Stdio::null())
         .spawn()
         .context("曲库管理需要 .NET 10 x64 运行时")?;
@@ -137,6 +139,11 @@ fn worker<T: serde::de::DeserializeOwned>(
             );
             break;
         }
+        if cancel.is_some_and(|v| v.load(Ordering::Relaxed)) {
+            let _ = process.kill();
+            let _ = process.wait();
+            bail!("已取消曲库扫描");
+        }
         if start.elapsed() > Duration::from_secs(180) {
             let _ = process.kill();
             let _ = process.wait();
@@ -144,16 +151,60 @@ fn worker<T: serde::de::DeserializeOwned>(
         }
         thread::sleep(Duration::from_millis(40));
     }
-    serde_json::from_slice(&fs::read(output)?).context("无法验证曲库处理结果")
+    output.rewind()?;
+    Ok(BufReader::new(output))
+}
+
+// Only one set's resource list is live at a time, even for large libraries.
+#[derive(Deserialize)]
+struct ScanRow {
+    #[serde(flatten)]
+    entry: Entry,
+    files: Option<Vec<String>>,
+}
+
+fn read_scan(
+    mut input: impl BufRead,
+    mut consume: impl FnMut(ScanRow) -> Result<()>,
+) -> Result<usize> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        ensure!(input.read_until(b'\n', &mut line)? > 0, "曲库扫描未完成");
+        if line.first() == Some(&b'{') {
+            consume(serde_json::from_slice(&line).context("无法解析谱面集")?)?;
+        } else {
+            let total = serde_json::from_slice(&line).context("无法验证曲库数量")?;
+            ensure!(input.fill_buf()?.is_empty(), "曲库扫描数据异常");
+            return Ok(total);
+        }
+    }
+}
+
+type Lengths = std::collections::HashMap<[u8; 32], u64>;
+fn file_id(name: &str) -> Option<[u8; 32]> {
+    if name.len() != 64 {
+        return None;
+    }
+    let mut id = [0; 32];
+    for (byte, pair) in id.iter_mut().zip(name.as_bytes().as_chunks::<2>().0) {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        *byte = (high * 16 + low) as u8;
+    }
+    Some(id)
 }
 
 // Only read metadata for hashes from the snapshot. Never trust a map's
 // resource filename as a path. A missing asset makes the set's size unknown.
-fn resource_lengths(root: &Path) -> std::collections::HashMap<String, u64> {
+fn resource_lengths(root: &Path, cancel: &AtomicBool) -> Lengths {
     // Win32 directory enumeration already supplies file sizes. Read each of
     // the 256 hash buckets once instead of opening every individual asset.
     let mut sizes = std::collections::HashMap::new();
     for bucket in 0..=255 {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let prefix = format!("{bucket:02x}");
         let path = root.join("files").join(&prefix[..1]).join(&prefix);
         let Ok(entries) = fs::read_dir(path) else {
@@ -166,30 +217,27 @@ fn resource_lengths(root: &Path) -> std::collections::HashMap<String, u64> {
             if name.len() != 64 || !name.starts_with(&prefix) {
                 continue;
             }
-            if let Ok(meta) = item.metadata()
+            if let Some(id) = file_id(&name)
+                && let Ok(meta) = item.metadata()
                 && meta.is_file()
                 && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
             {
-                sizes.insert(name, meta.len());
+                sizes.insert(id, meta.len());
             }
         }
     }
     sizes
 }
 
-fn set_bytes(
-    root: &Path,
-    entry: &Entry,
-    cache: Option<&std::collections::HashMap<String, u64>>,
-) -> Option<u64> {
-    let files = entry.files.as_ref().filter(|v| !v.is_empty())?;
+fn set_bytes(root: &Path, files: &[String], cache: Option<&Lengths>) -> Option<u64> {
+    if files.is_empty() {
+        return None;
+    }
     let mut total = 0u64;
     for hash in files {
-        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
+        let id = file_id(hash)?;
         if let Some(cache) = cache {
-            total = total.checked_add(*cache.get(hash)?)?;
+            total = total.checked_add(*cache.get(&id)?)?;
             continue;
         }
         let file = root
@@ -206,39 +254,50 @@ fn set_bytes(
     Some(total)
 }
 
-pub fn scan(location: Location, measure: bool) -> Result<Snapshot> {
+pub fn scan(location: Location, measure: bool, cancel: &AtomicBool) -> Result<Snapshot> {
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消曲库扫描");
     let root = location.resolve()?.canonicalize()?;
     let db = database(&root)?;
     let scratch = tempfile::tempdir()?;
     let copy = scratch.path().join("snapshot.realm");
     fs::copy(&db, &copy).context("复制数据库失败，请检查临时目录可用空间")?;
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消曲库扫描");
     let stamp = digest(&copy)?;
     ensure!(stamp == digest(&db)?, "扫描时曲库发生变化，请重新扫描");
-    let mut snapshot: Snapshot = worker(
+    let rows = worker(
         &location,
         scratch.path(),
         serde_json::json!({"ids":[],"measure":measure}),
+        Some(cancel),
     )?;
-    let mut ids = HashSet::new();
-    ensure!(
-        snapshot.total >= snapshot.entries.len()
-            && snapshot.entries.iter().all(|e| ids.insert(&e.id)),
-        "曲库数据不一致"
-    );
-    snapshot.root = root;
-    snapshot.digest = stamp;
-    snapshot.measured = measure;
-    let sizes = measure.then(|| resource_lengths(&snapshot.root));
-    for entry in &mut snapshot.entries {
-        if measure {
-            entry.bytes = set_bytes(&snapshot.root, entry, sizes.as_ref());
+    let sizes = measure.then(|| resource_lengths(&root, cancel));
+    let mut entries = Vec::new();
+    let total = read_scan(rows, |ScanRow { mut entry, files }| {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消曲库扫描");
+        if let Some(hashes) = files {
+            entry.bytes = set_bytes(&root, &hashes, sizes.as_ref());
         }
         entry.search = format!(
             "{} {} {} {}",
             entry.sid, entry.title, entry.artist, entry.mapper
         )
         .to_lowercase();
-    }
+        entries.push(entry);
+        Ok(())
+    })?;
+    drop(sizes);
+    let mut ids = HashSet::new();
+    ensure!(
+        total >= entries.len() && entries.iter().all(|e| ids.insert(&e.id)),
+        "曲库数据不一致"
+    );
+    let mut snapshot = Snapshot {
+        total,
+        entries,
+        measured: measure,
+        root,
+        digest: stamp,
+    };
     snapshot
         .entries
         .sort_by(|a, b| a.stars.total_cmp(&b.stars).then(a.sid.cmp(&b.sid)));
@@ -297,15 +356,6 @@ pub fn apply(location: Location, plan: Plan) -> Result<Undo> {
     require_closed()?;
     let root = location.resolve()?.canonicalize()?;
     ensure!(plan.scan.root == root, "曲库位置已变更，请重新扫描");
-    if plan.filter.size != 0 {
-        for &i in &plan.selected {
-            let entry = &plan.scan.entries[i];
-            ensure!(
-                entry.bytes.is_some() && set_bytes(&root, entry, None) == entry.bytes,
-                "谱面文件已改变，请重新扫描后再确认"
-            );
-        }
-    }
     let db = database(&root)?;
     let folder = tempfile::Builder::new()
         .prefix(".osufun-undo-")
@@ -323,13 +373,41 @@ pub fn apply(location: Location, plan: Plan) -> Result<Undo> {
         .iter()
         .map(|&i| &plan.scan.entries[i].id)
         .collect();
-    let count: usize = worker(
+    if plan.filter.size != 0 {
+        let rows = worker(
+            &location,
+            folder.path(),
+            serde_json::json!({"ids":ids,"measure":true}),
+            None,
+        )?;
+        let mut expected = plan.selected.iter().map(|&i| &plan.scan.entries[i]);
+        let total = read_scan(rows, |row| {
+            let entry = expected.next().context("选中的谱面集已改变")?;
+            ensure!(
+                row.entry.id == entry.id
+                    && entry.bytes.is_some()
+                    && row
+                        .files
+                        .as_deref()
+                        .and_then(|files| set_bytes(&root, files, None))
+                        == entry.bytes,
+                "谱面文件已改变，请重新扫描后再确认"
+            );
+            Ok(())
+        })?;
+        ensure!(
+            expected.next().is_none() && total == ids.len(),
+            "选中的谱面集已改变，请重新扫描"
+        );
+    }
+    let count: usize = serde_json::from_reader(worker(
         &location,
         folder.path(),
         serde_json::json!({
             "ids":ids,"keep_scores":plan.filter.keep_scores,"keep_collections":plan.filter.keep_collections
         }),
-    )?;
+        None,
+    )?)?;
     ensure!(count == ids.len(), "实际变更数和确认数量不符，原库未更改");
     let after = digest(&work)?;
     ensure!(after != plan.scan.digest, "未检测到预期的曲库变更");
@@ -362,25 +440,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scan_rejects_truncated_or_trailing_responses() {
+        assert_eq!(read_scan(&b"0\n"[..], |_| Ok(())).unwrap(), 0);
+        for bytes in [&b""[..], b"0\n1\n", b"{\"id\":42", b"{}\n"] {
+            assert!(read_scan(bytes, |_| Ok(())).is_err());
+        }
+    }
+    #[test]
     fn size_uses_only_verified_resource_paths() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let hash = "a".repeat(64);
         let dir = temp.path().join("files/a/aa");
         fs::create_dir_all(&dir)?;
         fs::write(dir.join(&hash), b"test")?;
-        let mut entry = Entry {
-            files: Some(vec![hash]),
-            ..Default::default()
-        };
-        assert_eq!(set_bytes(temp.path(), &entry, None), Some(4));
+        let bytes = |files: &[String]| set_bytes(temp.path(), files, None);
+        assert_eq!(bytes(std::slice::from_ref(&hash)), Some(4));
         assert_eq!(
-            set_bytes(temp.path(), &entry, Some(&resource_lengths(temp.path()))),
+            set_bytes(
+                temp.path(),
+                &[hash],
+                Some(&resource_lengths(temp.path(), &AtomicBool::new(false)))
+            ),
             Some(4)
         );
-        entry.files = Some(vec!["../client.realm".into()]);
-        assert_eq!(set_bytes(temp.path(), &entry, None), None);
-        entry.files = Some(vec!["b".repeat(64)]);
-        assert_eq!(set_bytes(temp.path(), &entry, None), None);
+        assert_eq!(bytes(&["../client.realm".into()]), None);
+        assert_eq!(bytes(&["b".repeat(64)]), None);
+        assert_eq!(bytes(&["!".repeat(64)]), None);
+        assert_eq!(bytes(&[]), None);
         Ok(())
     }
 
@@ -394,7 +480,7 @@ mod tests {
         };
         let db = location.resolve()?.join("client.realm");
         let start = Instant::now();
-        let state = scan(location, true)?;
+        let state = scan(location, true, &AtomicBool::new(false))?;
         let known = state
             .entries
             .iter()
@@ -436,7 +522,7 @@ mod tests {
         let lock = temp.path().join("client.realm.lock");
         File::create(&lock)?;
         let old = digest(&db)?;
-        let scan1 = Arc::new(scan(location.clone(), false)?);
+        let scan1 = Arc::new(scan(location.clone(), false, &AtomicBool::new(false))?);
         let favorites = lib.favorites.iter().map(|m| m.sid).collect();
         let filter = Filter {
             history: 1,
@@ -464,7 +550,7 @@ mod tests {
             favorites: favorites.clone(),
         };
         let undo1 = apply(location.clone(), selection())?;
-        let scan2 = scan(location.clone(), false)?;
+        let scan2 = scan(location.clone(), false, &AtomicBool::new(false))?;
         assert_eq!(scan2.total + ids.len(), scan1.total);
         assert!(scan2.entries.iter().all(|e| !ids.contains(&e.id)));
         assert_eq!(scan2.entries.len() + ids.len(), scan1.entries.len());
@@ -473,9 +559,68 @@ mod tests {
         assert!(undo(location.clone(), &undo1).is_err());
         drop(busy);
         assert_eq!(digest(&db)?, scan2.digest);
-        undo(location, &undo1)?;
+        undo(location.clone(), &undo1)?;
         assert_eq!(old, digest(&db)?);
         println!("isolated removal, stale-scan refusal, locked-db refusal, byte-exact undo passed");
+
+        // Build file-size fixtures under the isolated root, never the real store.
+        let copy = tempfile::tempdir()?;
+        fs::copy(&db, copy.path().join("snapshot.realm"))?;
+        let output = worker(
+            &location,
+            copy.path(),
+            serde_json::json!({"ids":ids,"measure":true}),
+            None,
+        )?;
+        let mut changed = None;
+        let count = read_scan(output, |row| {
+            let files = row.files.context("missing resource list")?;
+            for (i, name) in files.iter().enumerate() {
+                ensure!(file_id(name).is_some(), "invalid resource id");
+                let dir = temp.path().join("files").join(&name[..1]).join(&name[..2]);
+                fs::create_dir_all(&dir)?;
+                let path = dir.join(name);
+                if !path.exists() {
+                    File::create(&path)?;
+                }
+                if i == 0 {
+                    File::options()
+                        .write(true)
+                        .open(&path)?
+                        .set_len(6 * 1024 * 1024)?;
+                    changed = Some(path);
+                }
+            }
+            Ok(())
+        })?;
+        assert_eq!(count, ids.len());
+        let measured = Arc::new(scan(location.clone(), true, &AtomicBool::new(false))?);
+        let checked = || Plan {
+            scan: measured.clone(),
+            filter: Filter {
+                size: 1,
+                ..filter.clone()
+            },
+            selected: measured
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| ids.contains(&e.id).then_some(i))
+                .collect(),
+            favorites: favorites.clone(),
+        };
+        assert_eq!(checked().selected.len(), ids.len());
+        checked().validate()?;
+        let path = changed.unwrap();
+        let resize = |n| File::options().write(true).open(&path)?.set_len(n);
+        resize(6 * 1024 * 1024 + 1)?;
+        assert!(apply(location.clone(), checked()).is_err());
+        assert_eq!(old, digest(&db)?);
+        resize(6 * 1024 * 1024)?;
+        let undo2 = apply(location.clone(), checked())?;
+        undo(location, &undo2)?;
+        assert_eq!(old, digest(&db)?);
+        println!("measured selection, changed resource refusal and undo passed");
         Ok(())
     }
 }

@@ -153,6 +153,14 @@ fn cleanup_preview_selection_and_cancel(cx: &mut TestAppContext) {
             assert!(view.read(cx).cleanup.selected.is_empty());
             assert_eq!(view.read(cx).cleanup.rows, vec![0]);
             view.update(cx, |s, cx| {
+                let old = std::sync::Arc::downgrade(s.cleanup.snapshot.as_ref().unwrap());
+                s.navigate(Tab::Downloads, cx);
+                assert!(old.upgrade().is_none());
+                assert!(
+                    s.cleanup.rows.is_empty()
+                        && s.cleanup.favorites.is_empty()
+                        && s.cleanup.selected.is_empty()
+                );
                 s.tab = Tab::Profile;
                 cx.notify();
             });
