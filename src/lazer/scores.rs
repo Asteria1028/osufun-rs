@@ -557,3 +557,152 @@ pub fn recent(
     }
     bail!("lazer 正在更新成绩，稍后自动重试")
 }
+
+#[cfg(test)]
+mod fixture;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    #[test]
+    #[ignore = "Check all four score modes using local files only"]
+    fn local_score_modes() {
+        let location = crate::lazer::Location::default();
+        let root = location.resolve().unwrap();
+        let prefs = crate::profile::detect(&location);
+        for mode in 0..4 {
+            let (_, local) = recent(&root, &prefs.name, mode, None).unwrap().unwrap();
+            assert!(
+                local
+                    .iter()
+                    .all(|p| p.ruleset_id == mode && p.local.is_some())
+            );
+            let cached = crate::profile::cached(&prefs.name, mode);
+            let merged = crate::profile::compose(
+                &prefs.name,
+                crate::profile::Source::Combined,
+                cached.as_ref(),
+                &local,
+            );
+            let online = cached.as_ref().map_or(0, |c| c.plays.len());
+            let duplicates = local.len() + online - merged.plays.len();
+            println!(
+                "mode {mode} • {} local, {online} cached website, {duplicates} matched",
+                local.len()
+            );
+            for (i, p) in merged.plays.iter().enumerate() {
+                if p.id == 0 {
+                    continue;
+                }
+                assert!(!merged.plays[..i].iter().any(|q| q.id == p.id));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Reads the installed lazer score table, without a website or game session"]
+    fn local_recent_scores() {
+        let location = crate::lazer::Location::default();
+        let root = location.resolve().unwrap();
+        let prefs = crate::profile::detect(&location);
+        let mode = prefs.mode.unwrap_or_default();
+        let (stamp, plays) = recent(&root, &prefs.name, mode, None).unwrap().unwrap();
+        assert!(
+            recent(&root, &prefs.name, mode, Some(&stamp))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            plays
+                .windows(2)
+                .all(|p| p[0].timestamp() >= p[1].timestamp())
+        );
+        println!(
+            "read {} local scores, {} without an online score ID",
+            plays.len(),
+            plays.iter().filter(|p| p.id == 0).count()
+        );
+        let lib = crate::download::Library::load().unwrap();
+        for p in plays
+            .iter()
+            .take(1)
+            .chain(plays.iter().filter(|p| p.id == 0).take(3))
+        {
+            let a = crate::performance::analyse_local(
+                p,
+                lib.lazer.as_deref(),
+                crate::preferences::Engine::Auto,
+            )
+            .unwrap();
+            println!(
+                "local background available = {}",
+                p.local.as_ref().unwrap().background().is_ok()
+            );
+            println!(
+                "{} online={} {} {} [{}] {} {} x{} • {} {:.2} PP / {:.2} FC / {:.2} SS",
+                p.time(),
+                p.id > 0,
+                p.beatmap.id,
+                p.beatmapset.title,
+                p.beatmap.version,
+                p.mods_text(),
+                p.total_score,
+                p.max_combo,
+                a.engine,
+                a.pp,
+                a.fc,
+                a.perfect
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "Opt-in check for a live save by the local client"]
+    fn local_live_refresh() {
+        let Ok(seconds) = std::env::var("OSUFUN_TEST_WATCH_SECONDS") else {
+            return;
+        };
+        let location = crate::lazer::Location::default();
+        let root = location.resolve().unwrap();
+        let prefs = crate::profile::detect(&location);
+        let mode = prefs.mode.unwrap_or_default();
+        let (mut stamp, plays) = recent(&root, &prefs.name, mode, None).unwrap().unwrap();
+        let start = std::time::Instant::now();
+        let timeout = Duration::from_secs(seconds.parse().unwrap());
+        let mut idle = 0;
+        while start.elapsed() < timeout {
+            std::thread::sleep(Duration::from_millis(
+                crate::preferences::Preferences::default().refresh_ms,
+            ));
+            let check = std::time::Instant::now();
+            let Some((next, updated)) = recent(&root, &prefs.name, mode, Some(&stamp)).unwrap()
+            else {
+                idle += 1;
+                continue;
+            };
+            stamp = next;
+            if let Some(p) = updated.first().filter(|new| {
+                plays
+                    .first()
+                    .is_none_or(|old| new.timestamp() > old.timestamp())
+            }) {
+                let elapsed = check.elapsed();
+                let lib = crate::download::Library::load().unwrap();
+                let a = crate::performance::analyse_local(
+                    p,
+                    lib.lazer.as_deref(),
+                    crate::preferences::Engine::Auto,
+                )
+                .unwrap();
+                assert!(a.pp.is_finite() && a.pp >= 0.);
+                println!(
+                    "New local score detected in {elapsed:?} after {idle} idle polls, {:.2} PP from {}",
+                    a.pp, a.engine
+                );
+                return;
+            }
+        }
+        println!("No new saved score within {timeout:?}, {idle} idle polls");
+    }
+}
