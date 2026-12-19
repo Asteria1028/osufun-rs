@@ -2,6 +2,7 @@ pub mod api;
 pub mod batch;
 pub mod download;
 pub mod lazer;
+pub mod performance;
 pub mod playfield;
 pub mod preferences;
 pub mod preview;
