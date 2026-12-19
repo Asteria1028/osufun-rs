@@ -2,11 +2,13 @@
 
 面向 osu!lazer 的第三方 Windows 桌面工具。支持四模式谱面预览、批量补图、自动导入、本机成绩与 PP 分析，以及带稳定度曲线的手速测试。界面使用 Rust、GPUI 和 GPUI Kit。
 
-**[下载 Windows x64 版](https://github.com/Asteria1028/osufun-rs/releases/latest)**　·　[玩家使用说明](./osuFun-0.7.0-使用说明.txt)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
+**[下载 Windows x64 安装包](https://github.com/Asteria1028/osufun-rs/releases/download/v0.7.0/osufun-0.7.0-windows-x64-setup.exe)**　·　[免安装 ZIP](https://github.com/Asteria1028/osufun-rs/releases/download/v0.7.0/osufun-0.7.0-windows-x64.zip)　·　[所有版本](https://github.com/Asteria1028/osufun-rs/releases)　·　[玩家使用说明](./osuFun-0.7.0-使用说明.txt)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
 
-在 Releases 页的 Assets 中下载 `osufun-0.7.0-windows-x64.zip`，解压后运行 `osufun.exe`。GitHub 自动生成的 Source code 压缩包只含源码。
+首次使用推荐下载 `osufun-0.7.0-windows-x64-setup.exe`，双击后按中文向导操作。默认只为当前用户安装到 `%LOCALAPPDATA%\Programs\osuFun`，创建开始菜单入口，可选桌面快捷方式。安装包未做数字签名，请从本项目的 GitHub Releases 下载。
 
-- 建议使用 64 位 Windows 10 或 11。如果提示缺少 `VCRUNTIME140.dll`，请安装或修复 [Visual C++ x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist?view=msvc-170)。
+更新前请完全退出 osu!fun（包括系统托盘）。再次运行安装包会沿用安装位置。通过 Windows「设置 → 应用 → 已安装的应用」卸载时，保留设置、收藏、缓存和下载的谱面。原先使用 ZIP 的玩家可以直接安装，默认沿用本机数据；原解压目录会保留。
+
+- 建议使用 64 位 Windows 10 或 11。安装版静态链接 C++ 运行库。免安装 ZIP 解压后运行 `osufun.exe`，如果提示缺少 `VCRUNTIME140.dll`，请安装或修复 [Visual C++ x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist?view=msvc-170)。
 - 官方 PP 计算需要兼容的 osu!lazer 客户端及 [.NET 10 x64 运行时](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)，自动模式可回退到 Rust 估算。
 - 浏览、预览和按 ID 下载默认使用 [Sayobot](https://api.sayobot.cn/home)，无需登录。仅按上架日期补图需要自己的 [osu! API v1](https://github.com/ppy/osu-api/wiki#apiget_beatmaps) 密钥。
 
@@ -174,6 +176,15 @@ cargo build --release --locked
 构建包含官方计算器的版本还需安装 .NET 10 SDK 和 osu!lazer。默认从 `%LOCALAPPDATA%\osulazer\current` 引用官方程序集，构建时可用 `OSUFUN_LAZER_ROOT` 指定包含 `osu.Game.dll` 的目录。构建脚本编译 `tools/LazerPerformance`，仅嵌入自有适配程序和运行时配置。缺少这些构建依赖时会生成使用 Rust 估算的版本。
 
 在 Windows x64 上使用 PowerShell 7 运行 `./tools/package.ps1` 可生成发布 ZIP。脚本会重新映射编译路径、汇总依赖许可信息，并校验压缩包中的每个文件。打包输出位于 `target/release`。
+
+生成单文件安装包还需 [NSIS 3](https://nsis.sourceforge.io/Download)（已用 3.13 验证）。若编译器不在标准位置，可为以下命令加上 `-NsisPath` 并指定 `makensis.exe`。安装版使用独立的 x64 构建目录，保留原 ZIP。
+
+```powershell
+./tools/package.ps1 -Installer
+./tools/installer/test.ps1
+```
+
+测试脚本使用临时文件夹、模拟快捷方式目录和独立注册表测试项，覆盖安装、升级、重装、冲突检测与卸载。
 
 ```powershell
 cargo fmt --check

@@ -3,7 +3,11 @@ Windows x64 · 面向 osu!lazer 的第三方工具
 
 第一次使用
 
-解压后运行 osufun.exe，建议使用 64 位 Windows 10 或 11。无需 Rust 或 Visual Studio，也无需输入游戏密码。首次启动会检查客户端、曲库、.NET 10、官方 PP 组件和可选的 API 配置。可以直接开始使用或跳过引导。升级用户保留原设置，可从「通用设置」重新打开引导。
+建议使用 64 位 Windows 10 或 11。双击 osufun-0.7.0-windows-x64-setup.exe 按向导安装，默认安装到当前用户的 %LOCALAPPDATA%\Programs\osuFun。可以从开始菜单启动，也可在安装时选择创建桌面快捷方式。使用免安装 ZIP 时请解压后运行 osufun.exe。
+
+更新前请完全退出 osu!fun，包括系统托盘中的程序。重新运行安装包即可升级或修复。可在 Windows「设置 → 应用 → 已安装的应用」中卸载，保留设置、收藏、缓存和下载的谱面。
+
+无需 Rust 或 Visual Studio，也无需输入游戏密码。首次启动会检查客户端、曲库、.NET 10、官方 PP 组件和可选的 API 配置。可以直接开始使用或跳过引导。升级用户保留原设置，可从「通用设置」重新打开引导。
 
 点击右上角齿轮，或按 Ctrl + 逗号进入设置中心。点左上角箭头或按 Esc 返回。普通选项即时保存。每页可单独恢复默认值。
 
@@ -41,7 +45,7 @@ Windows x64 · 面向 osu!lazer 的第三方工具
 
 运行库与下载
 
-若启动时提示缺少 VCRUNTIME140.dll，请安装或修复微软 Visual C++ 可再发行程序包 x64。
+安装版已静态链接 C++ 运行库。若免安装版启动时提示缺少 VCRUNTIME140.dll，请安装或修复微软 Visual C++ 可再发行程序包 x64。
 https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist?view=msvc-170
 
 如需官方规则集，选择 .NET 运行时 10.0 的 Windows x64 安装程序并使用默认路径。已安装对应版本的桌面运行时也可以。
