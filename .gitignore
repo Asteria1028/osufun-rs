@@ -1,6 +1,8 @@
 /target/
 /tools/LazerPerformance/bin/
 /tools/LazerPerformance/obj/
+/tools/LazerLibrary/bin/
+/tools/LazerLibrary/obj/
 /.vs/
 /.idea/
 /.vscode/
