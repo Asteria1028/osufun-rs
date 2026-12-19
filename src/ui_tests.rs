@@ -5,13 +5,226 @@ use crate::{
 };
 use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
 
+fn assert_round_hover(window: &gpui_kit::Window, id: &'static str) {
+    let bounds = window.find(id).bounds().scale(window.scale_factor());
+    // GPUI paints a rectangular interior separately. Only the layers whose
+    // masks reach the corner determine the silhouette of the button.
+    let layers: Vec<_> = window
+        .painted_quads()
+        .into_iter()
+        .filter(|q| q.bounds == bounds && q.content_mask.bounds.contains(&bounds.origin))
+        .collect();
+    assert!(!layers.is_empty(), "{id} has no painted background");
+    let radius = bounds.size.width / 2.;
+    for layer in layers {
+        assert_eq!(layer.corner_radii, gpui_kit::Corners::all(radius), "{id}");
+    }
+}
+
+#[gpui_kit::test]
+fn player_layout_search_and_samples(cx: &mut TestAppContext) {
+    use crate::{
+        api::Set,
+        lazer::music::{Collection, Track},
+        studio::Order,
+    };
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    for (width, height) in [(930., 600.), (1280., 600.), (1420., 908.)] {
+        let mut view = None;
+        let handle = cx.open_window(size(px(width), px(height)), |window, cx| {
+            let mut lib = Library {
+                dir: temp.path().into(),
+                data_dir: Some(temp.path().join("missing")),
+                lazer: None,
+                favorites: vec![Set::from_id(2)],
+                ..Default::default()
+            };
+            lib.settings.animations = width > 1300.;
+            let content = cx.new(|cx| {
+                let mut s = Studio::from_library(window, cx, Ok(lib), false);
+                s.library.settings.onboarded = true;
+                s.tab = Tab::Music;
+                s.music.game_tab = Tab::Downloads;
+                s.music.collection = Some(Collection::new(
+                    temp.path().to_path_buf(),
+                    (1..=200)
+                        .map(|sid| {
+                            let mut track = Track::default();
+                            track.sid = sid;
+                            track.title = format!("Song {sid}");
+                            track.artist = "Test musician".into();
+                            track.search = format!("song {sid} test musician");
+                            track
+                        })
+                        .collect(),
+                ));
+                s.filter_music(cx);
+                s
+            });
+            view = Some(content.clone());
+            Root::new(content, window, cx)
+        });
+        let view = view.unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let tab = window.find("music-mode");
+            assert!(
+                tab.visible()
+                    && tab.bounds().bottom() < px(58.)
+                    && tab.bounds().left() > px(width * 0.5)
+                    && tab.bounds().right() <= window.find("open-settings").bounds().left(),
+                "{width}: {tab:?}"
+            );
+            let track = window.find(("track", 0usize));
+            let play = window.find("music-play");
+            assert!(
+                track.visible()
+                    && play.visible()
+                    && track.bounds().left() > window.find("jacket").bounds().right()
+            );
+            assert!(
+                play.bounds().bottom() < px(height) && play.bounds().top() > px(height - 95.),
+                "{width}: {play:?}"
+            );
+            assert!(window.find("music-stop").bounds().right() < px(width));
+            window.hover("music-play", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(120));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_round_hover(window, "music-play");
+            window.click("music-favorites", cx);
+            assert_eq!(view.read(cx).music.rows, vec![1]);
+            window.click("music-favorites", cx);
+            window.click("music-order", cx);
+            assert!(view.read(cx).music.order() == Order::One);
+            window.click("music-shuffle", cx);
+            assert!(view.read(cx).music.order() == Order::Shuffle);
+            window.click("queue-tab", cx);
+            assert!(view.read(cx).music.panel == crate::studio::MusicPanel::Queue);
+            window.click("library-tab", cx);
+            view.update(cx, |s, cx| {
+                s.music.search.update(cx, |input, cx| {
+                    input.set_value("MUSICIAN 193", window, cx);
+                    cx.emit(gpui_kit::component::input::InputEvent::Change);
+                });
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).music.rows, vec![192]);
+            view.update(cx, |s, cx| {
+                s.music.current = Some(192);
+                s.music.paused = false;
+                s.music.ready = true;
+                s.music.position = std::time::Duration::from_secs(9);
+                s.music.duration = Some(std::time::Duration::from_secs(180));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.hover("music-play", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(120));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_round_hover(window, "music-play");
+            window.click("lyrics-tab", cx);
+            assert!(window.find("allow-lyrics").visible());
+            assert!(!view.read(cx).library.settings.online_lyrics);
+            window.click("lyric-file", cx);
+        })
+        .unwrap();
+        let lrc = temp.path().join("test.lrc");
+        std::fs::write(&lrc, "[00:01]One\n[00:08]Two\n[00:12]Three").unwrap();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.files && !options.multiple && !options.directories);
+            Some(vec![lrc])
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(("lyric-line", 1usize)).visible());
+            assert!(view.read(cx).music.words.local);
+            window.click("lyric-earlier", cx);
+            assert_eq!(view.read(cx).music.words.offset, 500);
+            window.click("lyric-reset", cx);
+            assert_eq!(view.read(cx).music.words.offset, 0);
+            window.click("game-mode", cx);
+            assert!(view.read(cx).tab == Tab::Downloads);
+            assert!(view.read(cx).music.current.is_some());
+            let mini = window.find("mini-toggle");
+            assert!(
+                mini.visible()
+                    && mini.bounds().right() < window.find("open-settings").bounds().left()
+            );
+
+            window.click("music-mode", cx);
+            assert!(view.read(cx).tab == Tab::Music);
+            assert!(view.read(cx).music.words.local);
+            window.click("lyric-file", cx);
+        })
+        .unwrap();
+        let txt = temp.path().join("long.txt");
+        std::fs::write(&txt, "Long line with no timestamps\n".repeat(3000)).unwrap();
+        cx.simulate_path_prompt_response(move |_| Some(vec![txt]));
+        cx.run_until_parked();
+        cx.update_window(handle.into(),|_,window,cx|{
+            window.render_frame(cx);
+            assert!(matches!(view.read(cx).music.words.sheet.as_deref(),Some(crate::lyrics::Sheet::Plain(lines)) if lines.len()==3000));
+            assert!(view.read(cx).music.words.scroll.is_some());
+            window.click("music-stop", cx);
+            assert!(view.read(cx).music.words.scroll.is_none());
+            assert_eq!(view.read(cx).music.current, None);
+            view.update(cx, |s, cx| {
+                // SID zero keeps the cover worker offline in this synthetic view.
+                s.library.favorites[0].sid = 0;
+                let map = s.library.favorites[0].clone();
+                s.inspector_mut(Tab::Favorites).selected = Some(map);
+                s.navigate(Tab::Favorites, cx);
+                assert!(s.music.collection.is_none());
+                s.music.clip = Some(0);
+                s.music.ready = true;
+                s.music.duration = Some(std::time::Duration::from_secs(10));
+            });
+            window.render_frame(cx);
+            let sample = window.find(("card-sample", 0usize));
+            let detail = window.find(("detail-sample", 0usize));
+            assert!(
+                sample.visible()
+                    && detail.visible()
+                    && sample.bounds().right() < detail.bounds().left()
+            );
+            window.click(("card-sample", 0usize), cx);
+            assert_eq!(view.read(cx).music.clip, None);
+            assert!(view.read(cx).library.jobs.is_empty());
+            window.remove_window();
+        })
+        .unwrap();
+        drop(view);
+        cx.run_until_parked();
+    }
+}
+
 #[gpui_kit::test]
 fn preview_mod_ratings(cx: &mut TestAppContext) {
     use crate::preview::{Media, Mods, Player, ratings::sample_set};
     cx.update(gpui_kit::init);
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("sample.osz");
-    let detail = sample_set(&path);
+    let mut detail = sample_set(&path);
+    // Returning from preview should not start an Internet cover request
+    // on the in-memory test runtime.
+    detail.set.sid = 0;
     let media = Media::load(&path, &detail.bid_data[0]).unwrap();
     let mut view = None;
     let handle = cx.open_window(size(px(930.), px(600.)), |window, cx| {
