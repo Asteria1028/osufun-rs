@@ -1,5 +1,7 @@
+mod dashboard;
 mod detail;
 mod library;
+mod queue;
 mod speed;
 mod viewer;
 
