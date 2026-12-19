@@ -16,7 +16,7 @@ on:
 
 concurrency:
   group: packages-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 permissions:
   contents: read
@@ -105,6 +105,10 @@ jobs:
         run: |
           bash tools/package-linux.sh
           bash tools/ci/check-linux.sh target/release/osufun
+          mkdir -p "$HOME/Applications"
+          chmod +x "$OSUFUN_LAZER_APPIMAGE"
+          ln -s "$OSUFUN_LAZER_APPIMAGE" "$HOME/Applications/osu.AppImage"
+          cargo test --release --locked -- local_official_rulesets local_environment --ignored --nocapture --test-threads=1
       - uses: actions/upload-artifact@v7
         with:
           name: linux
@@ -158,6 +162,7 @@ jobs:
           sha256sum -c SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
             --title "osu!fun $GITHUB_REF_NAME" \
+            --notes "Windows x64 提供安装包和 ZIP。Linux x86_64 需要 glibc 2.35+、OpenSSL 3 和 Vulkan，已验证 Ubuntu 22.04 和 Debian 12。请对照 SHA256SUMS 校验下载文件。" \
             "osufun-$VERSION-windows-x64-setup.exe" "osufun-$VERSION-windows-x64.zip" \
             "osufun-$VERSION-linux-x86_64.AppImage" "osufun-$VERSION-linux-x86_64.tar.gz" \
             "osufun_${VERSION}_amd64.deb" SHA256SUMS

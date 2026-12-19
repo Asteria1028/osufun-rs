@@ -16,6 +16,8 @@ if grep -q 'not found' <<< "$dependencies"; then exit 1; fi
 export OSUFUN_HOME
 OSUFUN_HOME=$(mktemp -d)
 trap 'rm -rf -- "$OSUFUN_HOME"' EXIT
+export XDG_RUNTIME_DIR="$OSUFUN_HOME/runtime"
+mkdir -m700 "$XDG_RUNTIME_DIR"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
 xvfb-run -a -s "-screen 0 1440x960x24" bash -se -- "$exe" <<'SMOKE'
 "$1" &
