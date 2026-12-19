@@ -203,7 +203,7 @@ impl Studio {
             multiple: false,
             prompt: Some(
                 if config {
-                    "选择 OsuMapDownloader 的 download_config.json"
+                    "选择含 osu! API v2 凭据的 JSON 配置"
                 } else {
                     "选择包含 client.realm 和 files 的 lazer 数据目录"
                 }
@@ -229,6 +229,7 @@ impl Studio {
                         s.library.catalog.config = Some(path);
                         s.library.catalog.vault = false;
                         s.library.catalog.ignore_config = false;
+                        s.library.catalog.inspect_config();
                         s.hub.key_status = None;
                     } else {
                         s.library.data_dir = Some(path);
@@ -249,9 +250,10 @@ impl Studio {
             self.message("请等待密钥操作结束", cx);
             return;
         }
+        self.library.catalog.inspect_config();
         if !self.library.catalog.configured() {
             self.settings_page(Section::Account, cx);
-            self.message("按上架日期需要 API v1 密钥，可在本页下方配置", cx);
+            self.message("按上架日期需要 osu! API v2 凭据，请在下方配置", cx);
             return;
         }
         if self.bulk.editing_directory {
@@ -294,7 +296,7 @@ impl Studio {
                     .await
                     .ok()
                     .flatten()
-                    .and_then(|(_, data)| String::from_utf8(data).ok());
+                    .and_then(crate::batch::Credentials::from_vault);
             }
             thread::spawn(move || {
                 let result = (|| {
@@ -349,7 +351,7 @@ impl Studio {
             },
             BulkEvent::Scanning(id, counts) if self.bulk.scan_id == id => {
                 self.bulk.summary = Some(format!(
-                    "第 {} 页 · 已查至 {} · 匹配 {} 张",
+                    "第 {} 页 · {} · 匹配 {} 张",
                     counts.pages, counts.through, counts.found
                 ));
             }

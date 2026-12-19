@@ -1,22 +1,21 @@
 //! Date-based discovery uses the official ranking timestamp, not last_update.
 //! The mirror remains the source of .osz files.
 use crate::{api::Set, download::Package};
-use anyhow::{Context, Result, bail, ensure};
+mod catalog;
+use anyhow::{Context, Result, ensure};
+pub(crate) use catalog::Credentials;
+use catalog::{Catalog, Filter, Page};
 use chrono::{NaiveDate, NaiveDateTime, TimeDelta, Utc};
-use reqwest::{blocking::Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
 
-const LIMIT: usize = 500;
-pub const KEY_TARGET: &str = "osufun://api.osu.ppy.sh/v1";
-const FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+pub const KEY_TARGET: &str = "osufun://osu.ppy.sh/oauth/v2";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -25,11 +24,15 @@ pub struct Options {
     pub mode: u8,
     pub ranked_only: bool,
     pub config: Option<PathBuf>,
+    // A legacy vault flag refers to a different Windows credential.
+    #[serde(rename = "v2_vault")]
     pub vault: bool,
     pub ignore_config: bool,
+    #[serde(skip)]
+    pub config_error: Option<String>,
     /// Set only on the short-lived request copy, never on the library.
     #[serde(skip)]
-    pub(crate) supplied: Option<String>,
+    pub(crate) supplied: Option<Credentials>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -40,6 +43,7 @@ impl Default for Options {
             config: None,
             vault: false,
             ignore_config: false,
+            config_error: None,
             supplied: None,
         }
     }
@@ -65,8 +69,16 @@ impl Options {
         .map(|p| p.join("download_config.json"))
         .find(|p| p.is_file())
     }
+    /// Recheck on configuration changes, never parse secrets on every animation frame.
+    pub fn inspect_config(&mut self) {
+        self.config_error = self
+            .config_path()
+            .and_then(|p| Credentials::from_file(&p).err())
+            .map(|e| e.to_string());
+    }
     pub fn configured(&self) -> bool {
-        self.vault || self.config_path().is_some_and(|p| p.is_file())
+        self.vault
+            || (self.config_error.is_none() && self.config_path().is_some_and(|p| p.is_file()))
     }
     fn start(&self, end: NaiveDateTime) -> Result<NaiveDateTime> {
         ensure!(self.mode < 4, "无效的游戏模式");
@@ -81,130 +93,17 @@ impl Options {
     }
 }
 
-#[derive(Deserialize)]
-struct Credentials {
-    #[serde(alias = "apiKey")]
-    api_key: String,
-}
-pub fn valid_key(key: &str) -> bool {
-    key.len() == 40 && key.bytes().all(|b| b.is_ascii_hexdigit())
-}
 pub fn test_key(options: &Options) -> Result<()> {
-    let catalog = Catalog::open(options)?;
-    let response = catalog
-        .client
-        .get("https://osu.ppy.sh/api/get_beatmaps")
-        .query(&[("k", catalog.credentials.api_key.as_str()), ("limit", "1")])
-        .timeout(Duration::from_secs(12))
-        .send()
-        .map_err(|_| anyhow::anyhow!("无法连接官网，未能验证密钥"))?;
-    ensure!(
-        response.status().is_success(),
-        "验证失败（HTTP {}），请检查密钥和网络",
-        response.status().as_u16()
-    );
-    ensure!(
-        response
-            .json::<Vec<MapRow>>()
-            .is_ok_and(|rows| !rows.is_empty()),
-        "官网未返回谱面，无法确认密钥有效"
-    );
+    let mut api = Catalog::open(options)?;
+    let page = api.page(
+        0,
+        NaiveDate::from_ymd_opt(2007, 1, 1).unwrap(),
+        Filter::Ranked,
+        None,
+        &AtomicBool::new(false),
+    )?;
+    ensure!(!page.beatmapsets.is_empty(), "官网未返回谱面，无法验证配置");
     Ok(())
-}
-fn credentials(path: &Path) -> Result<Credentials> {
-    let json = fs::read_to_string(path).context("无法读取 API 配置文件")?;
-    let mut cfg: Credentials = serde_json::from_str(json.trim_start_matches('\u{feff}'))
-        .map_err(|_| anyhow::anyhow!("配置应包含 api_key 或 apiKey 字段"))?;
-    cfg.api_key = cfg.api_key.trim().to_owned();
-    ensure!(valid_key(&cfg.api_key), "请检查配置内的 osu! API v1 密钥");
-    Ok(cfg)
-}
-
-#[derive(Deserialize)]
-struct MapRow {
-    beatmapset_id: String,
-    mode: String,
-    approved: String,
-    approved_date: Option<String>,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    artist: String,
-    #[serde(default)]
-    creator: String,
-}
-
-struct Catalog {
-    client: Client,
-    credentials: Credentials,
-}
-impl Catalog {
-    fn open(options: &Options) -> Result<Self> {
-        let credentials = if options.vault {
-            let key = options
-                .supplied
-                .as_deref()
-                .filter(|v| valid_key(v))
-                .context("无法读取已保存密钥，请在设置中重新保存")?;
-            Credentials {
-                api_key: key.into(),
-            }
-        } else {
-            let path = options
-                .config_path()
-                .context("请在设置的账号与数据中配置 API v1 密钥")?;
-            credentials(&path)?
-        };
-        let client = Client::builder()
-            .user_agent(concat!("osuFun/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(40))
-            .redirect(Policy::none())
-            .build()?;
-        Ok(Self {
-            client,
-            credentials,
-        })
-    }
-
-    fn page(&self, mode: u8, since: NaiveDateTime, stop: &AtomicBool) -> Result<Vec<MapRow>> {
-        for attempt in 0..=3 {
-            if attempt > 0 {
-                sleep_checked(stop, Duration::from_secs(2u64.pow(attempt)))?
-            }
-            check(stop)?;
-            // Never include the request URL (which contains k) in errors or logs.
-            let response = self
-                .client
-                .get("https://osu.ppy.sh/api/get_beatmaps")
-                .query(&[
-                    ("k", self.credentials.api_key.as_str()),
-                    ("m", &mode.to_string()),
-                    ("since", &since.format(FORMAT).to_string()),
-                    ("a", "0"),
-                    ("limit", "500"),
-                ])
-                .send();
-            let response = match response {
-                Err(_) if attempt < 3 => continue,
-                Err(_) => bail!("连接 osu! API 失败，请稍后重试"),
-                Ok(r) => r,
-            };
-            let status = response.status();
-            if (status.is_server_error() || status.as_u16() == 429) && attempt < 3 {
-                continue;
-            }
-            ensure!(
-                status.is_success(),
-                "osu! API 返回 HTTP {}，请检查网络及 API 配置",
-                status.as_u16()
-            );
-            return response
-                .json::<Vec<MapRow>>()
-                .map_err(|_| anyhow::anyhow!("osu! API 未返回有效谱面列表，请核对密钥及权限"));
-        }
-        unreachable!()
-    }
 }
 
 fn check(stop: &AtomicBool) -> Result<()> {
@@ -250,14 +149,14 @@ impl Request {
     ) -> Result<Report> {
         let end = Utc::now().naive_utc();
         let start = self.options.start(end)?;
-        let api = Catalog::open(&self.options)?;
+        let mut api = Catalog::open(&self.options)?;
         let mut first = true;
-        self.collect(start, end, installed, stop, progress, |since| {
+        self.collect(start, end, installed, stop, progress, |filter, cursor| {
             if !first {
                 sleep_checked(stop, Duration::from_secs(1))?;
             }
             first = false;
-            api.page(self.options.mode, since, stop)
+            api.page(self.options.mode, start.date(), filter, cursor, stop)
         })
     }
 
@@ -268,79 +167,79 @@ impl Request {
         installed: &HashSet<u32>,
         stop: &AtomicBool,
         mut progress: impl FnMut(Counts),
-        mut page: impl FnMut(NaiveDateTime) -> Result<Vec<MapRow>>,
+        mut page: impl FnMut(Filter, Option<&str>) -> Result<Page>,
     ) -> Result<Report> {
-        // "since" is exclusive and only has second precision. Re-request the
-        // final second on a full page to avoid losing sets that share its date.
-        let mut since = start - TimeDelta::seconds(1);
+        let filters: &[_] = if self.options.ranked_only {
+            &[Filter::Ranked]
+        } else {
+            &[Filter::Leaderboard, Filter::Qualified]
+        };
         let mut seen = HashSet::new();
         let mut report = Report {
             counts: Counts::default(),
             missing: vec![],
         };
-        loop {
-            check(stop)?;
-            let rows = page(since)?;
-            check(stop)?;
-            let full = rows.len() >= LIMIT;
-            let mut latest = since;
-            for row in rows {
-                let approved = row.approved.parse::<i32>().context("无效的上架状态")?;
-                if approved <= 0 {
-                    continue;
+        for &filter in filters {
+            let mut cursors = HashSet::new();
+            let mut cursor = None::<String>;
+            let mut latest = start;
+            loop {
+                check(stop)?;
+                let result = page(filter, cursor.as_deref())?;
+                check(stop)?;
+                for row in result.beatmapsets {
+                    if !filter.includes(row.ranked)
+                        || !row
+                            .beatmaps
+                            .iter()
+                            .any(|b| !b.convert && b.mode_int == self.options.mode)
+                    {
+                        continue;
+                    }
+                    let date = row
+                        .ranked_date
+                        .context("官网未提供上架日期，已停止以免遗漏谱面")?
+                        .naive_utc();
+                    latest = latest.max(date);
+                    let sid = row.id;
+                    if date < start || date > end || sid == 0 || !seen.insert(sid) {
+                        continue;
+                    }
+                    report.counts.found += 1;
+                    if installed.contains(&sid) {
+                        report.counts.installed += 1;
+                        continue;
+                    }
+                    if self.queued.contains(&sid) || self.kind.path(&self.dir, sid).is_file() {
+                        report.counts.local += 1;
+                        continue;
+                    }
+                    report.missing.push(Set {
+                        sid,
+                        title: row.title,
+                        artist: row.artist,
+                        creator: row.creator,
+                        approved: row.ranked,
+                        modes: 1 << self.options.mode,
+                        ..Default::default()
+                    });
                 }
-                let date = NaiveDateTime::parse_from_str(
-                    row.approved_date.as_deref().context("缺少上架日期")?,
-                    FORMAT,
-                )
-                .context("无法解析上架日期")?;
-                latest = latest.max(date);
-                if date < start
-                    || date > end
-                    || (self.options.ranked_only && !matches!(approved, 1 | 2))
-                    || row.mode.parse::<u8>()? != self.options.mode
-                {
-                    continue;
-                }
-                let sid = row
-                    .beatmapset_id
-                    .parse::<u32>()
-                    .context("无效的谱面集 ID")?;
-                if sid == 0 || !seen.insert(sid) {
-                    continue;
-                }
-                report.counts.found += 1;
-                if installed.contains(&sid) {
-                    report.counts.installed += 1;
-                    continue;
-                }
-                if self.queued.contains(&sid) || self.kind.path(&self.dir, sid).is_file() {
-                    report.counts.local += 1;
-                    continue;
-                }
-                report.missing.push(Set {
-                    sid,
-                    title: row.title,
-                    artist: row.artist,
-                    creator: row.creator,
-                    approved,
-                    modes: 1 << self.options.mode,
-                    ..Default::default()
-                });
+                report.counts.pages += 1;
+                report.counts.through = if filter == Filter::Qualified {
+                    "Qualified".into()
+                } else {
+                    latest.min(end).date().to_string()
+                };
+                progress(report.counts.clone());
+                let Some(next) = result.cursor_string.filter(|c| !c.is_empty()) else {
+                    break;
+                };
+                ensure!(
+                    cursors.insert(next.clone()),
+                    "官网分页游标重复，已停止以免遗漏谱面"
+                );
+                cursor = Some(next);
             }
-            report.counts.pages += 1;
-            report.counts.through = latest.max(start).min(end).date().to_string();
-            progress(report.counts.clone());
-            if !full || latest > end {
-                break;
-            }
-            let next = latest - TimeDelta::seconds(1);
-            ensure!(
-                next > since,
-                "上架时间 {} 的分页无法推进，已停止以免遗漏谱面",
-                latest
-            );
-            since = next;
         }
         Ok(report)
     }
@@ -349,21 +248,25 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catalog::{Difficulty, MapRow};
+    use std::fs;
     #[test]
     fn vault_request_never_serializes_a_key_and_does_not_fall_back_to_disk() {
         let options = Options {
             vault: true,
-            supplied: Some("a".repeat(40)),
+            supplied: Some(Credentials::new("123", "test-secret").unwrap()),
             config: Some("legacy.json".into()),
             ..Default::default()
         };
         assert!(options.config_path().is_none());
         let json = serde_json::to_string(&options).unwrap();
-        assert!(!json.contains("supplied") && !json.contains(&"a".repeat(40)));
+        assert!(!json.contains("supplied") && !json.contains("test-secret"));
         let stored: Options = serde_json::from_str(&json).unwrap();
         assert!(stored.vault && stored.supplied.is_none());
         assert!(Catalog::open(&stored).is_err());
-        assert!(!valid_key("foo"));
+        assert!(Credentials::new("foo", "secret").is_err());
+        let old: Options = serde_json::from_str(r#"{"vault":true}"#).unwrap();
+        assert!(!old.vault);
     }
     fn request(dir: &Path) -> Request {
         Request {
@@ -379,10 +282,17 @@ mod tests {
     }
     fn row(id: u32, mode: u8, state: i32, stamp: &str) -> MapRow {
         MapRow {
-            beatmapset_id: id.to_string(),
-            mode: mode.to_string(),
-            approved: state.to_string(),
-            approved_date: Some(stamp.to_string()),
+            id,
+            beatmaps: vec![Difficulty {
+                mode_int: mode,
+                convert: false,
+            }],
+            ranked: state,
+            ranked_date: Some(
+                NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S")
+                    .unwrap()
+                    .and_utc(),
+            ),
             title: "x".into(),
             artist: "artist".into(),
             creator: "user".into(),
@@ -411,20 +321,25 @@ mod tests {
                     &HashSet::from([2]),
                     &false.into(),
                     |_| {},
-                    |from| {
-                        assert_eq!(from, start - TimeDelta::seconds(1));
-                        Ok(vec![
-                            row(1, 1, 1, t),
-                            row(1, 1, 1, t),
-                            row(2, 1, 2, t),
-                            row(3, 2, 1, t),
-                            row(4, 1, 1, t),
-                            row(5, 1, 3, t),
-                            row(6, 1, 4, t),
-                            row(7, 1, 0, t),
-                            row(8, 1, 1, "2024-02-28 23:59:59"),
-                            row(9, 1, 1, "2024-03-01 00:00:01"),
-                        ])
+                    |filter, cursor| {
+                        assert!(cursor.is_none());
+                        assert_eq!(filter == Filter::Ranked, strict);
+                        Ok(Page {
+                            beatmapsets: vec![
+                                row(1, 1, 1, t),
+                                row(1, 1, 1, t),
+                                row(2, 1, 2, t),
+                                row(3, 2, 1, t),
+                                row(4, 1, 1, t),
+                                row(5, 1, 3, t),
+                                row(6, 1, 4, t),
+                                row(7, 1, 0, t),
+                                row(8, 1, 1, "2024-02-28 23:59:59"),
+                                row(9, 1, 1, "2024-03-01 00:00:01"),
+                            ],
+                            cursor_string: None,
+                            error: None,
+                        })
                     },
                 )
                 .unwrap();
@@ -440,7 +355,6 @@ mod tests {
         let end = Utc::now().naive_utc();
         let start = r.options.start(end).unwrap();
         let stamp = "2024-02-29 01:00:00";
-        let full = || (0..LIMIT).map(|_| row(1, 1, 1, stamp)).collect::<Vec<_>>();
         let mut n = 0;
         let report = r
             .collect(
@@ -449,18 +363,24 @@ mod tests {
                 &HashSet::new(),
                 &false.into(),
                 |_| {},
-                |since| {
+                |f, cursor| {
                     n += 1;
-                    if n == 1 {
-                        Ok(full())
-                    } else {
-                        assert_eq!(since, start + TimeDelta::seconds(3599));
-                        Ok(vec![row(1, 1, 1, stamp), row(2, 1, 1, stamp)])
-                    }
+                    let (sid, status, next) = match (f, cursor) {
+                        (Filter::Leaderboard, None) => (1, 1, Some("cursor".into())),
+                        (Filter::Leaderboard, Some("cursor")) => (2, 1, None),
+                        (Filter::Qualified, None) => (3, 3, None),
+                        _ => panic!("unexpected request"),
+                    };
+                    Ok(Page {
+                        beatmapsets: vec![row(1, 1, 1, stamp), row(sid, 1, status, stamp)],
+                        cursor_string: next,
+                        error: None,
+                    })
                 },
             )
             .unwrap();
-        assert_eq!(report.missing.len(), 2);
+        assert_eq!(n, 3);
+        assert_eq!(report.missing.len(), 3);
         assert!(
             r.collect(
                 start,
@@ -468,7 +388,11 @@ mod tests {
                 &HashSet::new(),
                 &false.into(),
                 |_| {},
-                |_| Ok(full())
+                |_, _| Ok(Page {
+                    beatmapsets: vec![],
+                    cursor_string: Some("loop".into()),
+                    error: None
+                })
             )
             .is_err()
         );
@@ -479,14 +403,14 @@ mod tests {
                 &HashSet::new(),
                 &true.into(),
                 |_| {},
-                |_| panic!("cancelled")
+                |_, _| panic!("cancelled")
             )
             .is_err()
         );
     }
 
     #[test]
-    #[ignore = "Reads legacy credentials and local lazer library for a read-only end-to-end scan"]
+    #[ignore = "Reads API v2 credentials and local lazer library for a read-only end-to-end scan"]
     fn live_check() {
         let dir = tempfile::tempdir().unwrap();
         let config = std::env::var_os("OSUFUN_TEST_CONFIG")

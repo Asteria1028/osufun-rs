@@ -225,7 +225,8 @@ impl Studio {
         .detach();
 
         let writable = lib.is_ok();
-        let library = lib.unwrap_or_default();
+        let mut library = lib.unwrap_or_default();
+        library.catalog.inspect_config();
         let bulk = Bulk::new(&library, window, cx);
         let dashboard = Dashboard::new(window, cx);
         if !library.profile.name.is_empty() {

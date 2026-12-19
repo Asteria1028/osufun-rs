@@ -63,6 +63,7 @@ pub struct Hub {
     pub cache_busy: bool,
     pub cache_status: Option<String>,
     pub confirmed: Option<Confirm>,
+    pub client_id: Entity<InputState>,
     pub key_input: Entity<InputState>,
     pub key_status: Option<String>,
     pub key_busy: bool,
@@ -78,7 +79,7 @@ impl Hub {
         let key_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("输入个人 API v1 密钥")
+                .placeholder("Client Secret")
         });
         Self {
             section: Section::General,
@@ -94,6 +95,7 @@ impl Hub {
             cache_busy: false,
             cache_status: None,
             confirmed: None,
+            client_id: cx.new(|cx| InputState::new(window, cx).placeholder("Client ID")),
             key_input,
             key_busy: false,
             key_status: None,
@@ -138,6 +140,9 @@ impl Studio {
         self.navigate(Tab::PAGES[start], cx)
     }
     pub fn settings_page(&mut self, section: Section, cx: &mut Context<Self>) {
+        if section == Section::Account {
+            self.library.catalog.inspect_config();
+        }
         if self.tab != Tab::Settings {
             self.hub.back = self.tab
         }
@@ -286,23 +291,32 @@ impl Studio {
         }
         let vault = self.library.catalog.vault;
         let operation = if save {
-            let value = self.hub.key_input.read(cx).value();
-            let key = value.trim();
-            if !batch::valid_key(key) {
-                self.message("请填写 40 位十六进制 API v1 密钥", cx);
-                return;
-            }
-            Some(cx.write_credentials(batch::KEY_TARGET, "osuFun", key.as_bytes()))
+            let creds = match batch::Credentials::new(
+                &self.hub.client_id.read(cx).value(),
+                &self.hub.key_input.read(cx).value(),
+            ) {
+                Ok(c) => c,
+                Err(err) => {
+                    self.message(err.to_string(), cx);
+                    return;
+                }
+            };
+            Some(cx.write_credentials(
+                batch::KEY_TARGET,
+                &creds.id.to_string(),
+                creds.secret.as_bytes(),
+            ))
         } else if vault {
             Some(cx.delete_credentials(batch::KEY_TARGET))
         } else {
             None
         };
         self.hub.key_busy = true;
+        self.hub.client_id = cx.new(|cx| InputState::new(w, cx).placeholder("Client ID"));
         self.hub.key_input = cx.new(|cx| {
             InputState::new(w, cx)
                 .masked(true)
-                .placeholder("输入个人 API v1 密钥")
+                .placeholder("Client Secret")
         });
         w.focus(&self.focus, cx);
         cx.spawn(async move |view, cx| {
@@ -316,6 +330,7 @@ impl Studio {
                     s.library.catalog.vault = save;
                     s.library.catalog.config = None;
                     s.library.catalog.ignore_config = !save;
+                    s.library.catalog.inspect_config();
                     s.bulk.summary = None;
                     s.hub.key_status = Some(
                         if save {
@@ -353,7 +368,7 @@ impl Studio {
                     .await
                     .ok()
                     .flatten()
-                    .and_then(|(_, bytes)| String::from_utf8(bytes).ok())
+                    .and_then(batch::Credentials::from_vault)
             }
             let result = cx
                 .background_executor()

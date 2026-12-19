@@ -324,10 +324,10 @@ impl Studio {
             Confirm::Forget => {
                 if self.library.catalog.vault {
                     (
-                        "清除 API 密钥？".into(),
-                        "将从 Windows 凭据管理器中移除本工具保存的密钥。按日期补图需要重新配置。"
+                        "清除 API v2 凭据？".into(),
+                        "将从 Windows 凭据管理器中移除本工具保存的 OAuth 凭据。按日期补图需要重新配置。"
                             .into(),
-                        "移除密钥",
+                        "移除凭据",
                     )
                 } else {
                     (
@@ -457,7 +457,7 @@ impl Studio {
             ),
             (
                 I::KeyRound,
-                "API v1",
+                "API v2",
                 api,
                 if api {
                     "已配置 · 可测试".into()
@@ -830,6 +830,8 @@ impl Studio {
         let api_configured = api.configured();
         let api_note = if self.hub.key_busy {
             "处理中…".into()
+        } else if let Some(error) = &api.config_error {
+            error.clone()
         } else if let Some(status) = self.hub.key_status.as_ref() {
             status.clone()
         } else if api.vault {
@@ -870,19 +872,22 @@ impl Studio {
             .child(setting("PP 计算引擎","自动优先使用官方规则集，遇到不支持的成绩时使用 Rust 估算。",choices("engine",&["自动","仅官方","Rust"],engines.iter().position(|v|*v==prefs.engine).unwrap_or(0),cx,move|s,i,_,_|{s.library.settings.engine=engines[i];s.invalidate_profile()})))
             .child(toggle("show-fc","显示 FC 预估","满连表现分与本局占比",prefs.fc,cx,|s,on,_|s.library.settings.fc=on))
             .child(toggle("show-ss","显示 SS 理论值","保留本局 Mods，按满分计算",prefs.ss,cx,|s,on,_|s.library.settings.ss=on)))
-        .child(block(I::KeyRound,"osu! API v1")
-            .child(text(api_note,13.,MUTED))
-            .child(row().gap(px(8.)).child(div().flex_1().min_w_0().child(Input::new(&self.hub.key_input)))
+        .child(block(I::KeyRound,"osu! API v2")
+            .child(text(api_note,13.,if api.config_error.is_some(){GOLD}else{MUTED}))
+            .child(row().gap(px(8.)).child(div().w(px(122.)).child(Input::new(&self.hub.client_id)))
+                .child(div().flex_1().min_w_0().child(Input::new(&self.hub.key_input)))
                 .child(action("api-save",I::LockKeyhole,"保存到系统",true).on_click(cx.listener(|s,_,w,cx|s.change_key(true,w,cx)))))
-            .child(text("单张、ID 批量下载和个人资料无需密钥。测试只向 osu! 官网查询一条谱面，配置文件模式仅保存路径。",12.,FAINT))
+            .child(text("仅按上架日期补图需要 OAuth 应用凭据。旧版 API Key 无法使用。",12.,FAINT))
             .child(row().gap(px(8.))
+                .child(action("api-create",I::ExternalLink,"管理 OAuth 应用",false)
+                    .on_click(|_,_,cx|cx.open_url("https://osu.ppy.sh/home/account/edit#oauth")))
                 .when(!api.vault,|r|r.child(action("api-link",I::FolderOpen,"关联 JSON",false)
                     .on_click(cx.listener(|s,_,_,cx|if !s.hub.key_busy{s.choose_bulk_path(true,cx)}))))
-                .when(api_configured,|r|r.child(action("api-test",I::Activity,"测试已保存配置",false)
+                .when(api_configured,|r|r.child(action("api-test",I::Activity,"测试配置",false)
                     .on_click(cx.listener(|s,_,_,cx|s.verify_key(cx)))))
                 .child(space())
-                .when(api_configured||api.config.is_some(),|r|r.child(button("forget-key").px(px(12.)).text_color(rgb(ACCENT))
-                    .child(if api.vault{"清除密钥"}else{"解除关联"}).on_click(cx.listener(|s,_,w,cx|{w.focus(&s.focus,cx);s.confirm(Confirm::Forget,cx)}))))))
+                .when(api_configured||api.config_path().is_some(),|r|r.child(button("forget-key").px(px(12.)).text_color(rgb(ACCENT))
+                    .child(if api.vault{"清除凭据"}else{"解除关联"}).on_click(cx.listener(|s,_,w,cx|{w.focus(&s.focus,cx);s.confirm(Confirm::Forget,cx)}))))))
     }
 }
 
@@ -1170,7 +1175,7 @@ impl Studio {
                 .child(external("issues","反馈问题",concat!(env!("CARGO_PKG_REPOSITORY"),"/issues")))))
         .child(block(I::ShieldCheck,"数据与隐私")
             .child(text("本机成绩和曲库只读访问，不会从本工具上传游戏成绩。合并与官网模式会向 osu! 官网查询公开玩家资料。PP 仅供参考。",13.,MUTED))
-            .child(text("谱面与封面使用 Sayobot，下载包也可使用 osu.direct。API v1 密钥只用于向官网查询上架记录或测试配置。",13.,MUTED))
+            .child(text("谱面与封面使用 Sayobot，下载包也可使用 osu.direct。API v2 凭据只用于官网授权，按日期补图和测试配置使用公开读取权限。",13.,MUTED))
             .child(text("设置与下载历史默认保存到 %APPDATA%\\osuFun，缓存保存在 %LOCALAPPDATA%\\osuFun\\cache。",13.,MUTED)))
         .child(block(I::Info,"运行诊断")
             .child(text(diagnostics.clone(),13.,MUTED))

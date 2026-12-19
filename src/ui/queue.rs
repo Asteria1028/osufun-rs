@@ -284,9 +284,11 @@ impl Studio {
                     .child(
                         text(
                             if configured {
-                                "osu! API v1 · 已关联配置"
+                                "osu! API v2 · 已关联配置"
+                            } else if options.config_error.is_some() {
+                                "更新 API v2 凭据"
                             } else {
-                                "前往设置配置 API v1"
+                                "前往设置配置 API v2"
                             },
                             12.5,
                             INK,
@@ -295,7 +297,7 @@ impl Studio {
                         .truncate(),
                     )
                     .child(icon(I::FolderOpen, 15., MUTED))
-                    .tooltip(|w, cx| Tooltip::new("在账号与数据中管理密钥").build(w, cx))
+                    .tooltip(|w, cx| Tooltip::new("在账号与数据中管理 OAuth 凭据").build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus, cx);
                         s.settings_page(crate::studio::Section::Account, cx)
