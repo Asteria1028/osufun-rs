@@ -153,11 +153,7 @@ fn path_picker(exe: bool, path: Option<&std::path::Path>, cx: &mut Context<Studi
                 r.child(
                     tool("open-downloads", I::ExternalLink, "打开下载目录").on_click(cx.listener(
                         |s, _, _, cx| {
-                            if std::fs::create_dir_all(&s.library.dir).is_ok() {
-                                cx.open_with_system(&s.library.dir)
-                            } else {
-                                s.message("无法打开下载目录", cx)
-                            }
+                            s.open_directory(s.library.dir.clone(), cx);
                         },
                     )),
                 )
@@ -1348,11 +1344,7 @@ impl Studio {
                             .child(
                                 action("cache-dir", I::FolderOpen, "打开缓存目录", false).on_click(
                                     cx.listener(move |s, _, _, cx| {
-                                        if std::fs::create_dir_all(&folder).is_ok() {
-                                            cx.open_with_system(&folder)
-                                        } else {
-                                            s.message("无法打开缓存目录", cx)
-                                        }
+                                        s.open_directory(folder.clone(), cx);
                                     }),
                                 ),
                             )

@@ -1,5 +1,6 @@
 use super::*;
 use crate::download::import::{ImportRequest, ImportState};
+use crate::studio::QueueAction;
 use gpui_kit::component::{Disableable, date_picker::DatePicker};
 use std::ops::Range;
 
@@ -128,11 +129,7 @@ impl Studio {
             item = item.child(
                 tool(("stop", index), I::X, "取消下载").on_click(cx.listener(
                     move |s, _, _, cx| {
-                        if let Some(j) = s.library.jobs.get_mut(index) {
-                            j.cancel();
-                        }
-                        s.save(cx);
-                        s.pump(cx);
+                        s.queue_action(QueueAction::Cancel(index), cx);
                     },
                 )),
             );
@@ -140,11 +137,7 @@ impl Studio {
             item = item.child(
                 action(("retry", index), I::RotateCw, "重试", false).on_click(cx.listener(
                     move |s, _, _, cx| {
-                        if let Some(j) = s.library.jobs.get_mut(index) {
-                            j.reset();
-                        }
-                        s.save(cx);
-                        s.pump(cx);
+                        s.queue_action(QueueAction::Retry(index), cx);
                     },
                 )),
             );
@@ -649,48 +642,43 @@ impl Studio {
                     bar.child(
                         action("retry-all", I::RotateCw, "全部重试", false).on_click(cx.listener(
                             |s, _, _, cx| {
-                                for j in &mut s.library.jobs {
-                                    if matches!(j.status, Status::Failed(_) | Status::Canceled) {
-                                        j.reset()
-                                    }
-                                }
-                                s.paused = false;
-                                s.save(cx);
-                                s.pump(cx);
+                                s.queue_action(QueueAction::RetryAll, cx);
                             },
                         )),
                     )
                 })
-                .when(jobs.iter().any(|j| j.active()) || self.paused, |bar| {
-                    bar.child(
-                        action(
-                            "pause",
-                            if self.paused { I::Play } else { I::Pause },
-                            if self.paused {
-                                "继续队列"
-                            } else {
-                                "暂停排队"
-                            },
-                            false,
+                .when(
+                    jobs.iter().any(|j| j.active()) || self.downloads.paused(),
+                    |bar| {
+                        bar.child(
+                            action(
+                                "pause",
+                                if self.downloads.paused() {
+                                    I::Play
+                                } else {
+                                    I::Pause
+                                },
+                                if self.downloads.paused() {
+                                    "继续队列"
+                                } else {
+                                    "暂停排队"
+                                },
+                                false,
+                            )
+                            .tooltip(|w, cx| {
+                                Tooltip::new("暂停新任务，已开始的下载会继续").build(w, cx)
+                            })
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.queue_action(QueueAction::TogglePause, cx);
+                            })),
                         )
-                        .tooltip(|w, cx| {
-                            Tooltip::new("暂停新任务，已开始的下载会继续").build(w, cx)
-                        })
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.paused = !s.paused;
-                            s.pump(cx);
-                        })),
-                    )
-                })
+                    },
+                )
                 .child(
                     tool("dir", I::FolderOpen, "打开下载目录")
                         .bg(rgb(CARD))
                         .on_click(cx.listener(|s, _, _, cx| {
-                            if let Err(e) = std::fs::create_dir_all(&s.library.dir) {
-                                s.message(format!("无法打开目录：{e}"), cx);
-                            } else {
-                                cx.open_with_system(&s.library.dir)
-                            }
+                            s.open_directory(s.library.dir.clone(), cx);
                         })),
                 ),
         );
@@ -712,7 +700,7 @@ impl Studio {
                 .child(
                     self.scroll_frame(
                         "jobs-bar",
-                        &self.jobs_scroll,
+                        &self.downloads.scroll,
                         uniform_list(
                             "jobs",
                             jobs.len(),
@@ -722,7 +710,7 @@ impl Studio {
                                     .collect()
                             }),
                         )
-                        .track_scroll(&self.jobs_scroll)
+                        .track_scroll(&self.downloads.scroll)
                         .size_full(),
                     ),
                 )
@@ -742,9 +730,7 @@ impl Studio {
                                 .child("清除已结束记录")
                                 .tooltip(|w, cx| Tooltip::new("保留本地 .osz 文件").build(w, cx))
                                 .on_click(cx.listener(|s, _, _, cx| {
-                                    s.library.clear_inactive();
-                                    s.save(cx);
-                                    cx.notify();
+                                    s.queue_action(QueueAction::ClearFinished, cx);
                                 })),
                         )
                         .child(space())

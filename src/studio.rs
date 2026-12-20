@@ -12,14 +12,15 @@ pub(crate) use music::Music;
 pub use music::{MusicPanel, Order};
 mod dashboard;
 mod discovery;
+mod downloads;
+pub(crate) use downloads::QueueAction;
 mod persistence;
 mod player;
 mod settings;
 mod work;
 use crate::{
     api::{self, Api, Detail, Difficulty, Page, Query, Set},
-    download::import::{ImportBatch, ImportRequest, ImportResults},
-    download::{Downloader, Job, Library, Package, Receipt, Status, cache_dir},
+    download::{Downloader, Job, Library, Package, Status, cache_dir},
     preview::{Media, Mods, Player, ratings},
 };
 use async_channel::Sender;
@@ -73,14 +74,11 @@ enum Event {
     Audio(u64, crate::music::Signal),
     AudioProgress(u64, async_channel::Receiver<(Duration, f32)>),
     Bulk(BulkEvent),
-    IndexFailed(u32, Arc<AtomicBool>, String),
+    Download(downloads::DownloadEvent),
     SaveFailed(u64, String),
     List(u64, anyhow::Result<Page>),
     Detail(Tab, u64, anyhow::Result<Detail>),
     ImageReady(images::Loaded),
-    Progress(u32, Arc<AtomicBool>, u64, u64),
-    Complete(u32, Arc<AtomicBool>, anyhow::Result<Option<Receipt>>),
-    Imported(ImportResults),
     Buffering(u64, u64, u64),
     Ready(u64, anyhow::Result<Media>),
 }
@@ -125,7 +123,7 @@ pub struct Studio {
     pub images: Images,
     pub selecting: bool,
     pub selection: BTreeMap<u32, Set>,
-    pub paused: bool,
+    pub downloads: downloads::Downloads,
     pub toast: Option<String>,
     pub preview: bool,
     pub player: Option<Player>,
@@ -137,7 +135,6 @@ pub struct Studio {
     pub muted: bool,
     pub discover_grid: GridScroll,
     pub favorites_grid: GridScroll,
-    pub jobs_scroll: UniformListScrollHandle,
     pub settings_scroll: ScrollHandle,
     pub show_options: bool,
     pub fav_page: usize,
@@ -146,7 +143,6 @@ pub struct Studio {
     pub toast_id: u64,
     dl: Downloader,
     tx: Sender<Event>,
-    import_tx: Sender<ImportBatch>,
     persistence: persistence::Persistence,
 }
 
@@ -266,8 +262,7 @@ impl Studio {
         .detach();
         // 工作线程只拿发送端。cx.spawn 在前台异步等待，recv().await 等待期间会让出 UI 线程。
         // view 是弱句柄，跨越 await 时不借用 Studio，也不会为了等一条消息而延长窗口寿命。
-        // 进度和完成事件共用这条无界通道。若改成有界通道，必须处理 try_send 遇到队满的情况，
-        // 否则丢掉一次 Complete 就可能让下载任务一直停在 Running。
+        // 下载进度在发送端合并。完成事件必须送达，否则任务会一直停在 Running。
         let (tx, rx) = async_channel::unbounded();
         cx.spawn(async move |view, cx| {
             while let Ok(event) = rx.recv().await {
@@ -292,27 +287,14 @@ impl Studio {
             cx.notify()
         })
         .detach();
-        // 手动和自动导入共用一个线程，避免同时启动多个客户端。
-        // 关闭窗口时先交付最后一批，再关闭通道，最后等待接收循环退出。
-        let (import_tx, import_rx) = async_channel::unbounded::<ImportBatch>();
-        let events = tx.clone();
-        let importer = thread::spawn(move || {
-            while let Ok(batch) = import_rx.recv_blocking() {
-                let _ = events.try_send(Event::Imported(batch.send()));
-            }
-        });
-        cx.on_release(move |s, cx| {
+        cx.on_release(|s, cx| {
             s.bulk.stop();
             s.images.clear(cx);
             // 此时不能再依赖定时器。交付尚未写入的修改，再等唯一的写入线程退出。
             if let Err(error) = s.persistence.finish(&s.library, &s.tx) {
                 eprintln!("退出时保存失败：{error:#}");
             }
-            if let Some(batch) = s.library.take_import(ImportRequest::Pending) {
-                let _ = s.import_tx.try_send(batch);
-            }
-            s.import_tx.close();
-            let _ = importer.join();
+            s.downloads.finish(&mut s.library);
         })
         .detach();
 
@@ -351,7 +333,7 @@ impl Studio {
             images,
             selecting: false,
             selection: BTreeMap::new(),
-            paused: false,
+            downloads: downloads::Downloads::new(tx.clone()),
             toast: None,
             preview: false,
             player: None,
@@ -363,7 +345,6 @@ impl Studio {
             muted: false,
             discover_grid: GridScroll::default(),
             favorites_grid: GridScroll::default(),
-            jobs_scroll: UniformListScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
             show_options: false,
             fav_page: 0,
@@ -372,7 +353,6 @@ impl Studio {
             toast_id: 0,
             dl: Downloader::new(api),
             tx,
-            import_tx,
         };
         if !readable {
             studio.library.settings.onboarded = true;
@@ -568,143 +548,6 @@ impl Studio {
             self.selection.insert(map.sid, map);
         }
     }
-    pub fn enqueue(&mut self, maps: Vec<Set>, cx: &mut Context<Self>) {
-        self.add_jobs(maps, false, cx)
-    }
-    fn add_jobs(&mut self, maps: Vec<Set>, check_lazer: bool, cx: &mut Context<Self>) {
-        let count = if check_lazer && self.tab == Tab::Downloads {
-            self.library.enqueue_as(maps, true, self.bulk.kind)
-        } else {
-            self.library.enqueue(maps, check_lazer)
-        };
-        if count == 0 {
-            self.message("已在队列中或已下载", cx);
-            return;
-        }
-        self.message(format!("已将 {count} 张谱面加入下载队列"), cx);
-        self.save(cx);
-        self.pump(cx);
-    }
-    /// 只填满当前空余的下载槽位。任务结束后，`receive` 会再次调用这里补位。
-    pub fn pump(&mut self, cx: &mut Context<Self>) {
-        if !self.paused {
-            let location = self.location();
-            let running = self
-                .library
-                .jobs
-                .iter()
-                .filter(|j| j.status == Status::Running)
-                .count();
-            let slots = self.library.concurrency.saturating_sub(running);
-            for job in self
-                .library
-                .jobs
-                .iter_mut()
-                .filter(|j| j.status == Status::Queued)
-                .take(slots)
-            {
-                job.status = Status::Running;
-                let (location, index) = (location.clone(), self.bulk.index.clone());
-                // move 闭包不能借用队列中的 &mut Job。线程拿走任务快照，队列仍由 UI 修改。
-                // Job 内的取消标记是 Arc，克隆后两边仍指向同一个原子变量。
-                let (mut job, dl, tx) = (job.clone(), self.dl.clone(), self.tx.clone());
-                job.fallback = self.library.fallback;
-                let prefs = &self.library.settings;
-                job.transfer = crate::download::Transfer {
-                    direct: prefs.direct_first,
-                    retries: prefs.retries,
-                    speed_mib: prefs.speed_mib,
-                };
-                let check_installed = job.check_lazer && prefs.skip_installed;
-                thread::spawn(move || {
-                    if check_installed {
-                        match location.resolve().and_then(|path| index.load(&path)) {
-                            Ok(ids) if ids.contains(&job.map.sid) => {
-                                let _ =
-                                    tx.try_send(Event::Complete(job.map.sid, job.cancel, Ok(None)));
-                                return;
-                            }
-                            Ok(_) => {}
-                            Err(e) => {
-                                let _ = tx.try_send(Event::IndexFailed(
-                                    job.map.sid,
-                                    job.cancel,
-                                    format!("{e:#}"),
-                                ));
-                                return;
-                            }
-                        }
-                    }
-                    let r = dl.fetch(&job, |n, total| {
-                        let _ =
-                            tx.try_send(Event::Progress(job.map.sid, job.cancel.clone(), n, total));
-                    });
-                    let _ = tx.try_send(Event::Complete(job.map.sid, job.cancel, r.map(Some)));
-                });
-            }
-        }
-        self.auto_import(cx);
-        cx.notify();
-    }
-
-    pub fn choose_path(&mut self, exe: bool, cx: &mut Context<Self>) {
-        if self.bulk.scan.is_some() {
-            return;
-        }
-        let result = cx.prompt_for_paths(PathPromptOptions {
-            files: exe,
-            directories: !exe,
-            multiple: false,
-            prompt: Some(
-                if exe {
-                    crate::platform::CLIENT_PICKER
-                } else {
-                    "选择下载目录"
-                }
-                .into(),
-            ),
-        });
-        cx.spawn(async move |view, cx| {
-            if let Ok(Ok(Some(paths))) = result.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = view.update(cx, |s, cx| {
-                    if s.bulk.scan.is_some() {
-                        return;
-                    }
-                    if exe {
-                        if !crate::platform::valid_client(&path) {
-                            s.message(crate::platform::CLIENT_HINT, cx);
-                            return;
-                        }
-                        s.library.lazer = Some(path);
-                        s.refresh_index(cx);
-                    } else {
-                        s.library.dir = path;
-                    }
-                    s.save(cx);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn auto_import(&mut self, cx: &mut Context<Self>) {
-        if self.library.auto_import_due(self.paused) {
-            self.send_to_lazer(ImportRequest::Pending, cx);
-        }
-    }
-
-    pub fn send_to_lazer(&mut self, request: ImportRequest, cx: &mut Context<Self>) {
-        let Some(batch) = self.library.take_import(request) else {
-            self.message("暂无可导入的谱面", cx);
-            return;
-        };
-        let _ = self.import_tx.try_send(batch);
-        cx.notify();
-    }
-
     pub fn diff(&self) -> Option<&Difficulty> {
         let pane = self.inspector();
         pane.detail.as_ref()?.bid_data.get(pane.difficulty)
@@ -998,16 +841,7 @@ impl Studio {
                 return;
             }
             Event::Bulk(event) => return self.bulk_event(event, cx),
-            Event::IndexFailed(sid, token, error) => {
-                self.paused = true;
-                if let Some(j) = self.library.transfer_job_mut(sid, &token) {
-                    j.status = Status::Queued;
-                }
-                self.bulk.installed = None;
-                self.bulk.library_status = error;
-                self.message("无法核对 lazer 曲库，已暂停队列，请检查数据目录", cx);
-                self.pump(cx);
-            }
+            Event::Download(event) => return self.download_event(event, cx),
             Event::SaveFailed(revision, error) => {
                 if self.persistence.failed(revision) {
                     self.message(format!("保存记录失败：{error}"), cx)
@@ -1040,45 +874,6 @@ impl Studio {
                 {
                     return;
                 }
-            }
-            Event::Progress(sid, token, n, total) => {
-                if let Some(j) = self.library.transfer_job_mut(sid, &token) {
-                    j.bytes = n;
-                    j.total = total;
-                }
-                if self.tab != Tab::Downloads {
-                    return;
-                }
-            }
-            Event::Complete(sid, token, result) => {
-                let auto_import = self.library.auto_import;
-                if let Some(j) = self.library.transfer_job_mut(sid, &token) {
-                    j.finish(result, auto_import);
-                }
-                let finished = !self.library.jobs.iter().any(Job::active);
-                self.save_queue(finished, cx);
-                self.pump(cx);
-                if finished {
-                    let failures = self
-                        .library
-                        .jobs
-                        .iter()
-                        .filter(|j| matches!(j.status, Status::Failed(_)))
-                        .count();
-                    if failures > 0 {
-                        self.message(format!("队列中有 {failures} 项失败，可在下载页重试"), cx);
-                    } else if self.library.settings.notify
-                        && !self.library.jobs.iter().any(Job::importing)
-                    {
-                        self.message("下载队列已处理完毕", cx);
-                    }
-                }
-            }
-            Event::Imported(results) => {
-                let message = self.library.finish_import(results);
-                self.message(message, cx);
-                self.watch_imports(cx);
-                self.auto_import(cx);
             }
             Event::Buffering(token, n, total) if self.preview_token == token => {
                 self.buffer = if let Some(percent) = (100 * n).checked_div(total) {

@@ -133,6 +133,64 @@ impl Hub {
 }
 
 impl Studio {
+    pub fn open_directory(&self, path: PathBuf, cx: &mut Context<Self>) {
+        // 下载或缓存目录可能在外接盘或网络共享上。等文件系统操作结束后再唤起文件管理器。
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { std::fs::create_dir_all(&path).map(|_| path) })
+                .await;
+            let _ = view.update(cx, |s, cx| match result {
+                Ok(path) => cx.open_with_system(&path),
+                Err(e) => s.message(format!("无法打开目录：{e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn choose_path(&mut self, exe: bool, cx: &mut Context<Self>) {
+        if self.bulk.scan.is_some() {
+            return;
+        }
+        let result = cx.prompt_for_paths(PathPromptOptions {
+            files: exe,
+            directories: !exe,
+            multiple: false,
+            prompt: Some(
+                if exe {
+                    crate::platform::CLIENT_PICKER
+                } else {
+                    "选择下载目录"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn(async move |view, cx| {
+            if let Ok(Ok(Some(paths))) = result.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = view.update(cx, |s, cx| {
+                    if s.bulk.scan.is_some() {
+                        return;
+                    }
+                    if exe {
+                        if !crate::platform::valid_client(&path) {
+                            s.message(crate::platform::CLIENT_HINT, cx);
+                            return;
+                        }
+                        s.library.lazer = Some(path);
+                        s.refresh_index(cx);
+                    } else {
+                        s.library.dir = path;
+                    }
+                    s.save(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn configure_account(&mut self, cx: &mut Context<Self>) {
         let routes = self.dl.api.routes();
         let mut options = self.library.catalog.clone();
