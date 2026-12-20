@@ -1,6 +1,6 @@
 # osu!fun 玩家指南
 
-[返回项目首页](../README.md)　·　[简明使用说明](../osuFun-0.11.0-使用说明.txt)　·　[下载最新版本](https://github.com/Asteria1028/osufun-rs/releases/latest)
+[返回项目首页](../README.md)　·　[简明使用说明](../osuFun-0.12.0-使用说明.txt)　·　[下载最新版本](https://github.com/Asteria1028/osufun-rs/releases/latest)
 
 ## 安装与更新
 
