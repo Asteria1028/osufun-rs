@@ -615,8 +615,13 @@ impl Studio {
     }
     pub fn skip_track(&mut self, next: bool, cx: &mut Context<Self>) {
         if self.music.current.is_none() {
-            self.toggle_music(cx);
-        } else if let Some(index) = self.music.queue.step(next, false) {
+            // 未播放时封面已经显示第一首，先把它当作游标，再执行这次切歌。
+            let Some(index) = self.music.shown() else {
+                return;
+            };
+            self.music.queue.begin(&self.music.rows, index);
+        }
+        if let Some(index) = self.music.queue.step(next, false) {
             self.open_track(index, cx);
         }
     }
