@@ -470,7 +470,7 @@ impl Studio {
             self.select(map, cx);
         }
         self.music.clip = Some(sid);
-        self.start_music(Request::Sample(sid), cx);
+        self.start_music(Request::Sample(sid, self.local_maps()), cx);
     }
 
     pub fn play_track(&mut self, index: usize, cx: &mut Context<Self>) {

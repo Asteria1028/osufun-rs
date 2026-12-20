@@ -284,8 +284,83 @@ impl Background {
     }
 }
 
+#[derive(Clone)]
+pub enum Resources {
+    Archive(PathBuf),
+    Library(Arc<std::collections::HashMap<String, PathBuf>>),
+}
+enum Reader<'a> {
+    Archive(ZipArchive<File>),
+    Library(&'a std::collections::HashMap<String, PathBuf>),
+}
+impl Resources {
+    pub fn local(
+        lookup: &crate::lazer::music::Lookup,
+        sid: u32,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        Ok(Self::Library(Arc::new(lookup.files(sid, cancel)?)))
+    }
+    fn open(&self) -> Result<Reader<'_>> {
+        match self {
+            Self::Archive(path) => Ok(Reader::Archive(ZipArchive::new(File::open(path)?)?)),
+            Self::Library(paths) => Ok(Reader::Library(paths)),
+        }
+    }
+    pub fn sample(&self, cancel: &AtomicBool) -> Result<(PathBuf, i32)> {
+        let Self::Library(paths) = self else {
+            bail!("缺少本机文件")
+        };
+        let mut reader = self.open()?;
+        for name in reader.charts()? {
+            let chart = reader.read(&name, 16 * 1024 * 1024, cancel)?;
+            if let Ok(general) = rosu_map::from_bytes::<rosu_map::section::general::General>(&chart)
+                && let Some(path) = paths.get(&crate::lazer::music::normalized(&general.audio_file))
+            {
+                return Ok((path.clone(), general.preview_time));
+            }
+        }
+        bail!("未找到本机音频")
+    }
+}
+impl Reader<'_> {
+    fn charts(&self) -> Result<Vec<String>> {
+        match self {
+            Self::Archive(zip) => chart_names(zip),
+            Self::Library(paths) => {
+                let names: Vec<_> = paths
+                    .keys()
+                    .filter(|k| k.ends_with(".osu"))
+                    .cloned()
+                    .collect();
+                ensure!(names.len() <= 512, "本机谱面难度过多");
+                Ok(names)
+            }
+        }
+    }
+    fn read(&mut self, name: &str, limit: u64, cancel: &AtomicBool) -> Result<Vec<u8>> {
+        match self {
+            Self::Archive(zip) => read_entry(zip, name, limit, cancel),
+            Self::Library(paths) => {
+                let path = paths
+                    .get(&crate::lazer::music::normalized(name))
+                    .context("本机文件缺失")?;
+                let mut file = File::open(path)?;
+                let size = file.metadata()?.len();
+                ensure!(size <= limit, "资源过大");
+                let mut bytes = vec![0; size as usize];
+                for chunk in bytes.chunks_mut(64 * 1024) {
+                    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+                    file.read_exact(chunk)?;
+                }
+                Ok(bytes)
+            }
+        }
+    }
+}
+
 pub struct Media {
-    pub archive: PathBuf,
+    pub archive: Resources,
     pub chart: Arc<Chart>,
     pub background: Option<Background>,
     audio: Option<AudioData>,
@@ -342,11 +417,14 @@ impl Media {
         Self::load_until(path, diff, &AtomicBool::new(false))
     }
     pub fn load_until(path: &Path, diff: &Difficulty, cancel: &AtomicBool) -> Result<Self> {
+        Self::from_source(Resources::Archive(path.to_owned()), diff, cancel)
+    }
+    pub fn from_source(source: Resources, diff: &Difficulty, cancel: &AtomicBool) -> Result<Self> {
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
-        let mut zip = ZipArchive::new(File::open(path)?)?;
+        let mut reader = source.open()?;
         let mut matched = None;
-        for name in chart_names(&zip)? {
-            let bytes = read_entry(&mut zip, &name, 16 * 1024 * 1024, cancel)?;
+        for name in reader.charts()? {
+            let bytes = reader.read(&name, 16 * 1024 * 1024, cancel)?;
             let info: Metadata = rosu_map::from_bytes(&bytes)?;
             // Some mirror entries have a truncated BID. Prefer the exact ID,
             // but keep a matching version in the same ruleset as a fallback.
@@ -364,15 +442,17 @@ impl Media {
             }
         }
         if let Some(map) = matched {
-            let audio = read_entry(&mut zip, &map.audio_file, 128 * 1024 * 1024, cancel)
+            let audio = reader
+                .read(&map.audio_file, 128 * 1024 * 1024, cancel)
                 .ok()
                 .map(|data| AudioData(Arc::new(data)));
-            let background = read_entry(&mut zip, &map.background_file, 24 * 1024 * 1024, cancel)
+            let background = reader
+                .read(&map.background_file, 24 * 1024 * 1024, cancel)
                 .ok()
                 .and_then(Background::new);
             ensure!(!cancel.load(Ordering::Relaxed), "已取消");
             return Ok(Self {
-                archive: path.to_owned(),
+                archive: source,
                 chart: Arc::new(Chart::new(map)?),
                 audio,
                 background,
@@ -618,7 +698,7 @@ SliderMultiplier:1
                     mods.toggle(id);
                 }
                 let values = ratings::calculate(
-                    &job.path,
+                    &Resources::Archive(job.path.clone()),
                     &detail.bid_data,
                     mods,
                     Engine::Auto,

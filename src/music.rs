@@ -83,6 +83,76 @@ fn download(api: &Api, sid: u32, cancel: &AtomicBool) -> Result<Arc<[u8]>> {
 
 type Audio = Box<dyn Source<Item = f32> + Send>;
 
+// Seek to the chart's preview time without decoding the preceding minutes.
+// Keep the timeline relative to the clip when scrubbing.
+struct Clip {
+    source: Audio,
+    offset: Duration,
+    length: Duration,
+    remaining: u64,
+}
+impl Clip {
+    fn new(mut source: Audio, ms: i32) -> Result<Self> {
+        let total = source.total_duration().context("本地音轨时长未知")?;
+        let offset = Duration::from_millis(ms.max(0) as u64);
+        let offset = if ms < 0 || offset >= total {
+            total / 3
+        } else {
+            offset
+        };
+        let length = (total - offset).min(Duration::from_secs(30));
+        if offset > Duration::ZERO {
+            source
+                .try_seek(offset)
+                .map_err(|_| anyhow::anyhow!("本地音轨定位失败"))?;
+        }
+        let mut clip = Self {
+            source,
+            offset,
+            length,
+            remaining: 0,
+        };
+        clip.remaining = clip.samples(length);
+        Ok(clip)
+    }
+    fn samples(&self, d: Duration) -> u64 {
+        (d.as_secs_f64() * f64::from(self.source.sample_rate()) * f64::from(self.source.channels()))
+            as u64
+    }
+}
+impl Iterator for Clip {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        self.source.next()
+    }
+}
+impl Source for Clip {
+    fn current_span_len(&self) -> Option<usize> {
+        Some(
+            self.source
+                .current_span_len()
+                .unwrap_or(usize::MAX)
+                .min(self.remaining as usize),
+        )
+    }
+    fn channels(&self) -> u16 {
+        self.source.channels()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.source.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        Some(self.length)
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        let pos = pos.min(self.length);
+        self.source.try_seek(self.offset + pos)?;
+        self.remaining = self.samples(self.length - pos);
+        Ok(())
+    }
+}
+
 fn decode_sample(bytes: Arc<[u8]>) -> Result<Audio> {
     let len = bytes.len() as u64;
     let decoder = Decoder::builder()
@@ -94,7 +164,7 @@ fn decode_sample(bytes: Arc<[u8]>) -> Result<Audio> {
 }
 
 pub enum Request {
-    Sample(u32),
+    Sample(u32, crate::lazer::music::Lookup),
     Local(PathBuf, Track),
 }
 
@@ -181,7 +251,7 @@ impl Engine {
         let cancel = Arc::new(AtomicBool::new(false));
         let animate = Arc::new(AtomicBool::new(false));
         let queue = match request {
-            Request::Sample(_) => &self.samples,
+            Request::Sample(..) => &self.samples,
             Request::Local(..) => &self.library,
         };
         let _ = queue.force_send(Job {
@@ -203,14 +273,39 @@ impl Engine {
 impl Job {
     fn open(&self, api: &Api, cache: &Mutex<Samples>) -> Result<(Audio, Option<PathBuf>)> {
         match &self.request {
-            Request::Sample(sid) => {
+            Request::Sample(sid, lookup) => {
+                if let Ok(local) = crate::preview::Resources::local(lookup, *sid, &self.cancel)
+                    && let Ok((path, ms)) = local.sample(&self.cancel)
+                    && let Ok(file) = File::open(path)
+                    && let Ok(decoder) = Decoder::try_from(file)
+                    && let Ok(clip) = Clip::new(Box::new(decoder), ms)
+                {
+                    return Ok((Box::new(clip), None));
+                }
+                ensure!(!self.cancel.load(Ordering::Acquire), "已取消试听");
                 let cached = cache.lock().unwrap().get(*sid);
                 if let Some(data) = cached {
                     return Ok((decode_sample(data)?, None));
                 }
+                let path = crate::download::cache_dir()
+                    .join("preview")
+                    .join(format!("sample-{sid}.mp3"));
+                if let Ok(file) = File::open(&path) {
+                    let mut bytes = Vec::new();
+                    if file
+                        .take((MAX_SAMPLE + 1) as u64)
+                        .read_to_end(&mut bytes)
+                        .is_ok()
+                        && bytes.len() <= MAX_SAMPLE
+                        && let Ok(audio) = decode_sample(bytes.into())
+                    {
+                        return Ok((audio, None));
+                    }
+                }
                 let data =
                     download(api, *sid, &self.cancel).context("暂时无法获取这首歌的试听片段")?;
                 let source = decode_sample(data.clone()).context("无法解码试听片段")?;
+                let _ = crate::profile::store(&path, &data);
                 cache.lock().unwrap().insert(*sid, data);
                 Ok((source, None))
             }
@@ -338,6 +433,21 @@ impl Source for Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_clip_stays_within_the_preview_window_when_seeking() {
+        let source = rodio::buffer::SamplesBuffer::new(
+            1,
+            1000,
+            (0..60000).map(|v| v as f32).collect::<Vec<_>>(),
+        );
+        let mut clip = Clip::new(Box::new(source), 10000).unwrap();
+        assert_eq!(clip.next(), Some(10000.));
+        assert_eq!(clip.total_duration(), Some(Duration::from_secs(30)));
+        clip.try_seek(Duration::from_secs(29)).unwrap();
+        assert_eq!(clip.next(), Some(39000.));
+        assert_eq!(clip.count(), 999);
+    }
 
     #[test]
     fn cache_is_lru_and_bounded_by_count_and_bytes() {

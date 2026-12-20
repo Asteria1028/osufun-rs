@@ -678,6 +678,13 @@ impl Studio {
         self.rating_cancel.store(true, Ordering::Relaxed);
         self.player = None;
     }
+    fn local_maps(&self) -> crate::lazer::music::Lookup {
+        crate::lazer::music::Lookup {
+            location: self.location(),
+            index: self.bulk.index.clone(),
+        }
+    }
+
     pub fn open_preview(&mut self, cx: &mut Context<Self>) {
         let (Some(map), Some(diff)) = (self.inspector().selected.clone(), self.diff().cloned())
         else {
@@ -704,15 +711,19 @@ impl Studio {
         job.transfer.retries = self.library.settings.retries;
         job.transfer.speed_mib = self.library.settings.speed_mib;
         let (token, dl, tx) = (self.preview_token, self.dl.clone(), self.tx.clone());
+        let lookup = self.local_maps();
         self.preview_work.submit(move || {
             if job.cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let media = dl
-                .fetch(&job, |n, total| {
-                    let _ = tx.try_send(Event::Buffering(token, n, total));
-                })
-                .and_then(|_| Media::load_until(&job.path, &diff, &job.cancel));
+            let media = crate::preview::Resources::local(&lookup, job.map.sid, &job.cancel)
+                .and_then(|files| Media::from_source(files, &diff, &job.cancel))
+                .or_else(|_| {
+                    dl.fetch(&job, |n, total| {
+                        let _ = tx.try_send(Event::Buffering(token, n, total));
+                    })
+                    .and_then(|_| Media::load_until(&job.path, &diff, &job.cancel))
+                });
             if !job.cancel.load(Ordering::Relaxed) {
                 let _ = tx.try_send(Event::Ready(token, media));
             }

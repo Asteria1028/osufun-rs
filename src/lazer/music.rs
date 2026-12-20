@@ -46,7 +46,7 @@ pub struct Files {
     pub background: Option<PathBuf>,
 }
 
-fn normalized(name: &str) -> String {
+pub(crate) fn normalized(name: &str) -> String {
     name.trim()
         .replace('\\', "/")
         .trim_start_matches("./")
@@ -181,6 +181,61 @@ fn file_links(f: &mut File, node: Array, depth: u8, out: &mut Vec<i64>) -> Resul
     Ok(())
 }
 
+/// Resolve a single installed set on a worker. Only hashes stored by lazer
+/// become disk paths. Names from the chart are case-insensitive lookup keys.
+#[derive(Clone)]
+pub struct Lookup {
+    pub location: Location,
+    pub index: super::Index,
+}
+impl Lookup {
+    pub fn files(&self, sid: u32, cancel: &AtomicBool) -> Result<HashMap<String, PathBuf>> {
+        let root = self.location.resolve()?;
+        ensure!(
+            sid > 0 && self.index.load(&root)?.contains(&sid),
+            "本机未安装该谱面"
+        );
+        snapshot(&root, |f, version| {
+            let (names, tables) = catalog(f, version)?;
+            let sets = Table::new(f, &names, &tables, "class_BeatmapSet")?;
+            let mut links = Vec::new();
+            for leaf in sets.leaves(f)? {
+                ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+                let ids = sets.column(f, &leaf, "OnlineID", 0)?;
+                for i in 0..ids.count {
+                    if ids.int(i)? == i64::from(sid)
+                        && sets.column(f, &leaf, "DeletePending", 1)?.int(i)? == 0
+                    {
+                        let list = sets.column(f, &leaf, "Files", 12)?.child(f, i)?;
+                        file_links(f, list, 0, &mut links)?;
+                        break;
+                    }
+                }
+                if !links.is_empty() {
+                    break;
+                }
+            }
+            let usages = Table::new(f, &names, &tables, "class_RealmNamedFileUsage")?;
+            let files = Table::new(f, &names, &tables, "class_File")?;
+            let mut paths = HashMap::new();
+            for key in links {
+                ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+                let (entry, row) = usages.lookup(f, key)?;
+                let name = normalized(&usages.column(f, &entry, "Filename", 2)?.text(f, row)?);
+                let key = usages.column(f, &entry, "File", 12)?.int(row)?;
+                let (record, row) = files.lookup(f, key)?;
+                let hash = files
+                    .column(f, &record, "Hash", 2)?
+                    .text(f, row)?
+                    .to_ascii_lowercase();
+                paths.insert(name, path_for(&root, &hash)?);
+            }
+            ensure!(!paths.is_empty(), "本机谱面文件缺失");
+            Ok(paths)
+        })
+    }
+}
+
 impl Track {
     pub fn has_background(&self) -> bool {
         !self.background.is_empty()
@@ -242,6 +297,57 @@ mod tests {
     fn compares_names_without_building_paths_from_them() {
         assert_eq!(normalized(r".\MUSIC\Track.MP3"), "music/track.mp3");
         assert!(path_for(Path::new("root"), "../not-a-hash").is_err());
+    }
+
+    #[test]
+    #[ignore = "Read one installed set for offline audio, preview and mod ratings without an output device"]
+    fn local_discovery_media() -> Result<()> {
+        use crate::{
+            api::Difficulty,
+            preferences::Engine,
+            preview::{Media, Mods, Resources, ratings},
+        };
+        let cancel = AtomicBool::new(false);
+        let lookup = Lookup {
+            location: Location::default(),
+            index: Default::default(),
+        };
+        let root = lookup.location.resolve()?;
+        let sets = lookup.index.load(&root)?;
+        for &sid in sets.iter().take(12) {
+            let Ok(source) = Resources::local(&lookup, sid, &cancel) else {
+                continue;
+            };
+            let Ok((path, _)) = source.sample(&cancel) else {
+                continue;
+            };
+            let mut audio = rodio::Decoder::try_from(File::open(path)?)?;
+            ensure!(audio.next().is_some(), "empty local sample");
+            let Resources::Library(entries) = &source else {
+                unreachable!()
+            };
+            let chart = entries
+                .iter()
+                .find(|(name, _)| name.ends_with(".osu"))
+                .unwrap();
+            let bytes = std::fs::read(chart.1)?;
+            let meta = rosu_map::from_bytes::<rosu_map::section::metadata::Metadata>(&bytes)?;
+            let general = rosu_map::from_bytes::<rosu_map::section::general::General>(&bytes)?;
+            let diff = Difficulty {
+                bid: meta.beatmap_id as u32,
+                version: meta.version,
+                mode: general.mode as u8,
+                ..Default::default()
+            };
+            let media = Media::from_source(source, &diff, &cancel)?;
+            let mut mods = Mods::default();
+            mods.toggle("DT");
+            let stars =
+                ratings::calculate(&media.archive, &[diff], mods, Engine::Rust, None, &cancel)?;
+            ensure!(stars[0].is_some(), "missing local mod rating");
+            return Ok(());
+        }
+        bail!("未发现可试听的本地谱面")
     }
 
     #[test]

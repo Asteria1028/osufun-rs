@@ -1,13 +1,13 @@
 //! Rate every listed difficulty against the .osu files in the playing archive.
-use super::{Difficulty, Metadata, Mods, chart_names, read_entry};
+use super::{Difficulty, Metadata, Mods, Resources};
 use crate::{performance, preferences::Engine};
 use anyhow::{Result, ensure};
+#[cfg(test)]
+use std::fs::File;
 use std::{
-    fs::File,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
-use zip::ZipArchive;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Stars {
@@ -42,14 +42,14 @@ fn estimate(map: &rosu_pp::Beatmap, mods: &[serde_json::Value]) -> Option<Stars>
 }
 
 pub fn calculate(
-    path: &Path,
+    path: &Resources,
     diffs: &[Difficulty],
     mods: Mods,
     engine: Engine,
     exe: Option<&Path>,
     cancel: &AtomicBool,
 ) -> Result<Vec<Option<Stars>>> {
-    let mut zip = ZipArchive::new(File::open(path)?)?;
+    let mut reader = path.open()?;
     let settings = std::array::from_fn::<_, 4, _>(|mode| mod_settings(mods, mode as u8));
     let mut ratings = vec![None; diffs.len()];
     let mut exact = vec![false; diffs.len()];
@@ -57,9 +57,9 @@ pub fn calculate(
     let mut remaining = 64 * 1024 * 1024;
     let use_official = cfg!(lazer_calculator) && engine != Engine::Rust && exe.is_some();
     let mut charts = vec![None; diffs.len()];
-    for name in chart_names(&zip)? {
+    for name in reader.charts()? {
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
-        let Ok(bytes) = read_entry(&mut zip, &name, remaining.min(16 * 1024 * 1024), cancel) else {
+        let Ok(bytes) = reader.read(&name, remaining.min(16 * 1024 * 1024), cancel) else {
             continue;
         };
         remaining -= bytes.len() as u64;
@@ -173,7 +173,7 @@ fn ratings_follow_modes_mods_and_engine() {
         let mut mods = Mods::default();
         mods.toggle(id);
         calculate(
-            &path,
+            &Resources::Archive(path.clone()),
             &detail.bid_data,
             mods,
             engine,
