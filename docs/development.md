@@ -85,9 +85,10 @@ UI 测试使用 GPUI Kit 的内存窗口，覆盖两种尺寸的首次引导、�
 普通测试使用临时 Realm 验证歌曲去重、待删除过滤、文件关联和只读访问。以下集成测试需按条件单独执行。
 
 - `cargo test --locked local_music_library -- --ignored --nocapture` 只读扫描当前账号的默认 lazer 曲库，抽样解码音轨、定位并检查背景。
-- `cargo test --locked local_music_output -- --ignored --nocapture` 需要可用的音频输出设备和至少三首本机歌曲，以零音量测试播放、暂停、定位、快速切歌和自然结束。
+- `cargo test --locked local_music_output -- --ignored --nocapture` 需要可用的音频输出设备和至少三首本机歌曲。用临时配置保存和读取播放模式、歌曲及进度，以零音量测试续播、暂停、定位、快速切歌和自然结束。
+- `cargo test --locked --features ui-tests resumed_song` 在内存窗口验证恢复暂停状态、首次切歌、曲库和队列的定位动画以及系统减少动态效果设置。
 - `cargo test --locked live_music_sample -- --ignored --nocapture` 从 osu! 获取一首公开曲目的试听片段，检查解码与跳转，不打开音频设备。
-- `cargo test --locked live_lyrics -- --ignored --nocapture` 使用固定的公开示例曲目验证 [LRCLIB](https://lrclib.net/docs) 同步歌词响应，不读取玩家曲库。常规 UI 测试使用自写的临时 LRC 文件。
+- `cargo test --locked live_lyrics -- --ignored --nocapture` 使用固定的公开示例曲目验证网易云音乐、酷狗和 [LRCLIB](https://lrclib.net/docs) 的搜索、同步歌词与手动选版，不读取玩家曲库。常规测试使用模拟响应和临时 LRC 文件。
 
 播放器的分栏布局和歌词交互参考了 [SPlayer](https://github.com/SPlayer-Dev/SPlayer) 和 [Apple Music-like Lyrics](https://github.com/Steve-xmh/applemusic-like-lyrics)，由 Rust 和 GPUI 原生实现。
 
