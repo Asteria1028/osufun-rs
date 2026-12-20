@@ -252,6 +252,10 @@ impl Studio {
             }
         });
         cx.on_release(move |s, cx| {
+            if s.bulk.scan.is_some() && s.writable {
+                let _ = s.library.save();
+            }
+            s.bulk.stop();
             s.images.clear(cx);
             if let Some(batch) = s.library.take_import(ImportRequest::Pending) {
                 let _ = s.import_tx.try_send(batch);
@@ -409,7 +413,8 @@ impl Studio {
                 Tab::Music if self.music.collection.is_none() => self.scan_music(cx),
                 Tab::Music => self.filter_music(cx),
                 Tab::Profile if self.dashboard.stale() => self.load_profile(cx),
-                Tab::Profile | Tab::Speed | Tab::Downloads | Tab::Welcome | Tab::Settings => {}
+                Tab::Downloads => self.checkpoint_status(cx),
+                Tab::Profile | Tab::Speed | Tab::Welcome | Tab::Settings => {}
             }
             if tab == Tab::Music {
                 self.sync_lyrics(cx);

@@ -229,7 +229,7 @@ mod tests {
         )?;
         ensure!(!keyword.data.is_empty(), "empty search");
         crate::api::player::live(&mut api)?;
-        Ok(())
+        crate::batch::live_resume(&mut api)
     }
 
     #[test]

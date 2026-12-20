@@ -177,7 +177,7 @@ pub fn cache_dir() -> PathBuf {
         .join("osuFun")
         .join("cache")
 }
-fn library_path() -> PathBuf {
+pub(crate) fn library_path() -> PathBuf {
     if let Some(home) = portable() {
         return home.join("library.json");
     }

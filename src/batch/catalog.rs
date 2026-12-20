@@ -245,6 +245,7 @@ fn check_limit(response: &reqwest::blocking::Response) -> Result<()> {
 }
 
 impl Catalog {
+    #[cfg(test)]
     pub(super) fn open(options: &Options) -> Result<Self> {
         Self::with_settings(options, &Settings::default())
     }

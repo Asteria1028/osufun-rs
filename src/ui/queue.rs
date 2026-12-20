@@ -222,6 +222,7 @@ impl Studio {
                             .when(!busy, |el| {
                                 el.on_click(cx.listener(move |s, _, _, cx| {
                                     s.library.catalog.mode = i as u8;
+                                    s.checkpoint_status(cx);
                                     s.bulk.summary = None;
                                     s.save(cx);
                                     cx.notify();
@@ -264,6 +265,7 @@ impl Studio {
                                 .when(!busy, |el| {
                                     el.on_click(cx.listener(move |s, _, _, cx| {
                                         s.library.catalog.ranked_only = strict;
+                                        s.checkpoint_status(cx);
                                         s.bulk.summary = None;
                                         s.save(cx);
                                         cx.notify();
@@ -302,12 +304,27 @@ impl Studio {
                         s.settings_page(crate::studio::Section::Account, cx)
                     })),
             );
+        if let Some(label) = self.bulk.checkpoint.clone() {
+            form = form.child(
+                row()
+                    .gap(px(5.))
+                    .child(text(label, 12., MUTED).flex_1())
+                    .when(!busy, |r| {
+                        r.child(
+                            tool("rescan-all", I::RefreshCw, "重新全量检查，不添加下载任务")
+                                .on_click(cx.listener(|s, _, _, cx| s.start_scan(false, true, cx))),
+                        )
+                    }),
+            );
+        }
         if busy {
             form = form.child(
                 action("scan-cancel", I::X, "停止检查", false)
                     .h(px(39.))
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.bulk.stop();
+                        s.save(cx);
+                        s.checkpoint_status(cx);
                         cx.notify();
                     })),
             );
@@ -319,13 +336,13 @@ impl Studio {
                         action("scan-only", I::Search, "仅检查", false)
                             .flex_1()
                             .h(px(39.))
-                            .on_click(cx.listener(|s, _, _, cx| s.start_scan(false, cx))),
+                            .on_click(cx.listener(|s, _, _, cx| s.start_scan(false, false, cx))),
                     )
                     .child(
                         action("auto-download", I::Download, "开始下载", true)
                             .flex_1()
                             .h(px(39.))
-                            .on_click(cx.listener(|s, _, _, cx| s.start_scan(true, cx))),
+                            .on_click(cx.listener(|s, _, _, cx| s.start_scan(true, false, cx))),
                     ),
             );
         }

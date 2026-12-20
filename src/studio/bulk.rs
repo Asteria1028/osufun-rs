@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    batch::{Counts, Report, Request},
+    batch::{Counts, Report, Request, Scan},
     download::import::ImportState,
     lazer::{Index, Location},
 };
@@ -22,6 +22,8 @@ pub struct Bulk {
     // the index or opens client.realm.
     pub(super) installed: Option<Arc<HashSet<u32>>>,
     pub summary: Option<String>,
+    pub checkpoint: Option<String>,
+    added: usize,
     pub scan: Option<Arc<AtomicBool>>,
     pub index: Index,
     import_watch: Option<Task<()>>,
@@ -52,6 +54,7 @@ impl Bulk {
             let DatePickerEvent::Change(date) = event;
             if let Date::Single(Some(day)) = date.date() {
                 s.library.catalog.date = day.to_string();
+                s.checkpoint_status(cx);
                 s.bulk.summary = None;
                 s.save(cx);
                 cx.notify();
@@ -68,6 +71,8 @@ impl Bulk {
             library_status: "正在检测曲库…".into(),
             installed: None,
             summary: None,
+            checkpoint: None,
+            added: 0,
             scan: None,
             index: Index::default(),
             import_watch: None,
@@ -89,7 +94,10 @@ impl Bulk {
         self.scan_id += 1;
         if let Some(cancel) = self.scan.take() {
             cancel.store(true, Ordering::Relaxed);
-            self.summary = Some("已停止检查，未添加下载任务".into());
+            self.summary = Some(format!(
+                "已停止 · 已保存的分页可继续 · 本次入队 {}",
+                self.added
+            ));
         }
     }
 }
@@ -98,7 +106,7 @@ type LibraryIndex = (PathBuf, Arc<HashSet<u32>>);
 
 pub(super) enum BulkEvent {
     Indexed(u64, anyhow::Result<LibraryIndex>),
-    Scanning(u64, Counts),
+    Scanning(u64, Counts, Vec<Set>),
     Finished(u64, bool, anyhow::Result<Report>),
 }
 
@@ -271,7 +279,35 @@ impl Studio {
         .detach();
     }
 
-    pub fn start_scan(&mut self, download: bool, cx: &mut Context<Self>) {
+    pub fn checkpoint_status(&mut self, cx: &mut Context<Self>) {
+        self.bulk.checkpoint = None;
+        let o = self.library.catalog.clone();
+        let id = self.bulk.scan_id;
+        cx.spawn(async move |view, cx| {
+            let (o, note) = cx
+                .background_executor()
+                .spawn(async move {
+                    let note = crate::batch::scan_status(&o);
+                    (o, note)
+                })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                let current = &s.library.catalog;
+                if id == s.bulk.scan_id
+                    && s.bulk.scan.is_none()
+                    && current.date == o.date
+                    && current.mode == o.mode
+                    && current.ranked_only == o.ranked_only
+                {
+                    s.bulk.checkpoint = note;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn start_scan(&mut self, download: bool, full: bool, cx: &mut Context<Self>) {
         if self.hub.key_busy {
             self.message("请等待密钥操作结束", cx);
             return;
@@ -289,6 +325,8 @@ impl Studio {
         if self.bulk.scan.is_some() {
             return;
         }
+        self.bulk.added = 0;
+        let settings = self.library.settings.network.clone();
         self.bulk.scan_id += 1;
         if self.library.settings.skip_installed {
             self.bulk.epoch += 1;
@@ -326,10 +364,25 @@ impl Studio {
             }
             thread::spawn(move || {
                 let result = (|| {
+                    let run = |ids: &HashSet<u32>| {
+                        request.run(
+                            Scan {
+                                installed: ids,
+                                stop: &stop,
+                                full,
+                                stream: download,
+                                end: chrono::Utc::now().naive_utc(),
+                            },
+                            &settings,
+                            |counts, maps| {
+                                let _ = tx.try_send(Event::Bulk(BulkEvent::Scanning(
+                                    scan_id, counts, maps,
+                                )));
+                            },
+                        )
+                    };
                     if !skip {
-                        return request.run(&HashSet::new(), &stop, |counts| {
-                            let _ = tx.try_send(Event::Bulk(BulkEvent::Scanning(scan_id, counts)));
-                        });
+                        return run(&HashSet::new());
                     }
                     let loaded = location
                         .resolve()
@@ -348,9 +401,7 @@ impl Studio {
                         epoch,
                         Ok((root, ids.clone())),
                     )));
-                    request.run(&ids, &stop, |counts| {
-                        let _ = tx.try_send(Event::Bulk(BulkEvent::Scanning(scan_id, counts)));
-                    })
+                    run(&ids)
                 })();
                 let _ = tx.try_send(Event::Bulk(BulkEvent::Finished(scan_id, download, result)));
             });
@@ -375,28 +426,42 @@ impl Studio {
                     self.bulk.library_status = format!("{e:#}");
                 }
             },
-            BulkEvent::Scanning(id, counts) if self.bulk.scan_id == id => {
-                self.bulk.summary = Some(format!(
-                    "第 {} 页 · {} · 匹配 {} 张",
-                    counts.pages, counts.through, counts.found
-                ));
+            BulkEvent::Scanning(id, counts, maps) if self.bulk.scan_id == id => {
+                if !maps.is_empty() {
+                    let added = self.library.enqueue_as(maps, true, self.bulk.kind);
+                    if added > 0 {
+                        self.bulk.added += added;
+                        if self.bulk.added == added
+                            || self.library.jobs.len() < 128
+                            || self.last_save.elapsed() >= Duration::from_secs(4)
+                        {
+                            self.save(cx);
+                        }
+                        self.pump(cx);
+                    }
+                }
+                self.bulk.checkpoint = Some(counts.sync);
+                self.bulk.summary = Some(if counts.note.is_empty() {
+                    format!(
+                        "第 {} 页 · {} · 匹配 {} 张 · 入队 {}",
+                        counts.pages, counts.through, counts.found, self.bulk.added
+                    )
+                } else {
+                    counts.note
+                });
             }
             BulkEvent::Finished(id, download, result) if self.bulk.scan_id == id => {
                 self.bulk.scan = None;
+                if self.bulk.added > 0 {
+                    self.save(cx);
+                }
                 self.bulk.summary = Some(match result {
                     Ok(report) => {
                         let c = report.counts;
                         let result = if download {
-                            let added =
-                                self.library
-                                    .enqueue_as(report.missing, true, self.bulk.kind);
-                            if added > 0 {
-                                self.save(cx);
-                                self.pump(cx);
-                            }
-                            format!("已入队 {added}")
+                            format!("已入队 {}", self.bulk.added)
                         } else {
-                            format!("待下载 {}", report.missing.len())
+                            format!("待下载 {}", report.missing)
                         };
                         format!(
                             "匹配 {} · lazer 已有 {} · 本地或队列 {} · {result}",
