@@ -97,8 +97,21 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             assert_round_hover(window, "music-play");
+            assert!(window.find("music-popular").visible());
+            view.update(cx, |s, cx| {
+                s.music.popular = Some(
+                    [(3, 17), (2, 43), (55, 100), (4096, 500)]
+                        .into_iter()
+                        .collect(),
+                );
+                s.filter_music(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).music.rows, [54, 1, 2]);
             window.click("music-favorites", cx);
             assert_eq!(view.read(cx).music.rows, vec![1]);
+            window.click("music-popular", cx);
+            assert!(view.read(cx).music.popular.is_none());
             window.click("music-favorites", cx);
             window.click("music-order", cx);
             assert!(view.read(cx).music.order() == Order::One);
@@ -216,6 +229,95 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn both_search_clear_buttons_immediately_restore_the_selected_feed(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1120.), px(720.)), |window, cx| {
+        let content = cx.new(|cx| {
+            let mut lib = Library::default();
+            lib.catalog.ignore_config = true;
+            // Defer network work until the vault is ready, as on a cold start.
+            lib.settings.network.preference = crate::network::Preference::Official;
+            let mut s = Studio::from_library(window, cx, Ok(lib), false);
+            s.library.settings.onboarded = true;
+            s.hub.loading_vault = true;
+            s.tab = Tab::Discover;
+            s
+        });
+        view = Some(content.clone());
+        Root::new(content, window, cx)
+    });
+    let view = view.unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        for clear in ["clear", "clear-query"] {
+            view.update(cx, |s, cx| {
+                s.query.mode = Some(3);
+                s.query.newest = true;
+                s.query.text = "quaver".into();
+                s.search
+                    .update(cx, |input, cx| input.set_value("quaver", window, cx));
+                s.feed.items = vec![crate::api::Set::from_id(0)];
+                s.feed.error = Some("old error".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(clear, cx);
+            let s = view.read(cx);
+            assert!(s.query.text.is_empty() && s.search.read(cx).value().is_empty());
+            assert!(s.feed.items.is_empty() && s.feed.has_more() && s.feed.error.is_none());
+            assert_eq!(s.query.mode, Some(3));
+            assert!(s.query.newest);
+        }
+        window.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn best_scores_and_recent_history_are_independent(cx: &mut TestAppContext) {
+    use crate::profile::{self, Play, Source};
+    cx.update(gpui_kit::init);
+    for (w, h) in [(930., 600.), (1440., 900.)] {
+        let mut view = None;
+        let handle = cx.open_window(size(px(w), px(h)), |window, cx| {
+            let content = cx.new(|cx| {
+                let mut lib = Library::default();
+                lib.catalog.ignore_config = true;
+                let mut s = Studio::from_library(window, cx, Ok(lib), false);
+                s.library.settings.onboarded = true;
+                s.tab = Tab::Profile;
+                let d = &mut s.dashboard;
+                d.overview = Some(profile::compose("player", Source::Combined, None, &[]));
+                d.best = Some(vec![Play {
+                    id: 17,
+                    pp: Some(456.),
+                    passed: true,
+                    rank: "A".into(),
+                    ..Default::default()
+                }]);
+                d.selected = Some(0);
+                d.chart_error = Some("test unavailable".into());
+                s
+            });
+            view = Some(content.clone());
+            Root::new(content, window, cx)
+        });
+        let view = view.unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).dashboard.current().unwrap().id, 17);
+            let best = window.find("profile-best");
+            assert!(best.visible() && best.bounds().bottom() < px(h));
+            window.click("profile-best", cx);
+            let d = &view.read(cx).dashboard;
+            assert!(d.best.is_none() && d.current().is_none() && d.plays().is_empty());
+            window.remove_window();
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn preview_mod_ratings(cx: &mut TestAppContext) {
     use crate::preview::{Media, Mods, Player, ratings::sample_set};
     cx.update(gpui_kit::init);
@@ -280,6 +382,16 @@ fn preview_mod_ratings(cx: &mut TestAppContext) {
         let s = view.read(cx);
         assert!(!s.preview && s.preview_ratings.is_empty());
         assert_eq!(s.diff().unwrap().star, 1.);
+        view.update(cx, |s, cx| {
+            let passed = s.diff().unwrap().bid;
+            s.inspector_mut(s.tab).passes = Some([passed].into_iter().collect());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let progress = window.find("check-passes");
+        let next = window.find("next-unpassed");
+        assert!(progress.visible() && next.visible() && progress.bounds().right() <= px(930.));
+        assert!(next.bounds().right() <= progress.bounds().left());
         window.remove_window();
     })
     .unwrap();
@@ -444,6 +556,22 @@ fn settings_and_onboarding(cx: &mut TestAppContext) {
                 window.click(id, cx);
                 assert_eq!(view.read(cx).hub.section, section);
             }
+            window.click(("category", Section::Network as usize), cx);
+            assert_eq!(
+                view.read(cx).library.settings.network.preference,
+                crate::network::Preference::Domestic
+            );
+            window.click(("source-order", 2usize), cx);
+            assert_eq!(
+                view.read(cx).library.settings.network.preference,
+                crate::network::Preference::Official
+            );
+            window.click(("source-order", 0usize), cx);
+            window.click("data-fallback", cx);
+            assert!(!view.read(cx).library.settings.network.fallback);
+            window.click("reset-section", cx);
+            window.click("accept-confirm", cx);
+            assert_eq!(view.read(cx).library.settings.network, Default::default());
             window.click(("category", 0usize), cx);
             window.click(("palette", 1usize), cx);
             assert_eq!(view.read(cx).library.settings.palette, 1);
