@@ -1,6 +1,6 @@
 # 构建与测试
 
-[返回项目首页](../README.md)　·　[玩家指南](./guide.md)
+[返回项目首页](../README.md)　·　[源码导读](./architecture.md)　·　[玩家指南](./guide.md)
 
 ## 从源码构建
 
@@ -11,7 +11,7 @@ cargo run --locked
 cargo build --release --locked
 ```
 
-发布版位于 `target\release\osufun.exe`，图标资源已嵌入。项目使用 [GPUI Kit](https://docs.rs/gpui-kit/) 的原生窗口、输入、图标和滚动组件。预览画布在 `src/playfield.rs`，解析、播放和 Mods 在 `src/preview.rs`，队列与文件处理在 `src/download.rs` 和 `src/studio.rs`。
+发布版位于 `target\release\osufun.exe`，图标资源已嵌入。项目使用 [GPUI Kit](https://docs.rs/gpui-kit/) 的原生窗口、输入、图标和滚动组件。[预览视图](../src/ui/viewer.rs) 调用 [画布](../src/playfield.rs) 绘制物件，[音频线程](../src/preview/audio.rs) 负责设备和解码。下载相关代码分为 [队列调度](../src/studio/downloads.rs)、[文件传输](../src/download.rs) 和 [配置保存](../src/studio/persistence.rs)。
 
 构建包含官方计算器和曲库清理组件的版本还需安装 .NET 10 SDK 和 osu!lazer。默认从 `%LOCALAPPDATA%\osulazer\current` 引用官方程序集，构建时可用 `OSUFUN_LAZER_ROOT` 指定包含 `osu.Game.dll` 的目录。构建脚本编译 `tools/LazerPerformance` 和 `tools/LazerLibrary`，仅嵌入自有适配程序和运行时配置。缺少这些构建依赖时会生成使用 Rust 估算的版本，曲库清理需要单独的 .NET 组件。
 
