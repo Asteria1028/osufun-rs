@@ -553,7 +553,7 @@ impl Studio {
             &grid.handle,
             list,
             self.library.settings.scroll,
-            std::mem::take(&mut grid.return_to_top),
+            std::mem::take(&mut grid.return_to_top).then_some(px(0.)),
         );
         if discover && let Some(error) = &self.feed.error {
             let hint = error.clone();

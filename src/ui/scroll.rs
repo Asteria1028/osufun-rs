@@ -11,7 +11,7 @@ impl Studio {
         handle: &(impl ScrollbarHandle + Clone),
         viewport: impl IntoElement,
     ) -> Div {
-        frame(id, handle, viewport, self.library.settings.scroll, false)
+        frame(id, handle, viewport, self.library.settings.scroll, None)
     }
 }
 
@@ -20,7 +20,7 @@ pub(super) fn frame(
     handle: &(impl ScrollbarHandle + Clone),
     child: impl IntoElement,
     settings: Scrolling,
-    to_top: bool,
+    destination: Option<Pixels>,
 ) -> Div {
     with_scrollbar(
         id,
@@ -30,7 +30,7 @@ pub(super) fn frame(
             handle: Rc::new(handle.clone()),
             child: child.into_any_element(),
             settings,
-            to_top,
+            destination,
         },
     )
 }
@@ -43,7 +43,7 @@ struct Motion {
     last: f32,
     stretch: f32,
     duration: Duration,
-    to_top: bool,
+    programmatic: bool,
 }
 
 impl Motion {
@@ -55,7 +55,7 @@ impl Motion {
             last: y,
             duration: Duration::from_millis(settings.duration_ms.into()),
             stretch: 0.,
-            to_top: false,
+            programmatic: false,
         }
     }
 
@@ -70,7 +70,7 @@ impl Motion {
         settings: Scrolling,
     ) -> Self {
         let continuing =
-            previous.filter(|m| m.last == y && !m.to_top && (m.target - y) * delta > 0.);
+            previous.filter(|m| m.last == y && !m.programmatic && (m.target - y) * delta > 0.);
         let base = continuing.map_or(y, |m| m.target);
         let wanted = base + delta * f32::from(settings.speed_percent) / 100.;
         let target = wanted.clamp(-max, 0.);
@@ -119,7 +119,7 @@ struct Viewport {
     handle: Rc<dyn ScrollbarHandle>,
     child: AnyElement,
     settings: Scrolling,
-    to_top: bool,
+    destination: Option<Pixels>,
 }
 
 fn extent(handle: &dyn ScrollbarHandle) -> f32 {
@@ -128,12 +128,17 @@ fn extent(handle: &dyn ScrollbarHandle) -> f32 {
 
 impl Viewport {
     fn step(&self, state: &State, window: &mut Window, cx: &App) -> f32 {
-        let mut motion = if self.to_top {
+        let mut motion = if let Some(target) = self.destination {
             state.set(None);
             let y = f32::from(self.handle.offset().y);
             Motion {
-                to_top: true,
-                ..Motion::new(cx.background_executor().now(), y, 0., self.settings)
+                programmatic: true,
+                ..Motion::new(
+                    cx.background_executor().now(),
+                    y,
+                    f32::from(target),
+                    self.settings,
+                )
             }
         } else if let Some(m) = state.take() {
             m
@@ -145,10 +150,10 @@ impl Viewport {
         let y = f32::from(offset.y);
         let max = extent(self.handle.as_ref());
         // A replaced handle, resize, drag or keyboard jump takes precedence.
-        if max <= 0. || motion.last != y || (motion.to_top && y == 0.) {
+        motion.target = motion.target.clamp(-max, 0.);
+        if max <= 0. || motion.last != y || (motion.programmatic && y == motion.target) {
             return 0.;
         }
-        motion.target = motion.target.clamp(-max, 0.);
         if motion.stretch < 0. && motion.target > -max {
             // Infinite scrolling appended rows while the old bottom was visible.
             motion.stretch = 0.;

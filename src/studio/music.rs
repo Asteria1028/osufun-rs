@@ -120,6 +120,7 @@ pub struct Music {
     pub popular_pending: bool,
     pub(super) popular_epoch: u64,
     pub scanning: bool,
+    pub center_row: std::cell::Cell<Option<usize>>,
     scanner: Latest<1>,
     pub error: Option<String>,
     pub current: Option<usize>,
@@ -226,6 +227,7 @@ impl Music {
             popular_pending: false,
             popular_epoch: 0,
             scanning: false,
+            center_row: Default::default(),
             scanner: Default::default(),
             error: None,
             current: None,
@@ -290,18 +292,20 @@ impl Music {
         }
     }
     pub fn locate(&self) -> bool {
-        if self.panel == MusicPanel::Queue && self.current.is_some() {
-            self.queue_list
-                .scroll_to_item(self.queue.cursor, ScrollStrategy::Center);
-            return true;
-        }
-        if let Some(index) = self.current
-            && let Some(i) = self.rows.iter().position(|&k| k == index)
-        {
-            self.list.scroll_to_item(i, ScrollStrategy::Center);
-            return true;
-        }
-        false
+        let Some(index) = self.current else {
+            return false;
+        };
+        let row = match self.panel {
+            MusicPanel::Queue => self
+                .queue
+                .rows
+                .get(self.queue.cursor)
+                .map(|_| self.queue.cursor),
+            MusicPanel::Library => self.rows.iter().position(|&i| i == index),
+            MusicPanel::Lyrics => None,
+        };
+        self.center_row.set(row);
+        row.is_some()
     }
     fn seek(&mut self, fraction: f32) {
         if let (Some(handle), Some(duration)) = (&self.handle, self.duration) {
@@ -323,6 +327,7 @@ impl Music {
     }
     pub fn stop(&mut self) {
         self.words.reset();
+        self.center_row.set(None);
         self.token += 1;
         self.handle = None;
         self.clip = None;
@@ -401,8 +406,12 @@ impl Studio {
     pub fn music_panel(&mut self, panel: MusicPanel, cx: &mut Context<Self>) {
         if self.music.panel != panel {
             self.music.panel = panel;
-            if panel == MusicPanel::Queue {
-                self.music.locate();
+            self.music.center_row.set(None);
+            if panel == MusicPanel::Queue && self.music.current.is_some() {
+                // 此时队列尚未布局，首次显示直接定位，之后点击定位按钮才需要滚动动画。
+                self.music
+                    .queue_list
+                    .scroll_to_item(self.music.queue.cursor, ScrollStrategy::Center);
             }
             self.sync_lyrics(cx);
             cx.notify();
@@ -486,6 +495,7 @@ impl Studio {
                     .sort_by_key(|&i| std::cmp::Reverse(counts[&library.tracks[i].sid]));
             }
         }
+        self.music.center_row.set(None);
         self.music.list = UniformListScrollHandle::new();
         self.prepare_poster(cx);
         cx.notify();

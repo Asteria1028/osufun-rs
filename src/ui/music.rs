@@ -401,7 +401,17 @@ impl Studio {
             };
             return empty(I::Music2, "没有找到歌曲", hint).flex_1();
         }
-        self.scroll_frame(
+        // 由虚拟列表已测量的行高计算居中位置。只消费一次定位请求，后续帧和中断交给滚动容器。
+        let destination = m.center_row.take().map(|i| {
+            let row_height = f32::from(list.content_size().height) / count as f32;
+            px(f32::from(list.viewport_bounds().size.height) / 2. - (i as f32 + 0.5) * row_height)
+        });
+        let mut scroll = self.library.settings.scroll;
+        if destination.is_some() {
+            scroll.smooth &= self.library.settings.animations;
+            scroll.duration_ms = (scroll.duration_ms * 2).min(480);
+        }
+        scroll::frame(
             if queued {
                 "play-queue-scroll"
             } else {
@@ -424,6 +434,8 @@ impl Studio {
             )
             .track_scroll(list)
             .size_full(),
+            scroll,
+            destination,
         )
     }
 
@@ -496,7 +508,8 @@ impl Studio {
                             s.message("当前歌曲不在筛选结果中", cx);
                         }
                         cx.notify();
-                    })),
+                    }))
+                    .test_support(),
             );
             if m.panel == MusicPanel::Library {
                 tabs = tabs.child(

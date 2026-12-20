@@ -75,13 +75,13 @@ impl Render for Panes {
             .size_full()
             .flex()
             .line_height(px(20.))
-            .child(frame("page", &self.page, page, self.settings, false))
+            .child(frame("page", &self.page, page, self.settings, None))
             .child(frame(
                 "list",
                 &self.list,
                 list,
                 self.settings,
-                std::mem::take(&mut self.top),
+                std::mem::take(&mut self.top).then_some(px(0.)),
             ))
     }
 }
