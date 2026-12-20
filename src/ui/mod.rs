@@ -469,6 +469,8 @@ impl Studio {
         let mini = self.music.current.is_some() && self.tab != Tab::Music && !self.preview;
         let music_mode =
             self.tab == Tab::Music || (self.tab == Tab::Settings && self.hub.back == Tab::Music);
+        let submitted_search =
+            !matches!(self.tab, Tab::Cleanup | Tab::Music) && !self.query.text.is_empty();
         let search = row()
             .occlude()
             .w(px((width * 0.34).clamp(280., 498.)))
@@ -499,9 +501,17 @@ impl Studio {
                         &self.search
                     })
                     .appearance(false)
-                    .cleanable(true),
+                    .cleanable(!submitted_search),
                 ),
             )
+            .when(submitted_search, |r| {
+                r.child(
+                    tool("clear-query", I::X, "清空搜索")
+                        .size(px(23.))
+                        .on_click(cx.listener(|s, _, w, cx| s.clear_search(w, cx)))
+                        .test_support(),
+                )
+            })
             .when(width >= 1050., |el| {
                 el.child(
                     text(

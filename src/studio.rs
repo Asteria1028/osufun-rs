@@ -196,16 +196,7 @@ impl Studio {
                         && text.is_empty()
                         && !s.query.text.is_empty())
                 {
-                    s.close_preview(cx);
-                    if s.tab == Tab::Cleanup {
-                        s.cleanup.leave()
-                    }
-                    s.tab = Tab::Discover;
-                    s.query.text = text;
-                    if api::parse_sid(&s.query.text).is_some() {
-                        s.query.mode = None;
-                    }
-                    s.refresh(cx);
+                    s.submit_search(text, cx);
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         window.focus(&s.focus, cx);
                     }

@@ -25,9 +25,9 @@ impl Studio {
         } else {
             if searching {
                 bar = bar.child(strong("搜索结果", 17., INK)).child(
-                    tool("clear", I::X, "清空搜索").on_click(cx.listener(|s, _, w, cx| {
-                        s.search.update(cx, |state, cx| state.set_value("", w, cx))
-                    })),
+                    tool("clear", I::X, "清空搜索")
+                        .on_click(cx.listener(|s, _, w, cx| s.clear_search(w, cx)))
+                        .test_support(),
                 );
             } else {
                 for (id, label, i, newest) in [

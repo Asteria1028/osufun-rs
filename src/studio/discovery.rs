@@ -76,6 +76,28 @@ impl Discovery {
 }
 
 impl Studio {
+    pub(super) fn submit_search(&mut self, text: String, cx: &mut Context<Self>) {
+        self.close_preview(cx);
+        if self.tab == Tab::Cleanup {
+            self.cleanup.leave();
+        }
+        self.tab = Tab::Discover;
+        self.query.text = text;
+        if api::parse_sid(&self.query.text).is_some() {
+            self.query.mode = None;
+        }
+        self.refresh(cx);
+    }
+
+    pub fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // Programmatic input changes need not emit InputEvent::Change. Commit
+        // the empty query first so an emitted event cannot start a second page.
+        self.submit_search(String::new(), cx);
+        self.search
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        w.focus(&self.focus, cx);
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.music.clip.is_some() {
             self.music.stop();
