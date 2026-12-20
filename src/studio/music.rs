@@ -4,7 +4,7 @@ use crate::{
     music::{Control, Engine, Handle, Request, Signal},
 };
 use gpui_kit::component::slider::{SliderEvent, SliderState};
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Instant};
 mod words;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -57,6 +57,45 @@ impl Queue {
     }
 }
 
+/// Decorative effects extrapolate between the sink's progress reports.
+/// Keep seeks, the scrubber and lyric timestamps on the actual audio clock.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VisualClock {
+    position: Duration,
+    since: Option<Instant>,
+}
+
+impl VisualClock {
+    fn at(self, now: Instant) -> Duration {
+        self.position
+            + self
+                .since
+                .map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
+    }
+
+    fn sync(&mut self, position: Duration, now: Instant) {
+        let expected = self.at(now);
+        // Smooth decoder/buffer jitter. A discontinuity (e.g. a seek) takes
+        // effect immediately rather than spinning through the skipped time.
+        self.position =
+            if self.since.is_some() && expected.abs_diff(position) < Duration::from_millis(100) {
+                expected.mul_f64(0.875) + position.mul_f64(0.125)
+            } else {
+                position
+            };
+        self.since = Some(now);
+    }
+
+    fn pause(&mut self, paused: bool, now: Instant) {
+        self.position = self.at(now);
+        self.since = (!paused).then_some(now);
+    }
+
+    pub(crate) fn phase(self, period: Duration) -> f32 {
+        (self.at(Instant::now()).as_secs_f64() / period.as_secs_f64()).fract() as f32
+    }
+}
+
 pub struct Music {
     pub palette: std::cell::Cell<Option<(ImageId, Hsla, Hsla)>>,
     pub game_tab: Tab,
@@ -88,7 +127,9 @@ pub struct Music {
     pub art: Option<PathBuf>,
     pub poster: Option<(usize, PathBuf)>,
     poster_token: u64,
-    pub levels: [f32; 32],
+    pub(crate) clock: VisualClock,
+    pub(crate) animated: bool,
+    levels: [f32; 33],
     queue: Queue,
     cancel: Arc<AtomicBool>,
     engine: Option<Engine>,
@@ -181,7 +222,9 @@ impl Music {
             art: None,
             poster: None,
             poster_token: 0,
-            levels: [0.; 32],
+            clock: VisualClock::default(),
+            animated: false,
+            levels: [0.; 33],
             queue: Queue::default(),
             cancel: Default::default(),
             engine: None,
@@ -192,10 +235,20 @@ impl Music {
     pub fn tracks(&self) -> &[Track] {
         self.collection.as_ref().map_or(&[], |s| &s.tracks)
     }
-    pub(crate) fn animate(&self, active: bool) {
+    pub(crate) fn animate(&mut self, active: bool) {
+        self.animated = active && self.ready && !self.paused;
         if let Some(handle) = &self.handle {
-            handle.animate(active);
+            handle.animate(self.animated && self.current.is_some());
         }
+    }
+    pub(crate) fn levels(&self) -> [f32; 32] {
+        // Blend adjacent histories as new RMS samples arrive, without
+        // increasing the number of callbacks from the audio thread.
+        let t = self.clock.since.map_or(1., |sample| {
+            let elapsed = sample.elapsed().as_secs_f32();
+            (0.5 + 0.5 * elapsed / crate::music::METER_INTERVAL.as_secs_f32()).min(1.)
+        });
+        std::array::from_fn(|i| self.levels[i] + (self.levels[i + 1] - self.levels[i]) * t)
     }
     pub fn track(&self) -> Option<&Track> {
         self.tracks().get(self.current?)
@@ -238,11 +291,17 @@ impl Music {
     fn seek(&mut self, fraction: f32) {
         if let (Some(handle), Some(duration)) = (&self.handle, self.duration) {
             self.position = duration.mul_f32(fraction.clamp(0., 1.));
+            self.clock = VisualClock {
+                position: self.position,
+                since: (!self.paused).then(Instant::now),
+            };
+            self.levels.fill(0.);
             handle.send(Control::Seek(self.position));
         }
     }
     fn pause(&mut self, value: bool) {
         if let Some(handle) = &self.handle {
+            self.clock.pause(value, Instant::now());
             self.paused = value;
             handle.send(Control::Pause(value));
         }
@@ -259,7 +318,9 @@ impl Music {
         self.paused = false;
         self.position = Duration::ZERO;
         self.duration = None;
-        self.levels = [0.; 32];
+        self.clock = VisualClock::default();
+        self.animated = false;
+        self.levels.fill(0.);
     }
     pub(super) fn interrupt(&mut self) {
         if self.clip.is_some() || !self.ready {
@@ -556,6 +617,9 @@ impl Studio {
         match event {
             Signal::Ready(duration, art) => {
                 self.music.ready = true;
+                if !self.music.paused {
+                    self.music.clock.sync(self.music.position, Instant::now());
+                }
                 self.music.duration = duration;
                 self.music.art = art;
                 if self.music.current.is_some() {
@@ -564,8 +628,11 @@ impl Studio {
             }
             Signal::Progress(position, level) => {
                 self.music.position = position;
+                if !self.music.paused {
+                    self.music.clock.sync(position, Instant::now());
+                }
                 self.music.levels.rotate_left(1);
-                self.music.levels[31] = level;
+                self.music.levels[32] = level;
                 if self.images.hidden || (self.tab != Tab::Music && self.music.clip.is_none()) {
                     return;
                 }
@@ -595,7 +662,35 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{HashSet, Order, Queue};
+    use super::{Duration, HashSet, Instant, Order, Queue, VisualClock};
+
+    #[test]
+    fn visual_clock_interpolates_filters_jitter_and_relocks_after_seeks() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut clock = VisualClock::default();
+        clock.sync(ms(1000), now);
+        assert_eq!(clock.at(now + ms(16)), ms(1016));
+        clock.sync(ms(1032), now + ms(40));
+        assert_eq!(clock.at(now + ms(40)), ms(1039));
+        clock.sync(ms(9500), now + ms(80));
+        assert_eq!(clock.at(now + ms(90)), ms(9510));
+        clock.sync(ms(300), now + ms(120));
+        assert_eq!(clock.at(now + ms(130)), ms(310));
+    }
+
+    #[test]
+    fn visual_clock_freezes_between_reports_and_resumes_without_catching_up() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut clock = VisualClock::default();
+        clock.sync(ms(2900), now);
+        clock.pause(true, now + ms(17));
+        assert_eq!(clock.at(now + ms(12_000)), ms(2917));
+        clock.pause(false, now + ms(12_000));
+        assert_eq!(clock.at(now + ms(12_010)), ms(2927));
+    }
+
     #[test]
     fn queue_preserves_search_order_and_shuffles_without_duplicates() {
         let mut queue = Queue::default();

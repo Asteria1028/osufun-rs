@@ -7,12 +7,11 @@ use std::ops::Range;
 
 impl Studio {
     fn meter(&self, color: u32) -> Div {
-        let active = motion::enabled() && self.music.ready && !self.music.paused;
         row()
             .h(px(18.))
             .gap(px(2.))
-            .children(self.music.levels[26..].iter().enumerate().map(|(i, &v)| {
-                let level = if active {
+            .children(self.music.levels()[26..].iter().enumerate().map(|(i, &v)| {
+                let level = if self.music.animated {
                     (v * 2.5).min(1.)
                 } else {
                     [0.3, 0.65, 0.9, 0.55, 0.75, 0.35][i]

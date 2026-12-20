@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 384" width="384" height="384">
+  <g transform="translate(192 192)" fill="none" stroke="white">
+    <g stroke-linecap="round" stroke-opacity=".345">
+      <circle r="170.88" stroke-width="1.55" stroke-dasharray=".05 16.7261"/>
+      <circle r="170.88" stroke-width="3.65" stroke-dasharray=".05 134.1588"/>
+    </g>
+    <circle cx="170.88" r="1.9" fill="white" stroke="none"/>
+  </g>
+</svg>

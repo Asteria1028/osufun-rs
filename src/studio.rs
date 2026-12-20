@@ -3,6 +3,7 @@ mod cleanup;
 mod images;
 mod music;
 pub(crate) use images::{Images, SizeClass};
+pub(crate) use music::Music;
 pub use music::{MusicPanel, Order};
 mod dashboard;
 mod discovery;

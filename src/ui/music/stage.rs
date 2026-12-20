@@ -40,119 +40,80 @@ fn palette(art: Option<&RenderImage>) -> (Hsla, Hsla) {
     (tones[0], tones[1])
 }
 
-fn glow(tone: Hsla, diameter: f32) -> Div {
-    div()
-        .absolute()
-        .size(px(diameter))
-        .rounded_full()
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(0.), tone).blur_radius(px(diameter * 0.64)),
-        ])
+// Rasterise each mask at one fixed size. Resizing the player changes only
+// its transform, so the atlas doesn't accumulate one texture per window size.
+fn rotating_layer(
+    id: &'static str,
+    mask: Svg,
+    pose: Transformation,
+    seconds: u64,
+    music: &crate::studio::Music,
+) -> AnyElement {
+    let period = Duration::from_secs(seconds);
+    let clock = music.clock;
+    if !music.animated {
+        let angle = if music.paused && motion::enabled() {
+            clock.phase(period) * TAU
+        } else {
+            0.
+        };
+        return mask
+            .with_transformation(pose.with_rotation(radians(angle)))
+            .into_any_element();
+    }
+
+    // The scene's native sprite rotation and repeat_synced share GPUI's epoch.
+    // Subtract its phase to align it with the audio clock on rebuilds. Between
+    // reports GPUI presents the cached scene without laying out the song list.
+    mask.with_animation(
+        id,
+        Animation::new(period).repeat_synced().with_max_fps(1.),
+        move |mask, synced| {
+            let angle = (clock.phase(period) - synced) * TAU;
+            mask.with_timed_transformation(TimedTransformation::rotation(
+                period,
+                pose.with_rotation(radians(angle)),
+            ))
+        },
+    )
+    .into_any_element()
 }
 
-fn record(angle: f32, tone: Hsla) -> Div {
-    div().size_full().rounded_full().shadow_xl().child(
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let radius = bounds.size.width / 2.;
-                let center = bounds.center();
-                let circle = |r: Pixels| {
-                    Bounds::new(point(center.x - r, center.y - r), size(r * 2., r * 2.))
-                };
-                let gradient = |direction, a, b| {
-                    linear_gradient(
-                        direction,
-                        linear_color_stop(rgba(a), 0.),
-                        linear_color_stop(rgba(b), 1.),
-                    )
-                };
-                window.paint_quad(quad(
-                    circle(radius),
-                    radius,
-                    gradient(125., 0x565768ff, 0x11111aff),
-                    px(1.),
-                    rgba(0xffffff44),
-                    BorderStyle::default(),
-                ));
-                let r = radius - px(3.);
-                window.paint_quad(quad(
-                    circle(r),
-                    r,
-                    gradient(65., 0x050509ff, 0x20202cff),
-                    px(2.),
-                    rgba(0x080810ff),
-                    BorderStyle::default(),
-                ));
-                // Record grooves, with a fixed reflection and a rotating runout mark.
-                for i in 0..34 {
-                    let r = radius * (0.965 - i as f32 * 0.019);
-                    let alpha = if i % 7 == 0 {
-                        0x29
-                    } else if i % 2 == 0 {
-                        0x0c
-                    } else {
-                        0x17
-                    };
-                    window.paint_quad(quad(
-                        circle(r),
-                        r,
-                        transparent_black(),
-                        px(0.85),
-                        rgba(0xffffff00 | alpha),
-                        BorderStyle::default(),
-                    ));
-                }
-                let r = radius * 0.96;
-                window.paint_quad(quad(
-                    circle(r),
-                    r,
-                    gradient(125. + angle.sin() * 17., 0xffffff39, 0x8d8db000),
-                    px(0.),
-                    transparent_black(),
-                    BorderStyle::default(),
-                ));
-                for i in 0..64 {
-                    let a = angle + TAU * i as f32 / 64.;
-                    let dot = if i % 8 == 0 { px(1.5) } else { px(0.66) };
-                    let pos = point(
-                        center.x + radius * 0.89 * a.cos() - dot,
-                        center.y + radius * 0.89 * a.sin() - dot,
-                    );
-                    window.paint_quad(quad(
-                        Bounds::new(pos, size(dot * 2., dot * 2.)),
-                        dot,
-                        if i == 0 {
-                            rgba(0xffffffff)
-                        } else {
-                            rgba(0xffffff58)
-                        },
-                        px(0.),
-                        transparent_black(),
-                        BorderStyle::default(),
-                    ));
-                }
-                let label = radius * 0.34;
-                window.paint_quad(quad(
-                    circle(label),
-                    label,
-                    tone,
-                    px(4.),
-                    rgba(0x000000a0),
-                    BorderStyle::default(),
-                ));
-                window.paint_quad(quad(
-                    circle(px(6.)),
-                    px(6.),
-                    rgb(BG),
-                    px(2.),
-                    rgba(0xffffff88),
-                    BorderStyle::default(),
-                ));
-            },
+fn record(diameter: f32, music: &crate::studio::Music) -> Div {
+    const SIZE: f32 = 384.;
+    let scale = diameter / SIZE;
+    let pose = Transformation::scale(size(scale, scale));
+    let mask = |data| {
+        svg()
+            .data(data)
+            .size(px(SIZE))
+            .flex_shrink_0()
+            .text_color(rgb(0xffffff))
+    };
+    // Keep fine grooves stationary to avoid shimmer. Only the markers rotate.
+    div()
+        .size_full()
+        .relative()
+        .rounded_full()
+        .bg(rgb(0x0b0b13))
+        .child(
+            row().absolute().inset_0().justify_center().child(
+                mask(include_bytes!("../../../assets/record.svg")).with_transformation(pose),
+            ),
         )
-        .size_full(),
-    )
+        .child(
+            row()
+                .absolute()
+                .inset_0()
+                .justify_center()
+                .child(rotating_layer(
+                    "vinyl",
+                    mask(include_bytes!("../../../assets/record-marks.svg")),
+                    pose,
+                    12,
+                    music,
+                )),
+        )
 }
 
 impl Studio {
@@ -177,61 +138,46 @@ impl Studio {
         (a, b)
     }
 
-    // All continuous effects share the audio clock. Pausing the track
-    // freezes them, and no animation timer survives a page change.
-    fn phase(&self, seconds: f32) -> f32 {
-        if motion::enabled() {
-            (self.music.position.as_secs_f32() / seconds).fract()
-        } else {
-            0.
-        }
-    }
-
     pub(super) fn ambient(&self, art: Option<&RenderImage>, width: f32, height: f32) -> Div {
         let (a, b) = self.colors(art);
-        let paint = move |d: Div, t: f32| {
-            let phase = t * TAU;
-            d.child(
-                glow(a.opacity(0.64), height * 0.69)
-                    .left(px(width * (0.06 + 0.055 * phase.sin())))
-                    .top(px(-height * 0.12)),
-            )
-            .child(
-                glow(b.opacity(0.48), height * 0.74)
-                    .left(px(width * (0.62 + 0.09 * phase.cos())))
-                    .top(px(height * 0.38)),
+        // An off-centre, pre-blurred mask gives both lights a gentle orbit
+        // without evaluating two full-window blur shaders on every present.
+        let light = |id, tone: Hsla, x, y, diameter: f32| {
+            let scale = (height * diameter).max(width * 1.2) / 128.;
+            rotating_layer(
+                id,
+                svg()
+                    .data(include_bytes!("../../../assets/ambient.svg"))
+                    .size(px(128.))
+                    .absolute()
+                    .left(px(width * x - 64.))
+                    .top(px(height * y - 64.))
+                    .text_color(tone),
+                Transformation::scale(size(scale, scale)),
+                26,
+                &self.music,
             )
         };
-        let lights = div().absolute().inset_0();
-        let layer = paint(lights, self.phase(26.));
+        let layer = div()
+            .absolute()
+            .inset_0()
+            .child(light("ambient-a", a.opacity(0.82), 0.16, 0.09, 2.28))
+            .child(light("ambient-b", b.opacity(0.50), 0.78, 0.34, 2.46));
+        let base = rgb(0x100e1b)
+            .blend(a.to_rgb().opacity(0.05))
+            .blend(b.to_rgb().opacity(0.025));
         div()
             .absolute()
             .inset_0()
-            .bg(rgb(0x100e1b))
-            .child(fade(
-                ("ambient", art.map_or(0, |i| i.id.0 + 1)),
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(linear_gradient(
-                        125.,
-                        linear_color_stop(a.opacity(0.28), 0.),
-                        linear_color_stop(b.opacity(0.13), 1.),
-                    ))
-                    .child(layer),
-            ))
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                174.,
-                linear_color_stop(rgba(0x0a08110a), 0.),
-                linear_color_stop(rgba(0x0a081193), 1.),
-            )))
+            .bg(base)
+            .child(fade(("ambient", art.map_or(0, |i| i.id.0 + 1)), layer))
     }
 
     pub(super) fn audio_bars(&self, small: bool) -> Div {
         let m = &self.music;
         let n = if small { 15 } else { 28 };
-        let playing = motion::enabled() && m.ready && !m.paused;
-        let levels = m.levels;
+        let playing = m.animated;
+        let levels = m.levels();
         let accent = rgb(ACCENT);
         div()
             .h(px(30.))
@@ -294,30 +240,18 @@ impl Studio {
             .min(height - if short { 142. } else { 175. })
             .max(160.)
             .floor();
-        let (tone, accent) = self.colors(art.as_deref());
         let key = m.shown().map_or(0, |i| i + 1);
         let playing = m.current.is_some() && !m.paused;
         let record_size = side * 0.94;
         let vinyl = div().absolute().top(px(side * 0.03)).size(px(record_size));
-        let spinning = vinyl.child(record(TAU * self.phase(12.), tone));
-        let mut cover = div()
+        let spinning = vinyl.child(record(record_size, m));
+        let cover = div()
             .size_full()
             .rounded(px(17.))
             .overflow_hidden()
-            .relative()
-            .bg(linear_gradient(
-                132.,
-                linear_color_stop(tone, 0.),
-                linear_color_stop(accent, 1.),
-            ))
-            .child(
-                row()
-                    .size_full()
-                    .justify_center()
-                    .child(icon(I::AudioLines, side * 0.24, INK)),
-            );
-        if let Some(image) = art {
-            cover = cover.child(fade(
+            .relative();
+        let cover = if let Some(image) = art {
+            cover.bg(rgb(CARD)).child(fade(
                 ("sleeve", image.id.0),
                 div().absolute().inset_0().child(
                     img(image)
@@ -325,8 +259,21 @@ impl Studio {
                         .rounded(px(17.))
                         .object_fit(ObjectFit::Cover),
                 ),
-            ));
-        }
+            ))
+        } else {
+            let (tone, accent) = palette(None);
+            cover
+                .bg(linear_gradient(
+                    132.,
+                    linear_color_stop(tone, 0.),
+                    linear_color_stop(accent, 1.),
+                ))
+                .child(row().size_full().justify_center().child(icon(
+                    I::AudioLines,
+                    side * 0.24,
+                    INK,
+                )))
+        };
         let cover = cover
             .child(
                 div()
@@ -371,8 +318,7 @@ impl Studio {
             .cursor_pointer()
             .rounded(px(17.))
             .shadow(vec![
-                BoxShadow::new(px(0.), px(20.), rgba(0x05040db0).into()).blur_radius(px(38.)),
-                BoxShadow::new(px(5.), px(0.), rgba(0x05040d66).into()).blur_radius(px(10.)),
+                BoxShadow::new(px(2.), px(12.), rgba(0x05040db0).into()).blur_radius(px(32.)),
             ])
             .child(cover)
             .on_click(cx.listener(|s, _, w, cx| {
@@ -380,18 +326,28 @@ impl Studio {
                 s.toggle_music(cx)
             }))
             .test_support();
+        // The opaque sleeve covers the left side throughout the slide.
+        // Clip it before painting instead of shading the complete disc.
+        let overlap = side - 17.;
         let stage = div()
             .w(px(side * 1.245))
             .h(px(side))
             .relative()
             .flex_shrink_0()
-            .child(motion::spring(
-                ("record", key),
-                div().absolute().top_0().child(spinning),
-                if playing { 0.304 } else { 0.185 },
-                Some(0.065),
-                move |el, v| el.left(px(side * v)),
-            ))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .left(px(overlap))
+                    .overflow_hidden()
+                    .child(motion::spring(
+                        ("record", key),
+                        div().absolute().top_0().child(spinning),
+                        if playing { 0.304 } else { 0.185 },
+                        Some(0.065),
+                        move |el, v| el.left(px(side * v - overlap)),
+                    )),
+            )
             .child(sleeve);
         let state = if m.current.is_none() {
             "准备播放"

@@ -19,6 +19,7 @@ use std::{
 const MAX_SAMPLE: usize = 2 * 1024 * 1024;
 const CACHE_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 32;
+pub(crate) const METER_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Default)]
 struct Samples {
@@ -354,15 +355,15 @@ impl Job {
                 emit(Signal::Finished);
                 break;
             }
-            // Only the foreground player needs animation ticks. A paused sink
-            // wakes immediately on resume, seek or handle drop.
-            let interval = Duration::from_millis(if sink.is_paused() {
-                1000
+            // Sample the signal independently of display refresh. A paused
+            // sink wakes immediately on resume, seek or handle drop.
+            let interval = if sink.is_paused() {
+                Duration::from_secs(1)
             } else if self.animate.load(Ordering::Relaxed) {
-                40
+                METER_INTERVAL
             } else {
-                80
-            });
+                Duration::from_millis(80)
+            };
             match self.rx.recv_timeout(interval) {
                 Ok(Control::Pause(true)) => sink.pause(),
                 Ok(Control::Pause(false)) => sink.play(),
