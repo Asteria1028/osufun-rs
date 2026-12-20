@@ -1,0 +1,127 @@
+use super::{Collection, Duration, MusicPanel, Order, Studio, Tab, Track, music};
+use crate::download::Library;
+use gpui_kit::{AppContext, TestAppContext, base::Root, point, px, size, test::TestWindowExt};
+
+#[gpui_kit::test]
+fn resumed_song_locates_in_both_lists_and_first_skip_advances(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let mut view = None;
+    let handle = cx.open_window(size(px(1190.), px(765.)), |window, cx| {
+        let content = cx.new(|cx| {
+            let mut lib = Library::default();
+            lib.catalog.ignore_config = true;
+            lib.settings.music_order = Order::One;
+            lib.settings.music_volume = 0;
+            let mut s = Studio::from_library(window, cx, Ok(lib), false);
+            s.tab = Tab::Music;
+            s.library.settings.onboarded = true;
+            s.music.collection = Some(Collection::new(
+                temp.path().to_path_buf(),
+                (1..=200)
+                    .map(|sid| {
+                        let mut t = Track::default();
+                        t.sid = sid;
+                        t.title = format!("Track {sid}");
+                        t
+                    })
+                    .collect(),
+            ));
+            s.filter_music(cx);
+            s.music.restore(music::Resume {
+                index: 121,
+                position: Duration::from_secs(33),
+                duration: Some(Duration::from_secs(180)),
+                art: None,
+            });
+            assert_eq!(s.music.order(), Order::One);
+            assert!(
+                s.music.paused
+                    && s.music.ready
+                    && s.music.handle.is_none()
+                    && s.music.engine.is_none()
+            );
+            assert_eq!(s.music.position, Duration::from_secs(33));
+            s.music.seek(0.5);
+            assert!(s.capture_music());
+            assert_eq!(
+                s.library.settings.music_resume,
+                Some(s.music.track().unwrap().bookmark(Duration::from_secs(90)))
+            );
+            s
+        });
+        view = Some(content.clone());
+        Root::new(content, window, cx)
+    });
+    let view = view.unwrap();
+    let advance = |cx: &mut TestAppContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.simulate_next_frame(cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+    };
+    advance(cx, 0);
+    for queued in [false, true] {
+        let list = cx
+            .update_window(handle.into(), |_, w, cx| {
+                if queued {
+                    w.click("queue-tab", cx);
+                    w.render_frame(cx);
+                }
+                let m = &view.read(cx).music;
+                let list = if queued { &m.queue_list } else { &m.list };
+                let list = list.0.borrow().base_handle.clone();
+                list.set_offset(point(px(0.), px(0.)));
+                view.update(cx, |_, cx| cx.notify());
+                w.render_frame(cx);
+                w.click("music-locate", cx);
+                w.render_frame(cx);
+                list
+            })
+            .unwrap();
+        assert_eq!(list.offset().y, px(0.));
+        advance(cx, 110);
+        let halfway = list.offset().y;
+        advance(cx, 410);
+        let end = list.offset().y;
+        assert!(
+            halfway < px(0.) && halfway > end,
+            "queue={queued} midway={halfway:?} end={end:?}"
+        );
+        cx.update_window(handle.into(), |_, w, cx| {
+            let current = w.find(("track", 121usize));
+            assert!(current.visible());
+            let delta = f32::from(current.bounds().center().y - list.bounds().center().y);
+            assert!(delta.abs() < 4., "center offset {delta}");
+            list.set_offset(point(px(0.), px(0.)));
+            cx.set_reduce_motion(true);
+            w.click("music-locate", cx);
+            w.render_frame(cx);
+            assert_eq!(list.offset().y, end);
+            cx.set_reduce_motion(false);
+        })
+        .unwrap();
+    }
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.click("music-stop", cx);
+        assert!(view.read(cx).library.settings.music_resume.is_none());
+        view.update(cx, |s, cx| {
+            s.music_panel(MusicPanel::Library, cx);
+            // 临时目录没有音频，切歌的同步部分只需验证选曲，随即取消后台加载。
+            assert_eq!(s.music.shown(), Some(0));
+            s.skip_track(true, cx);
+            assert_eq!(s.music.current, Some(1));
+            s.music.stop();
+            s.skip_track(false, cx);
+            assert_eq!(s.music.current, Some(199));
+            s.music.stop();
+            s.music.scanning = true;
+            s.skip_track(true, cx);
+            assert_eq!(s.music.skip_after_scan, Some(true));
+        });
+        w.remove_window();
+    })
+    .unwrap();
+}

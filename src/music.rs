@@ -166,7 +166,7 @@ fn decode_sample(bytes: Arc<[u8]>) -> Result<Audio> {
 
 pub enum Request {
     Sample(u32, crate::lazer::music::Lookup),
-    Local(PathBuf, Track),
+    Local(PathBuf, Track, Duration),
 }
 
 pub enum Signal {
@@ -315,7 +315,7 @@ impl Job {
                 cache.lock().unwrap().insert(*sid, data);
                 Ok((source, None))
             }
-            Request::Local(root, track) => {
+            Request::Local(root, track, _) => {
                 let files = track.files(root)?;
                 let file = File::open(files.audio).context("本机音频文件不可用")?;
                 let decoder = Decoder::try_from(file).context("不支持这首歌的音频格式")?;
@@ -336,24 +336,36 @@ impl Job {
         let level = Arc::new(AtomicU32::new(0));
         let duration = source.total_duration();
         sink.set_volume(f32::from(self.volume) / 100.);
-        // The user may have paused or adjusted volume during file/device setup.
+        // 恢复时先让输出保持暂停。把进度设好再开始播放，避免听到歌曲的开头。
+        let mut start = match &self.request {
+            Request::Local(_, _, at) => *at,
+            Request::Sample(..) => Duration::ZERO,
+        };
+        let mut paused = false;
         for control in self.rx.try_iter() {
             match control {
-                Control::Pause(true) => sink.pause(),
-                Control::Pause(false) => sink.play(),
+                Control::Pause(value) => paused = value,
                 Control::Volume(value) => sink.set_volume(f32::from(value) / 100.),
-                Control::Seek(_) => {}
+                Control::Seek(to) => start = to,
             }
         }
-        if !emit(Signal::Ready(duration, art)) {
-            return Ok(());
-        }
+        sink.pause();
         sink.append(Meter {
             source,
             level: level.clone(),
             squares: 0.,
             count: 0,
         });
+        if !start.is_zero() && sink.try_seek(start).is_err() {
+            emit(Signal::SeekFailed);
+            emit(Signal::Progress(Duration::ZERO, 0.));
+        }
+        if self.cancel.load(Ordering::Acquire) || !emit(Signal::Ready(duration, art)) {
+            return Ok(());
+        }
+        if !paused {
+            sink.play();
+        }
         let mut last = Instant::now();
         while !self.cancel.load(Ordering::Acquire) {
             if sink.empty() {
@@ -496,16 +508,16 @@ mod tests {
         let library = crate::lazer::music::scan(Default::default(), &AtomicBool::new(false))?;
         let (tx, rx) = mpsc::channel();
         let engine = Engine::new(Api::new()?);
-        let play = |n: usize| {
+        let play = |n: usize, at: Duration| {
             let tx = tx.clone();
             engine.start(
-                Request::Local(library.root.clone(), library.tracks[n].clone()),
+                Request::Local(library.root.clone(), library.tracks[n].clone(), at),
                 0,
                 move |event| tx.send((n as u64, event)).is_ok(),
             )
         };
         ensure!(library.tracks.len() >= 3, "needs three tracks");
-        let mut handle = play(0);
+        let mut handle = play(0, Duration::ZERO);
         let wait = |token: u64, accept: fn(&Signal) -> bool| -> Result<Signal> {
             let start = Instant::now();
             loop {
@@ -546,11 +558,34 @@ mod tests {
         handle.send(Control::Pause(false));
         wait(0, |e| matches!(e,Signal::Progress(_,level) if *level > 0.))?;
         drop(handle);
-        drop(play(1));
-        handle = play(2);
+        drop(play(1, Duration::ZERO));
+        // 真正写入再读取书签。这里用临时路径，不触碰用户配置和游戏数据库。
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("library.json");
+        let mut state = crate::download::Library::default();
+        state.settings.music_order = crate::preferences::Order::Shuffle;
+        state.settings.music_resume = Some(library.tracks[2].bookmark(Duration::from_secs(3)));
+        state.save_to(&path)?;
+        let saved: crate::download::Library = serde_json::from_slice(&std::fs::read(path)?)?;
+        assert_eq!(
+            saved.settings.music_order,
+            crate::preferences::Order::Shuffle
+        );
+        let resume = library
+            .resume(saved.settings.music_resume.as_ref().unwrap())
+            .context("recorded audio missing")?;
+        assert_eq!(resume.index, 2);
+        handle = play(resume.index, resume.position);
         let Signal::Ready(Some(duration), _) = wait(2, |e| matches!(e, Signal::Ready(..)))? else {
             anyhow::bail!("missing track duration")
         };
+        let Signal::Progress(resumed, _) = wait(2, |e| matches!(e, Signal::Progress(..)))? else {
+            unreachable!()
+        };
+        ensure!(
+            (3.0..4.0).contains(&resumed.as_secs_f64()),
+            "resume mismatch {resumed:?}"
+        );
         handle.send(Control::Seek(
             duration.saturating_sub(Duration::from_secs(1)),
         ));

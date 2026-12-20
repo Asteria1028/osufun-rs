@@ -1,10 +1,12 @@
 //! 本机音乐索引。先批量读取曲目元数据，等到播放或加载封面时才解析文件关联。
 //! 谱面中的文件名只用于匹配，实际磁盘路径由曲库中的文件标识确定。
+mod resume;
 use super::{
     Array, File, Header, Location, header,
     realm::{Table, catalog, path_for},
 };
 use anyhow::{Context, Result, bail, ensure};
+pub use resume::{Bookmark, Resume};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},

@@ -116,8 +116,11 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
             window.click("music-favorites", cx);
             window.click("music-order", cx);
             assert!(view.read(cx).music.order() == Order::One);
-            window.click("music-shuffle", cx);
-            assert!(view.read(cx).music.order() == Order::Shuffle);
+            window.click("music-order", cx);
+            assert_eq!(view.read(cx).music.order(), Order::Shuffle);
+            assert_eq!(view.read(cx).library.settings.music_order, Order::Shuffle);
+            window.click("music-order", cx);
+            assert_eq!(view.read(cx).music.order(), Order::Loop);
             window.click("queue-tab", cx);
             assert!(view.read(cx).music.panel == crate::studio::MusicPanel::Queue);
             window.click("library-tab", cx);

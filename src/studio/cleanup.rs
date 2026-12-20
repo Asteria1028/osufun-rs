@@ -251,6 +251,7 @@ impl Studio {
             cx.background_executor()
                 .spawn(async move { cleanup::apply(location, plan).map(|u| Some(Arc::new(u))) })
         };
+        self.remember_music(cx);
         self.music.clear_library();
         self.cleanup.writing = true;
         self.cleanup.error = None;

@@ -151,6 +151,7 @@ impl Studio {
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus, cx);
                     s.music.jump_line(time);
+                    s.remember_music(cx);
                     cx.notify();
                 }))
                 .test_support();

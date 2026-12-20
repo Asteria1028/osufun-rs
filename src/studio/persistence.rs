@@ -76,7 +76,7 @@ impl Persistence {
     }
 
     // 只在第一条修改到达时启动定时器。连续操作不会无限推迟实际写入。
-    fn request(&mut self, immediate: bool) -> bool {
+    pub(super) fn request(&mut self, immediate: bool) -> bool {
         if !self.enabled {
             return false;
         }

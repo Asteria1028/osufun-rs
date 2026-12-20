@@ -113,6 +113,7 @@ impl Studio {
         else {
             return;
         };
+        self.remember_music(cx);
         self.music.interrupt();
         self.images.end_preview(cx);
         // 切换难度保留整套谱面各个 Mods 的星级，离开预览才清空。

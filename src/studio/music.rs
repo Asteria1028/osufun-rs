@@ -8,7 +8,10 @@ use crate::{
 };
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use std::{collections::HashSet, time::Instant};
+#[cfg(all(test, feature = "ui-tests"))]
+mod ui_tests;
 mod words;
+pub use crate::preferences::Order;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum MusicPanel {
@@ -16,14 +19,6 @@ pub enum MusicPanel {
     Library,
     Queue,
     Lyrics,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum Order {
-    #[default]
-    Loop,
-    One,
-    Shuffle,
 }
 
 #[derive(Default)]
@@ -120,7 +115,9 @@ pub struct Music {
     pub popular_pending: bool,
     pub(super) popular_epoch: u64,
     pub scanning: bool,
+    skip_after_scan: Option<bool>,
     pub center_row: std::cell::Cell<Option<usize>>,
+    last_bookmark: Instant,
     scanner: Latest<1>,
     pub error: Option<String>,
     pub current: Option<usize>,
@@ -176,6 +173,7 @@ impl Music {
             if let SliderEvent::Release(position) = event {
                 window.focus(&s.focus, cx);
                 s.music.seek(position.end());
+                s.remember_music(cx);
             }
             cx.notify();
         })
@@ -227,7 +225,9 @@ impl Music {
             popular_pending: false,
             popular_epoch: 0,
             scanning: false,
+            skip_after_scan: None,
             center_row: Default::default(),
+            last_bookmark: Instant::now(),
             scanner: Default::default(),
             error: None,
             current: None,
@@ -242,7 +242,10 @@ impl Music {
             clock: VisualClock::default(),
             animated: false,
             levels: [0.; 33],
-            queue: Queue::default(),
+            queue: Queue {
+                order: settings.music_order,
+                ..Default::default()
+            },
             cancel: Default::default(),
             engine: None,
             token: 0,
@@ -283,7 +286,7 @@ impl Music {
             &[]
         }
     }
-    pub fn set_order(&mut self, order: Order) {
+    fn set_order(&mut self, order: Order) {
         self.queue.order = order;
         if let Some(index) = self.current {
             self.queue.reorder(index);
@@ -307,15 +310,43 @@ impl Music {
         self.center_row.set(row);
         row.is_some()
     }
+
+    fn restore(&mut self, saved: music::Resume) {
+        let Some(library) = &self.collection else {
+            return;
+        };
+        if saved.index >= library.tracks.len() {
+            return;
+        }
+        let rows = if self.rows.contains(&saved.index) {
+            &self.rows
+        } else {
+            &library.recent
+        };
+        self.queue.begin(rows, saved.index);
+        self.current = Some(saved.index);
+        self.paused = true;
+        self.ready = true;
+        self.position = saved.position;
+        self.duration = saved.duration;
+        self.art = saved.art;
+        self.clock = VisualClock {
+            position: saved.position,
+            since: None,
+        };
+    }
+
     fn seek(&mut self, fraction: f32) {
-        if let (Some(handle), Some(duration)) = (&self.handle, self.duration) {
+        if let Some(duration) = self.duration {
             self.position = duration.mul_f32(fraction.clamp(0., 1.));
             self.clock = VisualClock {
                 position: self.position,
                 since: (!self.paused).then(Instant::now),
             };
             self.levels.fill(0.);
-            handle.send(Control::Seek(self.position));
+            if let Some(handle) = &self.handle {
+                handle.send(Control::Seek(self.position));
+            }
         }
     }
     fn pause(&mut self, value: bool) {
@@ -361,6 +392,7 @@ impl Music {
         self.poster = None;
         self.poster_token += 1;
         self.scanning = false;
+        self.skip_after_scan = None;
         self.error = None;
         self.rows = Vec::new();
         self.queue.rows = Vec::new();
@@ -403,6 +435,47 @@ impl Studio {
         }
     }
 
+    pub fn cycle_music_order(&mut self, cx: &mut Context<Self>) {
+        let next = self.music.order().next();
+        self.music.set_order(next);
+        self.library.settings.music_order = next;
+        self.save(cx);
+        cx.notify();
+    }
+
+    // 只在歌曲就绪后更新记录。谱面试听、加载失败和切歌途中的空白状态均不覆盖它。
+    pub(super) fn capture_music(&mut self) -> bool {
+        let m = &mut self.music;
+        if !m.ready {
+            return false;
+        }
+        let Some(track) = m.track() else {
+            return false;
+        };
+        let mark = track.bookmark(m.position);
+        m.last_bookmark = Instant::now();
+        if self.library.settings.music_resume.as_ref() == Some(&mark) {
+            return false;
+        }
+        self.library.settings.music_resume = Some(mark);
+        true
+    }
+
+    pub(crate) fn remember_music(&mut self, cx: &mut Context<Self>) {
+        if self.capture_music() {
+            self.save(cx);
+        }
+    }
+
+    pub fn stop_music(&mut self, cx: &mut Context<Self>) {
+        self.music.stop();
+        if self.library.settings.music_resume.take().is_some() {
+            self.save(cx);
+        }
+        self.prepare_poster(cx);
+        cx.notify();
+    }
+
     pub fn music_panel(&mut self, panel: MusicPanel, cx: &mut Context<Self>) {
         if self.music.panel != panel {
             self.music.panel = panel;
@@ -426,16 +499,20 @@ impl Studio {
     }
     pub fn scan_music(&mut self, cx: &mut Context<Self>) {
         self.images.clear_jackets(cx);
+        self.remember_music(cx);
         self.music.clear_library();
         self.music.scanning = true;
         self.music.cancel = Default::default();
         let cancel = self.music.cancel.clone();
         let location = self.location();
         let flag = cancel.clone();
-        let pending = self
-            .music
-            .scanner
-            .start(move || music::scan(location, &flag));
+        let bookmark = self.library.settings.music_resume.clone();
+        let pending = self.music.scanner.start(move || {
+            music::scan(location, &flag).map(|library| {
+                let resume = bookmark.as_ref().and_then(|b| library.resume(b));
+                (library, resume)
+            })
+        });
         cx.spawn(async move |view, cx| {
             let Ok(result) = pending.recv().await else {
                 return;
@@ -445,11 +522,23 @@ impl Studio {
                     return;
                 }
                 s.music.scanning = false;
+                let skip = s.music.skip_after_scan.take();
                 match result {
-                    Ok(index) => s.music.collection = Some(index),
+                    Ok((library, resume)) => {
+                        s.music.collection = Some(library);
+                        s.filter_music(cx);
+                        if let Some(saved) = resume {
+                            s.music.restore(saved);
+                        }
+                        if let Some(next) = skip {
+                            s.skip_track(next, cx);
+                        } else {
+                            s.sync_lyrics(cx);
+                        }
+                    }
                     Err(e) => s.music.error = Some(format!("{e:#}")),
                 }
-                s.filter_music(cx);
+                cx.notify();
             });
         })
         .detach();
@@ -576,6 +665,7 @@ impl Studio {
         }
         let sid = map.sid;
         let stop = self.music.clip == Some(sid);
+        self.remember_music(cx);
         self.music.stop();
         self.music.clear_library();
         if stop {
@@ -606,7 +696,7 @@ impl Studio {
         let Some(track) = collection.tracks.get(index) else {
             return;
         };
-        let request = Request::Local(collection.root.clone(), track.clone());
+        let request = Request::Local(collection.root.clone(), track.clone(), Duration::ZERO);
         self.music.stop();
         self.music.current = Some(index);
         self.start_music(request, cx);
@@ -618,12 +708,29 @@ impl Studio {
         }
         if self.music.handle.is_some() {
             self.music.pause(!self.music.paused);
+            if self.music.paused {
+                self.remember_music(cx);
+            }
             cx.notify();
+        } else if let Some(track) = self.music.track()
+            && let Some(library) = &self.music.collection
+        {
+            // 恢复的歌曲在用户按下播放之前只持有元数据。首次真正打开音轨时从保存的时间开始。
+            let request = Request::Local(library.root.clone(), track.clone(), self.music.position);
+            self.music.paused = false;
+            self.start_music(request, cx);
         } else if let Some(&index) = self.music.rows.first() {
             self.play_track(index, cx);
         }
     }
     pub fn skip_track(&mut self, next: bool, cx: &mut Context<Self>) {
+        if self.preview.is_open() {
+            return;
+        }
+        if self.music.scanning {
+            self.music.skip_after_scan = Some(next);
+            return;
+        }
         if self.music.current.is_none() {
             // 未播放时封面已经显示第一首，先把它当作游标，再执行这次切歌。
             let Some(index) = self.music.shown() else {
@@ -666,6 +773,7 @@ impl Studio {
                 self.music.duration = duration;
                 self.music.art = art;
                 if self.music.current.is_some() {
+                    self.remember_music(cx);
                     self.sync_lyrics(cx);
                 }
             }
@@ -676,6 +784,11 @@ impl Studio {
                 }
                 self.music.levels.rotate_left(1);
                 self.music.levels[32] = level;
+                if self.music.current.is_some()
+                    && self.music.last_bookmark.elapsed() >= Duration::from_secs(30)
+                {
+                    self.remember_music(cx);
+                }
                 if self.images.hidden || (self.tab != Tab::Music && self.music.clip.is_none()) {
                     return;
                 }

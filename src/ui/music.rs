@@ -634,8 +634,11 @@ impl Studio {
         let duration = m
             .duration
             .map_or_else(|| "–:––".to_owned(), |d| timer(d.as_secs() as u32));
-        let shuffle = m.order() == Order::Shuffle;
-        let repeat = m.order() == Order::One;
+        let (order_icon, order_hint) = match m.order() {
+            Order::Loop => (I::Repeat, "列表循环 · 点击切换为单曲循环"),
+            Order::One => (I::Repeat1, "单曲循环 · 点击切换为随机播放"),
+            Order::Shuffle => (I::Shuffle, "随机播放 · 点击切换为列表循环"),
+        };
         let small = width < 1100.;
         col()
             .h(px(110.))
@@ -664,16 +667,13 @@ impl Studio {
                         row()
                             .gap(px(if small { 14. } else { 22. }))
                             .child(
-                                tool("music-shuffle", I::Shuffle, "随机播放")
-                                    .when(shuffle, |b| b.bg(rgb(SOFT)).text_color(rgb(ACCENT)))
-                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                tool("music-order", order_icon, order_hint)
+                                    .when(m.order() != Order::Loop, |b| {
+                                        b.bg(rgb(SOFT)).text_color(rgb(ACCENT))
+                                    })
+                                    .on_click(cx.listener(|s, _, w, cx| {
                                         w.focus(&s.focus, cx);
-                                        s.music.set_order(if shuffle {
-                                            Order::Loop
-                                        } else {
-                                            Order::Shuffle
-                                        });
-                                        cx.notify()
+                                        s.cycle_music_order(cx);
                                     }))
                                     .test_support(),
                             )
@@ -717,26 +717,15 @@ impl Studio {
                                     .test_support(),
                             )
                             .child(
-                                tool(
-                                    "music-order",
-                                    if repeat { I::Repeat1 } else { I::Repeat },
-                                    if repeat {
-                                        "当前单曲循环，点击切回列表循环"
-                                    } else {
-                                        "切换为单曲循环"
-                                    },
-                                )
-                                .when(repeat, |b| b.bg(rgb(SOFT)).text_color(rgb(ACCENT)))
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    w.focus(&s.focus, cx);
-                                    s.music.set_order(if repeat {
-                                        Order::Loop
-                                    } else {
-                                        Order::One
-                                    });
-                                    cx.notify()
-                                }))
-                                .test_support(),
+                                tool("music-stop", I::Square, "停止播放并清除续播位置")
+                                    .when(!active, |b| b.opacity(0.45))
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        w.focus(&s.focus, cx);
+                                        if s.music.current.is_some() {
+                                            s.stop_music(cx);
+                                        }
+                                    }))
+                                    .test_support(),
                             ),
                     )
                     .child(
@@ -744,22 +733,11 @@ impl Studio {
                             .flex_1()
                             .justify_end()
                             .gap(px(if small { 10. } else { 17. }))
-                            .child(
-                                self.volume_slider(false)
-                                    .w(px(if small { 142. } else { 184. })),
-                            )
-                            .child(divider())
-                            .child(
-                                tool("music-stop", I::Square, "停止播放")
-                                    .when(!active, |b| b.opacity(0.45))
-                                    .on_click(cx.listener(|s, _, w, cx| {
-                                        w.focus(&s.focus, cx);
-                                        s.music.stop();
-                                        s.prepare_poster(cx);
-                                        cx.notify()
-                                    }))
-                                    .test_support(),
-                            ),
+                            .child(self.volume_slider(false).w(px(if small {
+                                142.
+                            } else {
+                                184.
+                            }))),
                     ),
             )
     }

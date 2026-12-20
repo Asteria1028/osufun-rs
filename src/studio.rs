@@ -281,6 +281,9 @@ impl Studio {
             s.bulk.stop();
             s.images.clear(cx);
             // 此时不能再依赖定时器。交付尚未写入的修改，再等唯一的写入线程退出。
+            if s.capture_music() {
+                s.persistence.request(true);
+            }
             if let Err(error) = s.persistence.finish(&s.library, &s.tx) {
                 eprintln!("退出时保存失败：{error:#}");
             }

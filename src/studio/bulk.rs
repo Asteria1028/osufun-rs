@@ -137,6 +137,7 @@ impl Studio {
         }
     }
     pub fn refresh_index(&mut self, cx: &mut Context<Self>) {
+        self.remember_music(cx);
         self.music.clear_library();
         self.check_environment(cx);
         self.invalidate_profile();

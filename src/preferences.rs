@@ -3,6 +3,24 @@ use serde::{Deserialize, Serialize};
 pub mod environment;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Order {
+    #[default]
+    Loop,
+    One,
+    Shuffle,
+}
+
+impl Order {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Loop => Self::One,
+            Self::One => Self::Shuffle,
+            Self::Shuffle => Self::Loop,
+        }
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Engine {
     #[default]
     Auto,
@@ -93,6 +111,8 @@ pub struct Preferences {
     pub trim_hidden: bool,
     pub sample_volume: u8,
     pub music_volume: u8,
+    pub music_order: Order,
+    pub music_resume: Option<crate::lazer::music::Bookmark>,
     pub online_lyrics: bool,
     #[serde(default)]
     pub lyric_source: Option<crate::lyrics::Source>,
@@ -126,6 +146,8 @@ impl Default for Preferences {
             trim_hidden: true,
             sample_volume: 35,
             music_volume: 35,
+            music_order: Order::Loop,
+            music_resume: None,
             online_lyrics: false,
             lyric_source: Some(crate::lyrics::Source::Auto),
             retention: Retention {
