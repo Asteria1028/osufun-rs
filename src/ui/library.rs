@@ -363,12 +363,10 @@ impl Studio {
         let m = map.clone();
         let dl = map.clone();
         let fav = self.library.favorites.iter().any(|m| m.sid == sid);
-        let path = self.library.kind.path(&self.library.dir, sid);
         let done = self
             .library
-            .jobs
-            .iter()
-            .any(|j| j.map.sid == sid && j.status == Status::Done && j.path == path);
+            .current_job(sid)
+            .is_some_and(|j| j.status == Status::Done);
         let info = col()
             .h(px(93.))
             .px(px(13.))

@@ -6,9 +6,9 @@ use anyhow::{Context, Result, ensure};
 use rosu_map::section::{events::Events, metadata::Metadata};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File},
-    io::{Read, Write},
+    io::{BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
@@ -151,6 +151,10 @@ pub struct Library {
     pub tapping: crate::tapping::Preferences,
     pub kind: Package,
     pub jobs: Vec<Job>,
+    // One compact key per queue item. A SID can have different directories
+    // and package types, so the final match still checks the destination.
+    #[serde(skip)]
+    pub(crate) job_slots: BTreeSet<(u32, usize)>,
     pub favorites: Vec<Set>,
     pub concurrency: usize,
     pub data_dir: Option<PathBuf>,
@@ -197,6 +201,7 @@ impl Default for Library {
             tapping: Default::default(),
             kind: Package::Full,
             jobs: vec![],
+            job_slots: Default::default(),
             favorites: vec![],
             concurrency: 4,
             data_dir: None,
@@ -207,11 +212,14 @@ impl Default for Library {
 }
 impl Library {
     pub fn load() -> Result<Self> {
-        let path = library_path();
+        Self::load_from(&library_path())
+    }
+    fn load_from(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let mut lib: Self = serde_json::from_reader(File::open(path)?)?;
+        let mut lib: Self = serde_json::from_reader(BufReader::new(File::open(path)?))?;
+        lib.reindex_jobs();
         if lib.lazer.is_none() {
             lib.lazer = crate::preferences::environment::default_client()
         }
@@ -230,13 +238,52 @@ impl Library {
     }
 
     pub fn save(&self) -> Result<()> {
-        let path = library_path();
+        self.save_to(&library_path())
+    }
+    fn save_to(&self, path: &Path) -> Result<()> {
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let mut tmp = NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut tmp, self)?;
+        {
+            let mut writer = BufWriter::new(&mut tmp);
+            serde_json::to_writer(&mut writer, self)?;
+            writer.flush()?;
+        }
         tmp.persist(path)?;
         Ok(())
+    }
+
+    fn reindex_jobs(&mut self) {
+        self.job_slots = self
+            .jobs
+            .iter()
+            .enumerate()
+            .map(|(i, j)| (j.map.sid, i))
+            .collect();
+    }
+    pub fn clear_inactive(&mut self) {
+        self.jobs.retain(|j| j.active() || j.importing());
+        self.jobs.shrink_to_fit();
+        self.reindex_jobs();
+    }
+    fn slots(&self, sid: u32) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        self.job_slots
+            .range((sid, 0)..=(sid, usize::MAX))
+            .map(|&(_, i)| i)
+    }
+    pub fn jobs_for(&self, sid: u32) -> impl DoubleEndedIterator<Item = &Job> {
+        self.slots(sid).map(|i| &self.jobs[i])
+    }
+    pub fn current_job(&self, sid: u32) -> Option<&Job> {
+        self.jobs_for(sid)
+            .find(|job| job.kind == self.kind && job.path.parent() == Some(&self.dir))
+    }
+    pub fn transfer_job_mut(&mut self, sid: u32, token: &Arc<AtomicBool>) -> Option<&mut Job> {
+        // Clearing history can shift rows while a worker is reporting progress.
+        let i = self
+            .slots(sid)
+            .find(|&i| Arc::ptr_eq(&self.jobs[i].cancel, token))?;
+        self.jobs.get_mut(i)
     }
 
     pub fn enqueue(&mut self, maps: impl IntoIterator<Item = Set>, check_lazer: bool) -> usize {
@@ -248,24 +295,24 @@ impl Library {
         check_lazer: bool,
         kind: Package,
     ) -> usize {
-        let mut paths: HashMap<_, _> = self
-            .jobs
-            .iter()
-            .enumerate()
-            .map(|(i, j)| (j.path.clone(), i))
-            .collect();
+        if self.job_slots.len() != self.jobs.len() {
+            self.reindex_jobs();
+        }
         let mut added = 0;
         for map in maps {
             let mut job = Job::new(map, kind, &self.dir);
             job.check_lazer = check_lazer;
-            if let Some(i) = paths.get(&job.path) {
-                let old = &mut self.jobs[*i];
+            let existing = self
+                .slots(job.map.sid)
+                .find(|&i| self.jobs[i].path == job.path);
+            if let Some(i) = existing {
+                let old = &mut self.jobs[i];
                 if old.active() || (old.status == Status::Done && old.path.is_file()) {
                     continue;
                 }
                 *old = job;
             } else {
-                paths.insert(job.path.clone(), self.jobs.len());
+                self.job_slots.insert((job.map.sid, self.jobs.len()));
                 self.jobs.push(job);
             }
             added += 1;
@@ -550,6 +597,34 @@ fn validate(file: &File, sid: u32) -> Result<Receipt> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "Local benchmark of paged enqueue and queue persistence, no downloads"]
+    fn large_queue_roundtrip() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("library.json");
+        let mut lib = Library {
+            dir: temp.path().join("downloads"),
+            ..Default::default()
+        };
+        let start = Instant::now();
+        for page in 0..400 {
+            let ids = (page * 50 + 1)..=(page * 50 + 50);
+            assert_eq!(lib.enqueue(ids.map(Set::from_id), true), 50);
+        }
+        let enqueue = start.elapsed();
+        let start = Instant::now();
+        lib.save_to(&path)?;
+        let save = start.elapsed();
+        let start = Instant::now();
+        let restored = Library::load_from(&path)?;
+        assert_eq!(restored.jobs.len(), 20_000);
+        println!(
+            "20k sets, 400 pages: enqueue {enqueue:?}, save {save:?}, load {:?}, {} bytes",
+            start.elapsed(),
+            path.metadata()?.len()
+        );
+        Ok(())
+    }
     use super::*;
     #[test]
     fn batch_package_does_not_change_default_or_existing_jobs() {
@@ -575,6 +650,23 @@ mod tests {
         lib.kind = Package::Mini;
         assert_eq!(lib.enqueue([Set::from_id(1)], true), 1);
         assert_eq!(lib.jobs.len(), 2);
+        let full = lib.jobs[0].cancel.clone();
+        let mini = lib.jobs[1].cancel.clone();
+        lib.jobs[0].cancel();
+        lib.dir = dir.path().join("another");
+        assert!(lib.current_job(1).is_none());
+        assert_eq!(lib.enqueue([Set::from_id(1)], true), 1);
+        lib.clear_inactive();
+        assert!(lib.transfer_job_mut(1, &full).is_none());
+        assert_eq!(
+            lib.transfer_job_mut(1, &mini).unwrap().path,
+            Package::Mini.path(dir.path(), 1)
+        );
+        assert_eq!(
+            lib.current_job(1).unwrap().path,
+            Package::Mini.path(&lib.dir, 1)
+        );
+        assert_eq!(lib.enqueue([Set::from_id(1)], true), 0);
     }
 
     #[test]

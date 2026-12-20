@@ -155,8 +155,7 @@ impl Studio {
         let favorite = map.clone();
         let fav = self.library.favorites.iter().any(|f| f.sid == map.sid);
         let link = map.link();
-        let path = self.library.kind.path(&self.library.dir, map.sid);
-        let job = self.library.jobs.iter().find(|j| j.path == path);
+        let job = self.library.current_job(map.sid);
         let done = job.is_some_and(|j| j.status == Status::Done);
         let label = if job.is_some_and(|j| j.import == ImportState::InLibrary) {
             "已入库"

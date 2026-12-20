@@ -62,12 +62,12 @@ impl Tab {
 enum Event {
     Audio(u64, crate::music::Signal),
     Bulk(BulkEvent),
-    IndexFailed(PathBuf, String),
+    IndexFailed(u32, Arc<AtomicBool>, String),
     List(u64, anyhow::Result<Page>),
     Detail(Tab, u64, anyhow::Result<Detail>),
     ImageReady(images::Loaded),
-    Progress(PathBuf, u64, u64),
-    Complete(PathBuf, anyhow::Result<Option<Receipt>>),
+    Progress(u32, Arc<AtomicBool>, u64, u64),
+    Complete(u32, Arc<AtomicBool>, anyhow::Result<Option<Receipt>>),
     Imported(ImportResults),
     Buffering(u64, u64, u64),
     Ready(u64, anyhow::Result<Media>),
@@ -566,20 +566,26 @@ impl Studio {
                     if check_installed {
                         match location.resolve().and_then(|path| index.load(&path)) {
                             Ok(ids) if ids.contains(&job.map.sid) => {
-                                let _ = tx.try_send(Event::Complete(job.path, Ok(None)));
+                                let _ =
+                                    tx.try_send(Event::Complete(job.map.sid, job.cancel, Ok(None)));
                                 return;
                             }
                             Ok(_) => {}
                             Err(e) => {
-                                let _ = tx.try_send(Event::IndexFailed(job.path, format!("{e:#}")));
+                                let _ = tx.try_send(Event::IndexFailed(
+                                    job.map.sid,
+                                    job.cancel,
+                                    format!("{e:#}"),
+                                ));
                                 return;
                             }
                         }
                     }
                     let r = dl.fetch(&job, |n, total| {
-                        let _ = tx.try_send(Event::Progress(job.path.clone(), n, total));
+                        let _ =
+                            tx.try_send(Event::Progress(job.map.sid, job.cancel.clone(), n, total));
                     });
-                    let _ = tx.try_send(Event::Complete(job.path, r.map(Some)));
+                    let _ = tx.try_send(Event::Complete(job.map.sid, job.cancel, r.map(Some)));
                 });
             }
         }
@@ -679,10 +685,9 @@ impl Studio {
         self.preview_cancel = Default::default();
         let local = self
             .library
-            .jobs
-            .iter()
+            .jobs_for(map.sid)
             .rev()
-            .find(|j| j.map.sid == map.sid && j.status == Status::Done && j.path.is_file());
+            .find(|j| j.status == Status::Done && j.path.is_file());
         let mut job = local
             .cloned()
             .unwrap_or_else(|| Job::new(map, Package::Mini, &cache_dir().join("preview")));
@@ -914,9 +919,9 @@ impl Studio {
         match event {
             Event::Audio(token, event) => return self.audio_event(token, event, cx),
             Event::Bulk(event) => return self.bulk_event(event, cx),
-            Event::IndexFailed(path, error) => {
+            Event::IndexFailed(sid, token, error) => {
                 self.paused = true;
-                if let Some(j) = self.library.jobs.iter_mut().find(|j| j.path == path) {
+                if let Some(j) = self.library.transfer_job_mut(sid, &token) {
                     j.status = Status::Queued;
                 }
                 self.bulk.count = None;
@@ -951,8 +956,8 @@ impl Studio {
                     return;
                 }
             }
-            Event::Progress(path, n, total) => {
-                if let Some(j) = self.library.jobs.iter_mut().find(|j| j.path == path) {
+            Event::Progress(sid, token, n, total) => {
+                if let Some(j) = self.library.transfer_job_mut(sid, &token) {
                     j.bytes = n;
                     j.total = total;
                 }
@@ -960,9 +965,10 @@ impl Studio {
                     return;
                 }
             }
-            Event::Complete(path, result) => {
-                if let Some(j) = self.library.jobs.iter_mut().find(|j| j.path == path) {
-                    j.finish(result, self.library.auto_import);
+            Event::Complete(sid, token, result) => {
+                let auto_import = self.library.auto_import;
+                if let Some(j) = self.library.transfer_job_mut(sid, &token) {
+                    j.finish(result, auto_import);
                 }
                 let finished = !self.library.jobs.iter().any(Job::active);
                 if finished

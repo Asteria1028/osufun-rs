@@ -725,7 +725,7 @@ impl Studio {
                                 .child("清除已结束记录")
                                 .tooltip(|w, cx| Tooltip::new("保留本地 .osz 文件").build(w, cx))
                                 .on_click(cx.listener(|s, _, _, cx| {
-                                    s.library.jobs.retain(|j| j.active() || j.importing());
+                                    s.library.clear_inactive();
                                     s.save(cx);
                                     cx.notify();
                                 })),
