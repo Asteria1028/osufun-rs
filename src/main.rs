@@ -1,5 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+//! osu!fun 桌面程序入口。第一次读源码，可以沿一次搜索跟踪状态变化。
+//!
+//! 1. 从 [`studio::Studio`] 的初始化找到搜索框订阅。
+//! 2. 在 `studio/discovery.rs` 跟踪查询、分页和结果去重。
+//! 3. 回到 [`ui`] 看 GPUI 如何把更新后的状态绘制成卡片。
+
 mod api;
 mod batch;
 mod cache;
@@ -50,26 +56,41 @@ fn main() {
             }
         })
         .detach();
-        gpui_kit::open_window(
-            WindowOptions {
-                #[cfg(target_os = "linux")]
-                app_id: Some("osufun".into()),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(930.), px(600.))),
-                // A visible preview can be on a second monitor. Let the display
-                // pace it even without focus, keeping power and thermal limits.
-                inactive_frame_interval: None,
-                ..TitleBar::window_options()
-            },
-            cx,
-            |window, cx| {
-                window.set_window_title("osu!fun  ·  谱面浏览器");
-                cx.new(|cx| studio::Studio::new(window, cx))
-            },
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
+        // 配置文件可能包含数万条历史任务。在后台读完以后才回到主线程创建 GPUI 实体。
+        cx.spawn(async move |cx| {
+            let startup = cx
+                .background_executor()
+                .spawn(async { studio::Startup::load() })
+                .await;
+            cx.update(move |cx| open_studio(cx, bounds, startup));
+        })
+        .detach();
     });
     #[cfg(not(windows))]
     crate::platform::release_rules();
+}
+
+fn open_studio(cx: &mut App, bounds: Bounds<Pixels>, startup: studio::Startup) {
+    gpui_kit::open_window(
+        WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some("osufun".into()),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(930.), px(600.))),
+            // 副屏上的预览可能失去焦点却仍然可见。这里只解除失焦限帧，
+            // 保留低功耗和过热保护。是否继续请求帧由 Studio::render 决定。
+            inactive_frame_interval: None,
+            ..TitleBar::window_options()
+        },
+        cx,
+        move |window, cx| {
+            window.set_window_title("osu!fun  ·  谱面浏览器");
+            // 外层 cx 是应用上下文，cx.new 的闭包拿到 Context<Studio>。
+            // 返回的 Entity<Studio> 是可跨帧持有的句柄，GPUI Kit 会为它包一层 Root。
+            cx.new(|cx| studio::Studio::new(window, cx, startup))
+        },
+    )
+    // 开窗是异步任务。这里不等待窗口句柄，但要让任务继续执行并记录失败。
+    .detach_and_log_err(cx);
+    cx.activate(true);
 }

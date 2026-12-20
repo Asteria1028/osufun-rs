@@ -1,3 +1,8 @@
+//! 窗口的应用状态和交互逻辑。
+//!
+//! Rust 允许在多个模块中为同一个类型编写 `impl`。这里的 `discovery`、`bulk`、
+//! `music` 等子模块都在操作同一个 [`Studio`] 实例。对应的界面构造在 [`crate::ui`]。
+
 mod bulk;
 mod cleanup;
 mod images;
@@ -7,6 +12,7 @@ pub(crate) use music::Music;
 pub use music::{MusicPanel, Order};
 mod dashboard;
 mod discovery;
+mod persistence;
 mod player;
 mod settings;
 mod work;
@@ -61,10 +67,13 @@ impl Tab {
     ];
 }
 
+/// 工作线程发给窗口的消息。每个变体携带处理该结果所需的数据，
+/// 例如列表带请求序号，下载带谱面集 ID 和本次任务的取消标记。
 enum Event {
     Audio(u64, crate::music::Signal),
     Bulk(BulkEvent),
     IndexFailed(u32, Arc<AtomicBool>, String),
+    SaveFailed(u64, String),
     List(u64, anyhow::Result<Page>),
     Detail(Tab, u64, anyhow::Result<Detail>),
     ImageReady(images::Loaded),
@@ -75,8 +84,7 @@ enum Event {
     Ready(u64, anyhow::Result<Media>),
 }
 
-/// Keep each tab's map, difficulty and list offset together, including when
-/// the same beatmap set is selected in both tabs.
+/// 发现和收藏各有一个详情面板。即使选中了同一套谱面，也各自记住难度和滚动位置。
 #[derive(Default)]
 pub struct Inspector {
     pub selected: Option<Set>,
@@ -89,6 +97,7 @@ pub struct Inspector {
     pending: Option<u64>,
 }
 
+/// 一个窗口持有一份交互状态。页面切换会重建元素树，跨帧保留的状态放在这里或子实体中。
 pub struct Studio {
     pub tab: Tab,
     pub hub: Hub,
@@ -137,8 +146,7 @@ pub struct Studio {
     dl: Downloader,
     tx: Sender<Event>,
     import_tx: Sender<ImportBatch>,
-    writable: bool,
-    last_save: std::time::Instant,
+    persistence: persistence::Persistence,
 }
 
 impl Drop for Studio {
@@ -146,21 +154,59 @@ impl Drop for Studio {
         self.preview_cancel.store(true, Ordering::Relaxed);
         self.rating_cancel.store(true, Ordering::Relaxed);
         self.cleanup.leave();
-        // Receiver lives on the UI executor. Close before dropping the
-        // worker-side senders, even during full application teardown.
+        // 工作线程可能还持有 Sender 的克隆。主动关闭通道，让等待消息的任务可以退出。
         self.tx.close();
     }
 }
-impl Studio {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::from_library(window, cx, Library::load(), true)
+
+/// 只包含能够跨线程传递的数据。大型队列的校验和网络客户端初始化在创建实体之前完成。
+pub(crate) struct Startup {
+    library: Library,
+    readable: bool,
+    persist: bool,
+    api: Api,
+}
+
+impl Startup {
+    pub fn load() -> Self {
+        Self::prepare(Library::load(), true)
     }
+
+    fn prepare(lib: anyhow::Result<Library>, persist: bool) -> Self {
+        let readable = lib.is_ok();
+        let mut library = lib.unwrap_or_default();
+        library.catalog.inspect_config();
+        let api = Api::with(&library.settings.network).unwrap_or_else(|_| {
+            library.settings.network = Default::default();
+            Api::with(&library.settings.network).expect("initialize HTTPS client")
+        });
+        Self {
+            library,
+            readable,
+            persist,
+            api,
+        }
+    }
+}
+
+impl Studio {
+    #[cfg(all(test, feature = "ui-tests"))]
     pub(crate) fn from_library(
         window: &mut Window,
         cx: &mut Context<Self>,
         lib: anyhow::Result<Library>,
         persist: bool,
     ) -> Self {
+        Self::new(window, cx, Startup::prepare(lib, persist))
+    }
+
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, startup: Startup) -> Self {
+        let Startup {
+            library,
+            readable,
+            persist,
+            api,
+        } = startup;
         // GPUI's native title-bar close glyph inherits the danger foreground.
         let theme = gpui_kit::component::Theme::global_mut(cx);
         theme.danger = rgb(0xc52a41).into();
@@ -217,13 +263,10 @@ impl Studio {
             },
         )
         .detach();
-        let writable = lib.is_ok();
-        let mut library = lib.unwrap_or_default();
-        library.catalog.inspect_config();
-        let api = Api::with(&library.settings.network).unwrap_or_else(|_| {
-            library.settings.network = Default::default();
-            Api::with(&library.settings.network).expect("initialize HTTPS client")
-        });
+        // 工作线程只拿发送端。cx.spawn 在前台异步等待，recv().await 等待期间会让出 UI 线程。
+        // view 是弱句柄，跨越 await 时不借用 Studio，也不会为了等一条消息而延长窗口寿命。
+        // 进度和完成事件共用这条无界通道。若改成有界通道，必须处理 try_send 遇到队满的情况，
+        // 否则丢掉一次 Complete 就可能让下载任务一直停在 Running。
         let (tx, rx) = async_channel::unbounded();
         cx.spawn(async move |view, cx| {
             while let Ok(event) = rx.recv().await {
@@ -244,13 +287,12 @@ impl Studio {
             if s.images.hidden && s.library.settings.trim_hidden {
                 s.images.clear(cx);
             }
-            // Retire scene animations on hide and resume the playback clock
-            // on the first visible frame, independently of keyboard focus.
+            // 隐藏和恢复时都要通知视图，才能撤下旧动画或按当前播放进度重新绘制。
             cx.notify()
         })
         .detach();
-        // Serialize manual and automatic launches off the UI thread. On a
-        // normal close, submit the last partial group before dropping the queue.
+        // 手动和自动导入共用一个线程，避免同时启动多个客户端。
+        // 关闭窗口时先交付最后一批，再关闭通道，最后等待接收循环退出。
         let (import_tx, import_rx) = async_channel::unbounded::<ImportBatch>();
         let events = tx.clone();
         let importer = thread::spawn(move || {
@@ -259,11 +301,12 @@ impl Studio {
             }
         });
         cx.on_release(move |s, cx| {
-            if s.bulk.scan.is_some() && s.writable {
-                let _ = s.library.save();
-            }
             s.bulk.stop();
             s.images.clear(cx);
+            // 此时不能再依赖定时器。交付尚未写入的修改，再等唯一的写入线程退出。
+            if let Err(error) = s.persistence.finish(&s.library, &s.tx) {
+                eprintln!("退出时保存失败：{error:#}");
+            }
             if let Some(batch) = s.library.take_import(ImportRequest::Pending) {
                 let _ = s.import_tx.try_send(batch);
             }
@@ -292,8 +335,8 @@ impl Studio {
             dashboard,
             tap: Default::default(),
             speed_scroll: ScrollHandle::new(),
-            last_save: std::time::Instant::now(),
-            writable: writable && persist,
+            // 读取失败时允许使用临时默认值，但不能覆盖原配置。内存测试同样禁用持久化。
+            persistence: persistence::Persistence::new(readable && persist),
             query: Query::default(),
             feed: Discovery::default(),
             discover_panel: Inspector::default(),
@@ -330,7 +373,7 @@ impl Studio {
             tx,
             import_tx,
         };
-        if !writable {
+        if !readable {
             studio.library.settings.onboarded = true;
             studio.message("本地记录无法读取，本次更改不会覆盖原文件", cx);
         }
@@ -346,7 +389,7 @@ impl Studio {
                 !(tray && crate::platform::to_tray(window, cx))
             });
         }
-        if studio.library.settings.onboarded || !writable {
+        if studio.library.settings.onboarded || !readable {
             if studio.library.settings.retention.automatic {
                 studio.refresh_cache(None, cx)
             }
@@ -371,15 +414,6 @@ impl Studio {
         .detach();
         cx.notify();
     }
-    pub fn save(&mut self, cx: &mut Context<Self>) {
-        self.last_save = std::time::Instant::now();
-        if self.writable
-            && let Err(e) = self.library.save()
-        {
-            self.message(format!("保存记录失败：{e}"), cx)
-        }
-    }
-
     pub fn navigate(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.cleanup.writing {
             return;
@@ -550,6 +584,7 @@ impl Studio {
         self.save(cx);
         self.pump(cx);
     }
+    /// 只填满当前空余的下载槽位。任务结束后，`receive` 会再次调用这里补位。
     pub fn pump(&mut self, cx: &mut Context<Self>) {
         if !self.paused {
             let location = self.location();
@@ -569,6 +604,8 @@ impl Studio {
             {
                 job.status = Status::Running;
                 let (location, index) = (location.clone(), self.bulk.index.clone());
+                // move 闭包不能借用队列中的 &mut Job。线程拿走任务快照，队列仍由 UI 修改。
+                // Job 内的取消标记是 Arc，克隆后两边仍指向同一个原子变量。
                 let (mut job, dl, tx) = (job.clone(), self.dl.clone(), self.tx.clone());
                 job.fallback = self.library.fallback;
                 let prefs = &self.library.settings;
@@ -682,6 +719,7 @@ impl Studio {
     }
     fn stop_player(&mut self, cx: &mut App) {
         self.images.end_preview(cx);
+        // 取消标记让后台尽早停止。序号还能挡住已经发出、尚未被 receive 处理的旧消息。
         self.preview_token += 1;
         self.preview_cancel.store(true, Ordering::Relaxed);
         self.rating_cancel.store(true, Ordering::Relaxed);
@@ -699,7 +737,7 @@ impl Studio {
         else {
             return;
         };
-        // Changing difficulty keeps the same set and its cached star ratings.
+        // 切换难度只换播放器。同一套谱面的各难度星级按 Mods 缓存，退出预览时才清空。
         self.music.interrupt();
         self.stop_player(cx);
         self.preview = true;
@@ -772,7 +810,7 @@ impl Studio {
         self.rating_cancel = Default::default();
         let cancel = self.rating_cancel.clone();
         cx.spawn(async move |view, cx| {
-            // Coalesce quick combinations like HD + HR + DT before launching .NET.
+            // 连点 HD、HR、DT 时，给后一组选择留出取消前一组计算的时间。
             cx.background_executor()
                 .timer(Duration::from_millis(90))
                 .await;
@@ -780,6 +818,8 @@ impl Studio {
                 return;
             }
             let flag = cancel.clone();
+            // cx.spawn 负责异步编排，真正耗时的星级计算显式提交给后台执行器。
+            // 等待期间用户可能又切了 Mods，因此回到 view.update 后还要复查取消标记。
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -946,6 +986,7 @@ impl Studio {
         cx.notify();
     }
 
+    /// 在 UI 线程分发消息。提前 return 的分支由各自的处理函数决定是否调用 cx.notify()。
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Audio(token, event) => return self.audio_event(token, event, cx),
@@ -959,6 +1000,12 @@ impl Studio {
                 self.bulk.library_status = error;
                 self.message("无法核对 lazer 曲库，已暂停队列，请检查数据目录", cx);
                 self.pump(cx);
+            }
+            Event::SaveFailed(revision, error) => {
+                if self.persistence.failed(revision) {
+                    self.message(format!("保存记录失败：{error}"), cx)
+                }
+                return;
             }
             Event::List(token, result) => return self.receive_list(token, result, cx),
             Event::Detail(tab, token, result) => {
@@ -1002,12 +1049,7 @@ impl Studio {
                     j.finish(result, auto_import);
                 }
                 let finished = !self.library.jobs.iter().any(Job::active);
-                if finished
-                    || self.library.jobs.len() < 128
-                    || self.last_save.elapsed() >= Duration::from_secs(4)
-                {
-                    self.save(cx);
-                }
+                self.save_queue(finished, cx);
                 self.pump(cx);
                 if finished {
                     let failures = self

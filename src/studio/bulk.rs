@@ -1,3 +1,5 @@
+//! 批量下载的界面状态。后台扫描分批交回谱面集，前台负责入队、补充下载槽位和核对导入。
+
 use super::*;
 use crate::{
     batch::{Counts, Report, Request, Scan},
@@ -179,9 +181,8 @@ impl Studio {
         self.bulk.installed = Some(ids);
     }
 
-    // A successful launch only means that the game received the request.
-    // Check its read-only index while the client consumes the archives. Keep
-    // one bounded watcher for all outstanding batches, including cold starts.
+    // 成功发起导入只能记为 Sent。等只读索引里出现对应的 SID，才可以标记为已入库。
+    // 所有待确认批次共用一个轮询任务。这里保留 Task 句柄，替换它时旧轮询会被取消。
     pub(super) fn watch_imports(&mut self, cx: &mut Context<Self>) {
         if !self
             .library
@@ -426,17 +427,13 @@ impl Studio {
                     self.bulk.library_status = format!("{e:#}");
                 }
             },
+            // scan_id 识别本轮扫描，epoch 识别当前曲库。更换曲库和重新扫描是两种独立的变化。
             BulkEvent::Scanning(id, counts, maps) if self.bulk.scan_id == id => {
                 if !maps.is_empty() {
                     let added = self.library.enqueue_as(maps, true, self.bulk.kind);
                     if added > 0 {
                         self.bulk.added += added;
-                        if self.bulk.added == added
-                            || self.library.jobs.len() < 128
-                            || self.last_save.elapsed() >= Duration::from_secs(4)
-                        {
-                            self.save(cx);
-                        }
+                        self.save_queue(self.bulk.added == added, cx);
                         self.pump(cx);
                     }
                 }
@@ -487,7 +484,7 @@ impl Studio {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::{Arc, BulkEvent, Discovery, HashSet, Library, Set, Status, Studio, Tab};
+    use super::{Arc, BulkEvent, Discovery, HashSet, Library, Set, Studio, Tab};
     use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
 
     #[gpui_kit::test]
@@ -509,7 +506,7 @@ mod tests {
                 first.approved = -2; // Longest status label, next to the new badge.
                 let second = Set::from_id(7654321);
                 lib.enqueue([second.clone()], false);
-                lib.jobs[0].status = Status::Done;
+                lib.jobs[0].status = crate::download::Status::Done;
                 let content = cx.new(|cx| {
                     let mut s = Studio::from_library(window, cx, Ok(lib), false);
                     s.library.settings.onboarded = true;

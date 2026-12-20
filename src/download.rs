@@ -1,3 +1,6 @@
+//! 下载任务和本地持久化。[`Library`] 是 osu!fun 自己的配置、收藏和队列，
+//! 游戏已有的谱面则由 [`crate::lazer::Index`] 查询。
+
 pub mod import;
 
 use self::import::ImportState;
@@ -69,7 +72,7 @@ pub struct Job {
     pub total: u64,
     #[serde(default)]
     pub check_lazer: bool,
-    // Only new completions can trigger an import, never restored history.
+    // serde(skip) 让这些字段只在本次运行中生效。重启后加载下载历史不会再次触发自动导入。
     #[serde(skip)]
     pub import: ImportState,
     #[serde(skip)]
@@ -100,6 +103,7 @@ impl Job {
         matches!(self.status, Status::Queued | Status::Running)
     }
     pub fn reset(&mut self) {
+        // 重试要分配新的 Arc。仅把原来的布尔值改回 false 会让旧线程与新任务共享身份。
         self.cancel = Default::default();
         self.import = ImportState::default();
         self.status = Status::Queued;
@@ -113,6 +117,7 @@ impl Job {
         }
     }
 
+    /// `Ok(None)` 表示已在游戏曲库中，跳过下载。只有 `Ok(Some(receipt))` 产生了可导入的文件。
     pub fn finish(&mut self, result: Result<Option<Receipt>>, auto_import: bool) {
         if self.status != Status::Running {
             return;
@@ -128,7 +133,7 @@ impl Job {
                     self.map.artist = receipt.artist;
                     self.map.creator = receipt.creator;
                 }
-                // A cancellation can race with an already committed file.
+                // 用户点击取消时，文件可能已经落盘。保留下载成功的事实，但不再自动导入。
                 if auto_import && !canceled {
                     self.import = ImportState::Pending;
                 }
@@ -152,8 +157,8 @@ pub struct Library {
     pub tapping: crate::tapping::Preferences,
     pub kind: Package,
     pub jobs: Vec<Job>,
-    // One compact key per queue item. A SID can have different directories
-    // and package types, so the final match still checks the destination.
+    // 队列只持久化 jobs。这个按 (SID, 下标) 排序的辅助索引在加载或清理历史后重建。
+    // 同一 SID 可以有多个下载规格和目录，入队去重还要比较目标路径。
     #[serde(skip)]
     pub(crate) job_slots: BTreeSet<(u32, usize)>,
     pub favorites: Vec<Set>,
@@ -238,12 +243,31 @@ impl Library {
         Ok(lib)
     }
 
-    pub fn save(&self) -> Result<()> {
-        self.save_to(&library_path())
+    /// 只复制需要持久化的状态。job_slots 由加载时重建，避免复制整个 BTreeSet。
+    /// 显式列出字段，增加配置项时编译器会提醒我们同步更新快照。
+    pub(crate) fn snapshot(&self) -> Self {
+        Self {
+            settings: self.settings.clone(),
+            dir: self.dir.clone(),
+            lazer: self.lazer.clone(),
+            auto_import: self.auto_import,
+            profile: self.profile.clone(),
+            tapping: self.tapping.clone(),
+            kind: self.kind,
+            jobs: self.jobs.clone(),
+            job_slots: Default::default(),
+            favorites: self.favorites.clone(),
+            concurrency: self.concurrency,
+            data_dir: self.data_dir.clone(),
+            catalog: self.catalog.clone(),
+            fallback: self.fallback,
+        }
     }
-    fn save_to(&self, path: &Path) -> Result<()> {
+    pub(crate) fn save_to(&self, path: &Path) -> Result<()> {
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
+        // 在目标目录内写临时文件，完整序列化并刷新缓冲区后再替换原文件。
+        // 中途返回错误时，临时文件随所有者释放，原有配置仍可读取。
         let mut tmp = NamedTempFile::new_in(dir)?;
         {
             let mut writer = BufWriter::new(&mut tmp);
@@ -280,7 +304,8 @@ impl Library {
             .find(|job| job.kind == self.kind && job.path.parent() == Some(&self.dir))
     }
     pub fn transfer_job_mut(&mut self, sid: u32, token: &Arc<AtomicBool>) -> Option<&mut Job> {
-        // Clearing history can shift rows while a worker is reporting progress.
+        // 清理历史会改变下标，同一张谱面也可能重试。Arc::ptr_eq 比较是否指向
+        // 同一次分配，即使两个任务的取消标记都为 false，也能分辨迟到的进度。
         let i = self
             .slots(sid)
             .find(|&i| Arc::ptr_eq(&self.jobs[i].cancel, token))?;
@@ -542,6 +567,7 @@ impl Downloader {
             }
             tmp.write_all(&buf[..len])?;
             n += len as u64;
+            // 每次读取都更新本地计数，只定期通知界面。最终字节数由 Receipt 交付。
             if last.elapsed() >= Duration::from_millis(100) {
                 progress(n, total);
                 last = Instant::now();
@@ -669,13 +695,16 @@ mod tests {
         }
         let enqueue = start.elapsed();
         let start = Instant::now();
-        lib.save_to(&path)?;
+        let snapshot = lib.snapshot();
+        let copy = start.elapsed();
+        let start = Instant::now();
+        snapshot.save_to(&path)?;
         let save = start.elapsed();
         let start = Instant::now();
         let restored = Library::load_from(&path)?;
         assert_eq!(restored.jobs.len(), 20_000);
         println!(
-            "20k sets, 400 pages: enqueue {enqueue:?}, save {save:?}, load {:?}, {} bytes",
+            "20k sets, 400 pages: enqueue {enqueue:?}, snapshot {copy:?}, save {save:?}, load {:?}, {} bytes",
             start.elapsed(),
             path.metadata()?.len()
         );
