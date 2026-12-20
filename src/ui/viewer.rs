@@ -1,11 +1,12 @@
 use super::*;
+use crate::studio::{Playback, PreviewState};
 use crate::{
     playfield,
     preview::{Mods, Player},
 };
 use std::{cell::Cell, rc::Rc};
 
-fn timeline(player: &Player, cx: &mut Context<Studio>) -> Stateful<Div> {
+fn timeline(player: &Player, cx: &mut Context<Playback>) -> Stateful<Div> {
     let chart = player.media.chart.clone();
     let progress = player.position / chart.duration;
     let range = Rc::new(Cell::new((0., 1.)));
@@ -53,15 +54,107 @@ fn timeline(player: &Player, cx: &mut Context<Studio>) -> Stateful<Div> {
         .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
             let (x, width) = click.get();
             let progress = ((f32::from(e.position().x) - x) / width.max(1.)).clamp(0., 1.);
-            if let Some(p) = &mut s.player {
-                p.seek(progress * p.media.chart.duration);
-                cx.notify();
-            }
+            let p = &mut s.player;
+            p.seek(progress * p.media.chart.duration);
+            cx.notify();
         }))
 }
 
-impl Studio {
-    fn controls(&self, p: &Player, cx: &mut Context<Self>) -> Div {
+impl Render for Playback {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 子实体自己续订播放帧。隐藏时停止请求，恢复后 tick 按音频时钟校准。
+        let p = &mut self.player;
+        if window.is_visible() {
+            p.tick();
+            if p.playing {
+                window.request_animation_frame();
+            }
+        }
+        let bg = p
+            .media
+            .background
+            .as_ref()
+            .and_then(|bg| self.owner.upgrade()?.read(cx).images.preview(bg));
+        let scene = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .when_some(bg, |el, image| {
+                el.child(
+                    img(image)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .child(div().absolute().inset_0().bg(rgba(0x090b18cc)))
+            .child(div().absolute().inset_0().child(playfield::field(
+                p.media.chart.clone(),
+                p.position,
+                p.mods,
+            )))
+            .child(
+                row()
+                    .absolute()
+                    .top(px(16.))
+                    .left(px(18.))
+                    .gap(px(7.))
+                    .child(div().size(px(7.)).rounded_full().bg(rgb(if p.playing {
+                        MINT
+                    } else {
+                        GOLD
+                    })))
+                    .child(strong(
+                        if p.playing {
+                            "自动预览"
+                        } else {
+                            "已暂停"
+                        },
+                        12.,
+                        INK,
+                    ))
+                    .when(!p.has_audio(), |el| {
+                        el.child(text(" · 无可用音频", 12., GOLD))
+                    }),
+            )
+            .child(
+                row()
+                    .absolute()
+                    .right(px(18.))
+                    .top(px(14.))
+                    .gap(px(6.))
+                    .children(
+                        Mods::OPTIONS
+                            .into_iter()
+                            .filter(|(id, _)| p.mods.active(id))
+                            .map(|(id, _)| {
+                                motion::enter(
+                                    id,
+                                    strong(id, 12., ACCENT)
+                                        .rounded(px(5.))
+                                        .bg(rgba(0x261629d0))
+                                        .px(px(7.))
+                                        .py(px(3.)),
+                                    -5.,
+                                    0,
+                                )
+                            }),
+                    ),
+            );
+
+        col()
+            .flex_1()
+            .min_h_0()
+            .child(fade("playfield", scene))
+            .child(motion::enter("controls", self.controls(cx), 7., 0))
+    }
+}
+
+impl Playback {
+    fn controls(&self, cx: &mut Context<Self>) -> Div {
+        let p = &self.player;
         let play = if p.playing { I::Pause } else { I::Play };
         row()
             .px(px(22.))
@@ -72,15 +165,16 @@ impl Studio {
             .border_t_1()
             .border_color(rgb(LINE))
             .child(
-                tool("restart", I::RotateCcw, "从头播放").on_click(cx.listener(|s, _, _, cx| {
-                    if let Some(p) = &mut s.player {
+                tool("restart", I::RotateCcw, "从头播放")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        let p = &mut s.player;
                         p.seek(0.);
                         if !p.playing {
                             p.toggle_play();
                         }
                         cx.notify();
-                    }
-                })),
+                    }))
+                    .test_support(),
             )
             .child(
                 circle_button("play", 42.)
@@ -91,14 +185,14 @@ impl Studio {
                     .tooltip(|w, cx| Tooltip::new("播放 / 暂停").build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus, cx);
-                        if let Some(p) = &mut s.player {
-                            p.toggle_play();
-                            cx.notify();
-                        }
-                    })),
+                        let p = &mut s.player;
+                        p.toggle_play();
+                        cx.notify();
+                    }))
+                    .test_support(),
             )
             .child(strong(timer((p.position / 1000.) as u32), 13., INK).w(px(40.)))
-            .child(timeline(p, cx))
+            .child(timeline(p, cx).test_support())
             .child(text(
                 timer((p.media.chart.duration / 1000.) as u32),
                 13.,
@@ -119,22 +213,23 @@ impl Studio {
                     },
                 )
                 .on_click(cx.listener(|s, _, _, cx| {
-                    if let Some(p) = &mut s.player {
-                        p.toggle_mute();
-                        s.muted = p.muted;
-                        cx.notify();
-                    }
-                })),
+                    let p = &mut s.player;
+                    p.toggle_mute();
+                    cx.notify();
+                }))
+                .test_support(),
             )
     }
+}
 
+impl Studio {
     fn mods_panel(&self, diff: &api::Difficulty, cx: &mut Context<Self>) -> Div {
         let buttons = Mods::OPTIONS.chunks(2).map(|pair| {
             row()
                 .gap(px(8.))
                 .flex_shrink_0()
                 .children(pair.iter().map(|&(id, name)| {
-                    let on = self.mods.active(id);
+                    let on = self.preview.mods().active(id);
                     button(id)
                         .flex_1()
                         .justify_start()
@@ -216,99 +311,23 @@ impl Studio {
                     .child(strong(diff.mode_name(), 14., ACCENT)),
             )
             .child(rule());
-        if let Some(p) = &self.player {
-            let bg = p
-                .media
-                .background
-                .as_ref()
-                .and_then(|bg| self.images.preview(bg));
-            let scene = div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .when_some(bg, |el, image| {
-                    el.child(
-                        img(image)
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                })
-                .child(div().absolute().inset_0().bg(rgba(0x090b18cc)))
-                .child(div().absolute().inset_0().child(playfield::field(
-                    p.media.chart.clone(),
-                    p.position,
-                    p.mods,
-                )))
-                .child(
-                    row()
-                        .absolute()
-                        .top(px(16.))
-                        .left(px(18.))
-                        .gap(px(7.))
-                        .child(div().size(px(7.)).rounded_full().bg(rgb(if p.playing {
-                            MINT
-                        } else {
-                            GOLD
-                        })))
-                        .child(strong(
-                            if p.playing {
-                                "自动预览"
-                            } else {
-                                "已暂停"
-                            },
-                            12.,
-                            INK,
-                        ))
-                        .when(!p.has_audio(), |el| {
-                            el.child(text(" · 无可用音频", 12., GOLD))
-                        }),
-                )
-                .child(
-                    row()
-                        .absolute()
-                        .right(px(18.))
-                        .top(px(14.))
-                        .gap(px(6.))
-                        .children(
-                            Mods::OPTIONS
-                                .into_iter()
-                                .filter(|(id, _)| p.mods.active(id))
-                                .map(|(id, _)| {
-                                    motion::enter(
-                                        id,
-                                        strong(id, 12., ACCENT)
-                                            .rounded(px(5.))
-                                            .bg(rgba(0x261629d0))
-                                            .px(px(7.))
-                                            .py(px(3.)),
-                                        -5.,
-                                        0,
-                                    )
-                                }),
-                        ),
-                );
-            left = left
-                .child(fade(("playfield", diff.bid as usize), scene))
-                .child(motion::enter("controls", self.controls(p, cx), 7., 0));
-        } else if let Some(error) = &self.preview_error {
-            left = left.child(
+        left = match self.preview.state() {
+            PreviewState::Ready(view) => left.child(view.clone()),
+            PreviewState::Failed(error) => left.child(
                 empty(I::CloudOff, "无法加载该难度", error).flex_1().child(
                     action("retry-preview", I::RefreshCw, "重试", false)
                         .on_click(cx.listener(|s, _, _, cx| s.open_preview(cx))),
                 ),
-            );
-        } else {
-            left = left.child(loading(self.buffer.clone()).flex_1());
-        }
-        let rate = self.mods.speed();
+            ),
+            PreviewState::Loading(label) => left.child(loading(label.clone()).flex_1()),
+            PreviewState::Closed => return div(),
+        };
+        let rate = self.preview.mods().speed();
         let bpm = self.inspector().detail.as_ref().unwrap().bpm * rate;
         let cs = if diff.mode == 3 {
             format!("{}K", diff.cs as u32)
         } else {
-            format!("CS {:.1}", self.mods.adjust(diff.cs, true))
+            format!("CS {:.1}", self.preview.mods().adjust(diff.cs, true))
         };
         let right = col()
             .w(px(pane))
@@ -327,7 +346,7 @@ impl Studio {
                     .child(text(format!("{bpm:.0} BPM"), 13., INK))
                     .child(text(cs, 13., MUTED))
                     .child(text(
-                        format!("AR {:.1}", self.mods.adjust(diff.ar, false)),
+                        format!("AR {:.1}", self.preview.mods().adjust(diff.ar, false)),
                         13.,
                         MUTED,
                     )),

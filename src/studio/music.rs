@@ -549,7 +549,7 @@ impl Studio {
     }
 
     pub fn sample(&mut self, map: Set, cx: &mut Context<Self>) {
-        if self.preview || self.selecting {
+        if self.preview.is_open() || self.selecting {
             return;
         }
         let sid = map.sid;
@@ -575,7 +575,7 @@ impl Studio {
         self.open_track(index, cx);
     }
     fn open_track(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.preview {
+        if self.preview.is_open() {
             return;
         }
         let Some(collection) = &self.music.collection else {
@@ -591,7 +591,7 @@ impl Studio {
     }
 
     pub fn toggle_music(&mut self, cx: &mut Context<Self>) {
-        if self.preview {
+        if self.preview.is_open() {
             return;
         }
         if self.music.handle.is_some() {
@@ -663,7 +663,7 @@ impl Studio {
             }
             Signal::Finished => {
                 if self.music.current.is_some()
-                    && !self.preview
+                    && !self.preview.is_open()
                     && !self.music.paused
                     && let Some(index) = self.music.queue.step(true, true)
                 {

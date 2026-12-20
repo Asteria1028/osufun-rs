@@ -5,23 +5,26 @@
 
 mod bulk;
 mod cleanup;
-mod images;
-mod music;
-pub(crate) use images::{Images, SizeClass};
-pub(crate) use music::Music;
-pub use music::{MusicPanel, Order};
 mod dashboard;
 mod discovery;
 mod downloads;
-pub(crate) use downloads::QueueAction;
+mod images;
+mod music;
 mod persistence;
 mod player;
 mod settings;
+mod shortcuts;
+mod viewer;
 mod work;
+
+pub(crate) use downloads::QueueAction;
+pub(crate) use images::{Images, SizeClass};
+pub(crate) use music::{Music, MusicPanel, Order};
+pub(crate) use viewer::{Playback, PreviewState};
+
 use crate::{
     api::{self, Api, Detail, Difficulty, Page, Query, Set},
-    download::{Downloader, Job, Library, Package, Status, cache_dir},
-    preview::{Media, Mods, Player, ratings},
+    download::{Downloader, Library, Package, cache_dir},
 };
 use async_channel::Sender;
 use bulk::{Bulk, BulkEvent};
@@ -79,8 +82,7 @@ enum Event {
     List(u64, anyhow::Result<Page>),
     Detail(Tab, u64, anyhow::Result<Detail>),
     ImageReady(images::Loaded),
-    Buffering(u64, u64, u64),
-    Ready(u64, anyhow::Result<Media>),
+    Preview(viewer::PreviewEvent),
 }
 
 /// 发现和收藏各有一个详情面板。即使选中了同一套谱面，也各自记住难度和滚动位置。
@@ -119,27 +121,17 @@ pub struct Studio {
     detail_work: [Latest; 2],
     best_work: Latest<1>,
     popular_work: Latest<1>,
-    preview_work: Latest,
     pub images: Images,
     pub selecting: bool,
     pub selection: BTreeMap<u32, Set>,
     pub downloads: downloads::Downloads,
     pub toast: Option<String>,
-    pub preview: bool,
-    pub player: Option<Player>,
-    pub buffer: String,
-    pub preview_error: Option<String>,
-    pub mods: Mods,
-    pub preview_ratings: HashMap<Mods, Vec<Option<ratings::Stars>>>,
-    rating_cancel: Arc<AtomicBool>,
-    pub muted: bool,
+    pub preview: viewer::Preview,
     pub discover_grid: GridScroll,
     pub favorites_grid: GridScroll,
     pub settings_scroll: ScrollHandle,
     pub show_options: bool,
     pub fav_page: usize,
-    preview_token: u64,
-    preview_cancel: Arc<AtomicBool>,
     pub toast_id: u64,
     dl: Downloader,
     tx: Sender<Event>,
@@ -148,8 +140,6 @@ pub struct Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
-        self.preview_cancel.store(true, Ordering::Relaxed);
-        self.rating_cancel.store(true, Ordering::Relaxed);
         self.cleanup.leave();
         // 工作线程可能还持有 Sender 的克隆。主动关闭通道，让等待消息的任务可以退出。
         self.tx.close();
@@ -329,27 +319,17 @@ impl Studio {
             detail_work: Default::default(),
             best_work: Default::default(),
             popular_work: Default::default(),
-            preview_work: Default::default(),
             images,
             selecting: false,
             selection: BTreeMap::new(),
             downloads: downloads::Downloads::new(tx.clone()),
             toast: None,
-            preview: false,
-            player: None,
-            buffer: String::new(),
-            preview_error: None,
-            mods: Mods::default(),
-            preview_ratings: HashMap::new(),
-            rating_cancel: Default::default(),
-            muted: false,
+            preview: viewer::Preview::default(),
             discover_grid: GridScroll::default(),
             favorites_grid: GridScroll::default(),
             settings_scroll: ScrollHandle::new(),
             show_options: false,
             fav_page: 0,
-            preview_token: 0,
-            preview_cancel: Default::default(),
             toast_id: 0,
             dl: Downloader::new(api),
             tx,
@@ -451,22 +431,6 @@ impl Studio {
         pane.detail.as_ref()?.bid_data.get(pane.difficulty)
     }
 
-    pub fn close_preview(&mut self, cx: &mut App) {
-        if !self.preview && self.player.is_none() {
-            return;
-        }
-        self.preview = false;
-        self.preview_ratings.clear();
-        self.stop_player(cx);
-    }
-    fn stop_player(&mut self, cx: &mut App) {
-        self.images.end_preview(cx);
-        // 取消标记让后台尽早停止。序号还能挡住已经发出、尚未被 receive 处理的旧消息。
-        self.preview_token += 1;
-        self.preview_cancel.store(true, Ordering::Relaxed);
-        self.rating_cancel.store(true, Ordering::Relaxed);
-        self.player = None;
-    }
     fn local_maps(&self) -> crate::lazer::music::Lookup {
         crate::lazer::music::Lookup {
             location: self.location(),
@@ -474,306 +438,33 @@ impl Studio {
         }
     }
 
-    pub fn open_preview(&mut self, cx: &mut Context<Self>) {
-        let (Some(map), Some(diff)) = (self.inspector().selected.clone(), self.diff().cloned())
-        else {
-            return;
-        };
-        // 切换难度只换播放器。同一套谱面的各难度星级按 Mods 缓存，退出预览时才清空。
-        self.music.interrupt();
-        self.stop_player(cx);
-        self.preview = true;
-        self.preview_error = None;
-        self.buffer = "正在读取谱面与音频…".into();
-        self.preview_cancel = Default::default();
-        let local = self
-            .library
-            .jobs_for(map.sid)
-            .rev()
-            .find(|j| j.status == Status::Done && j.path.is_file());
-        let mut job = local
-            .cloned()
-            .unwrap_or_else(|| Job::new(map, Package::Mini, &cache_dir().join("preview")));
-        job.cancel = self.preview_cancel.clone();
-        job.fallback = self.library.fallback;
-        job.transfer.direct = self.library.settings.direct_first;
-        job.transfer.retries = self.library.settings.retries;
-        job.transfer.speed_mib = self.library.settings.speed_mib;
-        let (token, dl, tx) = (self.preview_token, self.dl.clone(), self.tx.clone());
-        let lookup = self.local_maps();
-        self.preview_work.submit(move || {
-            if job.cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            let media = crate::preview::Resources::local(&lookup, job.map.sid, &job.cancel)
-                .and_then(|files| Media::from_source(files, &diff, &job.cancel))
-                .or_else(|_| {
-                    dl.fetch(&job, |n, total| {
-                        let _ = tx.try_send(Event::Buffering(token, n, total));
-                    })
-                    .and_then(|_| Media::load_until(&job.path, &diff, &job.cancel))
-                });
-            if !job.cancel.load(Ordering::Relaxed) {
-                let _ = tx.try_send(Event::Ready(token, media));
-            }
-        });
-        cx.notify();
-    }
-    pub fn toggle_mod(&mut self, id: &str, cx: &mut Context<Self>) {
-        let mut mods = self.mods;
-        mods.toggle(id);
-        self.set_mods(mods, cx);
-    }
-    pub fn set_mods(&mut self, mods: Mods, cx: &mut Context<Self>) {
-        if self.mods == mods {
-            return;
-        }
-        self.mods = mods;
-        if let Some(p) = &mut self.player {
-            p.set_mods(mods);
-        }
-        self.refresh_ratings(cx);
-        cx.notify();
-    }
-
-    fn refresh_ratings(&mut self, cx: &mut Context<Self>) {
-        self.rating_cancel.store(true, Ordering::Relaxed);
-        let mods = self.mods;
-        if self.preview_ratings.contains_key(&mods) {
-            return;
-        }
-        let (Some(player), Some(detail)) = (&self.player, &self.inspector().detail) else {
-            return;
-        };
-        let path = player.media.archive.clone();
-        let diffs = detail.bid_data.clone();
-        let engine = self.library.settings.engine;
-        let exe = self.library.lazer.clone();
-        self.rating_cancel = Default::default();
-        let cancel = self.rating_cancel.clone();
-        cx.spawn(async move |view, cx| {
-            // 连点 HD、HR、DT 时，给后一组选择留出取消前一组计算的时间。
-            cx.background_executor()
-                .timer(Duration::from_millis(90))
-                .await;
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            let flag = cancel.clone();
-            // cx.spawn 负责异步编排，真正耗时的星级计算显式提交给后台执行器。
-            // 等待期间用户可能又切了 Mods，因此回到 view.update 后还要复查取消标记。
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    ratings::calculate(&path, &diffs, mods, engine, exe.as_deref(), &flag)
-                })
-                .await;
-            let _ = view.update(cx, |s, cx| {
-                if cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                let values = result.unwrap_or_default();
-                if mods != Mods::default() && values.iter().any(Option::is_some) {
-                    s.preview_ratings.entry(Mods::default()).or_insert_with(|| {
-                        values
-                            .iter()
-                            .map(|v| v.map(|r| ratings::Stars { value: r.base, ..r }))
-                            .collect()
-                    });
-                }
-                s.preview_ratings.insert(mods, values);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-    pub fn on_key_up(&mut self, ev: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.tab == Tab::Speed
-            && let Some(i) = self
-                .library
-                .tapping
-                .keys
-                .iter()
-                .position(|k| k == &ev.keystroke.key)
-        {
-            self.tap.held[i] = false;
-            cx.notify();
-        }
-    }
-    pub fn on_key(&mut self, ev: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
-        if self.cleanup.writing {
-            cx.stop_propagation();
-            return;
-        }
-        let key = ev.keystroke.key.as_str();
-        let mods = ev.keystroke.modifiers;
-        if self.hub.confirmed.is_some() {
-            if key == "escape" {
-                self.hub.confirmed = None;
-                cx.notify()
-            }
-            cx.stop_propagation();
-            return;
-        }
-        if self.tab == Tab::Welcome {
-            if !ev.is_held && matches!(key, "escape" | "enter") {
-                self.finish_guide(cx)
-            }
-            return;
-        }
-        if self.tab == Tab::Settings {
-            if let Some(binding) = self.hub.binding {
-                if key == "escape" {
-                    self.hub.binding = None;
-                    cx.notify()
-                } else if !ev.is_held && !mods.alt && !mods.platform {
-                    self.assign_shortcut(binding, key, cx)
-                }
-                cx.stop_propagation();
-                return;
-            }
-            if key == "escape" {
-                if self.bulk.editing_directory || !self.focus.is_focused(win) {
-                    self.bulk.editing_directory = false;
-                    win.focus(&self.focus, cx);
-                    cx.notify()
-                } else {
-                    self.leave_settings(cx)
-                }
-                cx.stop_propagation();
-                return;
-            }
-        }
-        if mods.control
-            && !mods.alt
-            && !mods.shift
-            && !ev.is_held
-            && self.library.settings.onboarded
-            && self.nav_key(key, win, cx)
-        {
-            cx.stop_propagation();
-            return;
-        }
-        if self.tab == Tab::Speed && self.focus.is_focused(win) {
-            let mods = ev.keystroke.modifiers;
-            if mods.control || mods.alt || mods.platform || ev.is_held {
-                return;
-            }
-            if key == "escape" {
-                self.tap.reset();
-            } else if let Some(i) = self.tap.binding {
-                if self.library.tapping.assign(i, key) {
-                    self.tap.reset();
-                    self.save(cx);
-                } else {
-                    self.message("请选不同的字母、数字、符号、方向键或空格", cx);
-                }
-            } else if key == "enter" && self.tap.finished {
-                self.tap.reset();
-            } else if let Some(i) = self.library.tapping.keys.iter().position(|k| k == key) {
-                self.tap.press(
-                    i,
-                    ev.is_held,
-                    std::time::Instant::now(),
-                    &self.library.tapping,
-                );
-            } else {
-                return;
-            }
-            cx.stop_propagation();
-        } else if self.preview {
-            if key == "escape" {
-                self.close_preview(cx);
-            } else if let Some(p) = &mut self.player {
-                match self.library.settings.shortcuts[crate::preferences::NAV_KEYS..]
-                    .iter()
-                    .position(|k| k == key)
-                {
-                    Some(0) => p.toggle_play(),
-                    Some(1) => p.seek(p.position - 5000.),
-                    Some(2) => p.seek(p.position + 5000.),
-                    Some(3) => {
-                        p.toggle_mute();
-                        self.muted = p.muted
-                    }
-                    _ => return,
-                }
-            }
-        } else if self.tab == Tab::Music
-            && self.focus.is_focused(win)
-            && !ev.is_held
-            && !mods.control
-            && !mods.alt
-            && !mods.platform
-            && !mods.shift
-            && matches!(key, "space" | "left" | "right")
-        {
-            if key == "space" {
-                self.toggle_music(cx)
-            } else {
-                self.skip_track(key == "right", cx);
-            }
-            cx.stop_propagation();
-        } else if key == "escape" {
-            if self.music.clip.is_some() {
-                self.music.stop();
-            }
-            self.bulk.editing_directory = false;
-            self.selecting = false;
-            self.feed.selecting_range = None;
-            self.selection.clear();
-            self.show_options = false;
-            win.focus(&self.focus, cx);
-        }
-        cx.notify();
-    }
-
-    /// 在 UI 线程分发消息。提前 return 的分支由各自的处理函数决定是否调用 cx.notify()。
+    /// 在 UI 线程分发消息。各处理函数核对结果是否仍有效，再决定是否通知视图。
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Audio(token, event) => return self.audio_event(token, event, cx),
+            Event::Audio(token, event) => self.audio_event(token, event, cx),
             Event::AudioProgress(token, progress) => {
                 if let Ok((time, level)) = progress.try_recv() {
                     self.audio_event(token, crate::music::Signal::Progress(time, level), cx);
                 }
-                return;
             }
-            Event::Bulk(event) => return self.bulk_event(event, cx),
-            Event::Download(event) => return self.download_event(event, cx),
+            Event::Bulk(event) => self.bulk_event(event, cx),
+            Event::Download(event) => self.download_event(event, cx),
             Event::SaveFailed(revision, error) => {
                 if self.persistence.failed(revision) {
                     self.message(format!("保存记录失败：{error}"), cx)
                 }
-                return;
             }
-            Event::List(token, result) => return self.receive_list(token, result, cx),
-            Event::Detail(tab, token, result) => {
-                return self.receive_detail(tab, token, result, cx);
-            }
+            Event::List(token, result) => self.receive_list(token, result, cx),
+            Event::Detail(tab, token, result) => self.receive_detail(tab, token, result, cx),
             Event::ImageReady(loaded) => {
-                if !self
+                if self
                     .images
                     .accept(loaded, self.library.settings.image_mib, cx)
                 {
-                    return;
+                    cx.notify();
                 }
             }
-            Event::Buffering(token, n, total) if self.preview_token == token => {
-                self.buffer = if let Some(percent) = (100 * n).checked_div(total) {
-                    format!("正在缓存谱面  {percent}%")
-                } else {
-                    format!("正在缓存谱面  {:.1} MB", n as f64 / 1048576.)
-                }
-            }
-            Event::Ready(token, result) if self.preview_token == token => match result {
-                Ok(media) => {
-                    self.player = Some(Player::new(media, self.mods, self.muted));
-                    self.refresh_ratings(cx);
-                }
-                Err(e) => self.preview_error = Some(format!("{e:#}")),
-            },
-            _ => return,
+            Event::Preview(event) => self.preview_event(event, cx),
         }
-        cx.notify();
     }
 }

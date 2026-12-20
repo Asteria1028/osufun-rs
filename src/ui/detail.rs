@@ -276,18 +276,19 @@ impl Studio {
             .bg(rgba(0x0a0b1580));
         let mut value = diff.star;
         let mut estimated = false;
-        if self.preview {
-            let results = self.preview_ratings.get(&self.mods);
+        if self.preview.is_open() {
+            let results = self.preview.ratings(self.preview.mods());
             if let Some(rating) = results.and_then(|v| v.get(index)).copied().flatten() {
                 value = rating.value;
                 estimated = rating.estimated;
-                if compare && self.mods != Mods::default() {
+                if compare && self.preview.mods() != Mods::default() {
                     badge = badge
                         .child(text(format!("{:.2}", rating.base), 12., MUTED))
                         .child(icon(I::ArrowRight, 13., MUTED));
                 }
             } else {
-                let pending = results.is_none() && self.preview_error.is_none();
+                let pending = results.is_none()
+                    && !matches!(self.preview.state(), crate::studio::PreviewState::Failed(_));
                 let label = match (pending, compare) {
                     (true, true) => "计算中…",
                     (false, true) => "星级不可用",
@@ -365,7 +366,7 @@ impl Studio {
                     if s.inspector().difficulty != index {
                         s.inspector_mut(s.tab).difficulty = index;
 
-                        if s.preview {
+                        if s.preview.is_open() {
                             s.open_preview(cx)
                         }
                         cx.notify();
@@ -387,7 +388,7 @@ impl Studio {
                             .px(px(7.)),
                     )
                     .child(space())
-                    .when(!self.preview, |r| {
+                    .when(!self.preview.is_open(), |r| {
                         let label:String = if loading {
                             "查询中…".into()
                         } else if passes.is_some() {
@@ -418,7 +419,7 @@ impl Studio {
                         })
                         .child(button)
                     })
-                    .when(self.preview, |r| r.child(text("预览星级", 12., FAINT))),
+                    .when(self.preview.is_open(), |r| r.child(text("预览星级", 12., FAINT))),
             )
             .child(
                 self.scroll_frame(

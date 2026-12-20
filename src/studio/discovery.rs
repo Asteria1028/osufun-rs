@@ -286,7 +286,7 @@ impl Studio {
         }
         let serial = self.feed.serial;
         cx.on_next_frame(window, move |s, _, cx| {
-            if s.tab == Tab::Discover && !s.preview && serial == s.feed.serial {
+            if s.tab == Tab::Discover && !s.preview.is_open() && serial == s.feed.serial {
                 s.request_more(cx);
             }
         });

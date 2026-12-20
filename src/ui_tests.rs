@@ -1,4 +1,5 @@
-//! GPUI TestPlatform runs these interactions in memory, with no native desktop.
+//! GPUI 的内存窗口测试。用稳定的元素 ID 模拟输入，再检查状态和布局。
+//! `cargo test --features ui-tests` 可以验证交互，真实显示器上的帧率需要单独测量。
 use crate::{
     download::Library,
     studio::{Section, Studio, Tab},
@@ -399,10 +400,9 @@ fn preview_window(
             let pane = s.inspector_mut(s.tab);
             pane.selected = Some(detail.set.clone());
             pane.detail = Some(detail);
-            s.preview = true;
             let mut player = Player::new(media, Mods::default(), true);
             player.toggle_play();
-            s.player = Some(player);
+            s.install_player(player, cx);
             s
         });
         view = Some(content.clone());
@@ -415,20 +415,36 @@ fn preview_window(
 fn preview_requests_frames_only_while_playing_and_visible(cx: &mut TestAppContext) {
     use gpui_kit::WindowVisibility;
     let temp = tempfile::tempdir().unwrap();
-    // Disable decorative effects so only the playfield requests frames.
+    // 关闭装饰动效，确保下一帧请求来自预览本身。
     let (handle, view) = preview_window(cx, &temp, false);
     let check = |cx: &mut TestAppContext, playing, visible| {
         cx.update_window(handle.into(), |_, window, cx| {
+            // 先消费上一轮的回调，再检查这一次 render 是否为后续播放申请了新帧。
             window.simulate_next_frame(cx);
             window.render_frame(cx);
-            assert_eq!(view.read(cx).player.as_ref().unwrap().playing, playing);
+            assert_eq!(
+                view.read(cx)
+                    .preview
+                    .playback()
+                    .unwrap()
+                    .read(cx)
+                    .player
+                    .playing,
+                playing
+            );
             assert_eq!(window.is_visible(), visible);
             assert_eq!(window.simulate_next_frame(cx) > 0, playing && visible);
         })
         .unwrap()
     };
     check(cx, false, true);
-    cx.update(|cx| view.update(cx, |s, _| s.player.as_mut().unwrap().toggle_play()));
+    cx.update(|cx| {
+        let playback = view.read(cx).preview.playback().unwrap().clone();
+        playback.update(cx, |v, cx| {
+            v.player.toggle_play();
+            cx.notify();
+        });
+    });
     check(cx, true, true);
     cx.simulate_window_visibility_change(handle.into(), WindowVisibility::Hidden);
     cx.run_until_parked();
@@ -436,6 +452,38 @@ fn preview_requests_frames_only_while_playing_and_visible(cx: &mut TestAppContex
     cx.simulate_window_visibility_change(handle.into(), WindowVisibility::Visible);
     cx.run_until_parked();
     check(cx, true, true);
+    cx.update_window(handle.into(), |_, w, _| w.remove_window())
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn playback_owns_controls_and_releases_the_child_on_close(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, view) = preview_window(cx, &temp, false);
+    let child = cx
+        .update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let child = view.read(cx).preview.playback().unwrap().clone();
+            let bar = w.find("timeline");
+            assert!(bar.visible() && bar.bounds().size.width > px(100.));
+            w.click("timeline", cx);
+            let p = &child.read(cx).player;
+            assert!((p.position / p.media.chart.duration - 0.5).abs() < 0.02);
+            w.click("mute", cx);
+            assert!(!child.read(cx).player.muted);
+            w.click("restart", cx);
+            assert!(child.read(cx).player.playing);
+            w.click("play", cx);
+            assert!(!child.read(cx).player.playing);
+            let weak = child.downgrade();
+            w.click("back", cx);
+            w.render_frame(cx);
+            assert!(!view.read(cx).preview.is_open());
+            weak
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(child.upgrade().is_none());
     cx.update_window(handle.into(), |_, w, _| w.remove_window())
         .unwrap();
 }
@@ -458,9 +506,9 @@ fn preview_mod_ratings(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let s = view.read(cx);
-        assert!(s.mods.dt && !s.mods.ht);
-        assert_eq!(s.preview_ratings.len(), 2);
-        let dt = s.preview_ratings[&s.mods][0].unwrap();
+        assert!(s.preview.mods().dt && !s.preview.mods().ht);
+        assert!(s.preview.ratings(Mods::default()).is_some());
+        let dt = s.preview.ratings(s.preview.mods()).unwrap()[0].unwrap();
         assert!(dt.value > dt.base);
         let badge = window.find("preview-stars");
         assert!(
@@ -468,11 +516,19 @@ fn preview_mod_ratings(cx: &mut TestAppContext) {
         );
         window.click("reset-mods", cx);
         let s = view.read(cx);
-        assert_eq!(s.player.as_ref().unwrap().mods, Mods::default());
-        assert_eq!(s.preview_ratings[&s.mods][0].unwrap().value, dt.base);
+        assert_eq!(
+            s.preview.playback().unwrap().read(cx).player.mods,
+            Mods::default()
+        );
+        assert_eq!(
+            s.preview.ratings(s.preview.mods()).unwrap()[0]
+                .unwrap()
+                .value,
+            dt.base
+        );
         window.click("back", cx);
         let s = view.read(cx);
-        assert!(!s.preview && s.preview_ratings.is_empty());
+        assert!(!s.preview.is_open() && s.preview.ratings(Mods::default()).is_none());
         assert_eq!(s.diff().unwrap().star, 1.);
         view.update(cx, |s, cx| {
             let passed = s.diff().unwrap().bid;

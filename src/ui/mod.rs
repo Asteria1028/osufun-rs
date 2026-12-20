@@ -1,3 +1,6 @@
+//! GPUI 视图入口。[`Studio`] 保存跨帧状态，`render` 根据当前页构造本帧的元素树。
+//! 阅读按钮代码时可以从 `cx.listener` 跳到事件处理函数，再看哪些字段会影响下一次绘制。
+
 mod cleanup;
 mod dashboard;
 mod detail;
@@ -46,8 +49,8 @@ const GOLD: u32 = 0xffcd78;
 const BLUE: u32 = 0x68cdff;
 const LILAC: u32 = 0xc5a4ff;
 
-// Settings are applied once per GPUI frame. Keep the playfield and cover
-// textures in their original colours. The app owns one window.
+// 目前只有一个应用窗口。render 先写入本帧的配色和动效偏好，辅助函数再按需读取。
+// thread_local! 按线程隔离，多窗口共用 UI 线程时不能靠它区分各个窗口的主题。
 thread_local! {static LOOK:std::cell::Cell<(usize,usize,bool)>=const {std::cell::Cell::new((0,0,true))};}
 const COLORS: [[u32; 3]; 4] = [
     [PINK, ACCENT, SOFT],
@@ -326,7 +329,7 @@ impl Studio {
             || matches!(self.tab, Tab::Welcome | Tab::Settings | Tab::Music)
         {
             0.
-        } else if width >= 1280. && !self.preview {
+        } else if width >= 1280. && !self.preview.is_open() {
             (width * 0.125).clamp(162., 190.)
         } else {
             78.
@@ -481,7 +484,8 @@ impl Studio {
                         ),
                 );
         }
-        let mini = self.music.current.is_some() && self.tab != Tab::Music && !self.preview;
+        let mini =
+            self.music.current.is_some() && self.tab != Tab::Music && !self.preview.is_open();
         let music_mode =
             self.tab == Tab::Music || (self.tab == Tab::Settings && self.hub.back == Tab::Music);
         let submitted_search =
@@ -654,6 +658,7 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // cx.notify() 通知 GPUI 状态已变化。真正构造界面时才清空上一帧的可见图片标记。
         self.images.begin_frame();
         let prefs = &self.library.settings;
         let old = LOOK.replace((prefs.palette, prefs.accent, prefs.animations));
@@ -670,11 +675,12 @@ impl Render for Studio {
         let visible = window.is_visible();
         self.music.animate(
             (self.tab == Tab::Music || self.music.clip.is_some())
-                && !self.preview
+                && !self.preview.is_open()
                 && visible
                 && prefs.animations
                 && !cx.reduce_motion(),
         );
+        // 拖动时滑块由用户控制，松开后才恢复用音频进度更新滑块，避免两个来源互相拉扯。
         if visible && !self.music.scrubbing && (self.tab == Tab::Music || self.music.clip.is_some())
         {
             let fraction = self
@@ -690,17 +696,8 @@ impl Render for Studio {
                     .update(cx, |slider, cx| slider.set_value(fraction, window, cx));
             }
         }
-        if self.preview
-            && visible
-            && let Some(p) = &mut self.player
-        {
-            p.tick();
-            if p.playing {
-                window.request_animation_frame();
-            }
-        }
         let pane = (width * 0.278).clamp(326., 408.);
-        let body = if self.preview {
+        let body = if self.preview.is_open() {
             self.viewer(pane, cx)
         } else if self.tab == Tab::Welcome {
             self.guide(width, height, cx)
@@ -753,7 +750,14 @@ impl Render for Studio {
                     .items_stretch()
                     .when(rail > 0., |r| r.child(self.sidebar(rail, cx)))
                     .child(motion::enter(
-                        ("page", if self.preview { 9 } else { self.tab as usize }),
+                        (
+                            "page",
+                            if self.preview.is_open() {
+                                9
+                            } else {
+                                self.tab as usize
+                            },
+                        ),
                         body,
                         8.,
                         0,
