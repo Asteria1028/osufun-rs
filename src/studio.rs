@@ -71,6 +71,7 @@ impl Tab {
 /// 例如列表带请求序号，下载带谱面集 ID 和本次任务的取消标记。
 enum Event {
     Audio(u64, crate::music::Signal),
+    AudioProgress(u64, async_channel::Receiver<(Duration, f32)>),
     Bulk(BulkEvent),
     IndexFailed(u32, Arc<AtomicBool>, String),
     SaveFailed(u64, String),
@@ -990,6 +991,12 @@ impl Studio {
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Audio(token, event) => return self.audio_event(token, event, cx),
+            Event::AudioProgress(token, progress) => {
+                if let Ok((time, level)) = progress.try_recv() {
+                    self.audio_event(token, crate::music::Signal::Progress(time, level), cx);
+                }
+                return;
+            }
             Event::Bulk(event) => return self.bulk_event(event, cx),
             Event::IndexFailed(sid, token, error) => {
                 self.paused = true;

@@ -1,3 +1,6 @@
+//! 播放器的界面状态。队列和选中项使用当前曲库的下标，音频引擎只收到要打开的曲目。
+//! 更换曲库时需要同步重置这些下标，避免把旧曲目的位置当成新曲目。
+
 use super::*;
 use crate::{
     lazer::music::{self, Collection, Track},
@@ -57,8 +60,8 @@ impl Queue {
     }
 }
 
-/// Decorative effects extrapolate between the sink's progress reports.
-/// Keep seeks, the scrubber and lyric timestamps on the actual audio clock.
+/// 用上一次音频进度和经过的时间推算动画位置，让唱片在两次上报之间也能连续旋转。
+/// 进度条、跳转和歌词仍以播放进度为准，动画的平滑修正不会改变音乐本身。
 #[derive(Clone, Copy, Default)]
 pub(crate) struct VisualClock {
     position: Duration,
@@ -75,8 +78,7 @@ impl VisualClock {
 
     fn sync(&mut self, position: Duration, now: Instant) {
         let expected = self.at(now);
-        // Smooth decoder/buffer jitter. A discontinuity (e.g. a seek) takes
-        // effect immediately rather than spinning through the skipped time.
+        // 小偏差每次修正八分之一，缓和解码器分块上报造成的抖动。大幅跳转直接对齐。
         self.position =
             if self.since.is_some() && expected.abs_diff(position) < Duration::from_millis(100) {
                 expected.mul_f64(0.875) + position.mul_f64(0.125)
@@ -87,6 +89,7 @@ impl VisualClock {
     }
 
     fn pause(&mut self, paused: bool, now: Instant) {
+        // 先结算到当前时刻。暂停期间 since 为 None，恢复时从新的时间起点继续累加。
         self.position = self.at(now);
         self.since = (!paused).then_some(now);
     }
@@ -242,8 +245,8 @@ impl Music {
         }
     }
     pub(crate) fn levels(&self) -> [f32; 32] {
-        // Blend adjacent histories as new RMS samples arrive, without
-        // increasing the number of callbacks from the audio thread.
+        // 33 个采样能组成两个相邻的 32 项窗口。按采样间隔插值，
+        // 让音量柱的移动更平滑，同时保持音频线程的上报频率。
         let t = self.clock.since.map_or(1., |sample| {
             let elapsed = sample.elapsed().as_secs_f32();
             (0.5 + 0.5 * elapsed / crate::music::METER_INTERVAL.as_secs_f32()).min(1.)
@@ -523,13 +526,25 @@ impl Studio {
         } else {
             self.library.settings.music_volume
         };
-        let engine = self.music.engine.get_or_insert_with(|| {
-            let tx = self.tx.clone();
-            Engine::new(self.dl.api.clone(), move |token, event| {
-                tx.try_send(Event::Audio(token, event)).is_ok()
-            })
-        });
-        self.music.handle = Some(engine.start(self.music.token, request, volume));
+        let engine = self
+            .music
+            .engine
+            .get_or_insert_with(|| Engine::new(self.dl.api.clone()));
+        let tx = self.tx.clone();
+        let token = self.music.token;
+        let progress = super::work::Progress::new();
+        self.music.handle = Some(engine.start(request, volume, move |event| {
+            let event = match event {
+                Signal::Progress(position, rms) => {
+                    let Some(latest) = progress.update((position, rms)) else {
+                        return true;
+                    };
+                    Event::AudioProgress(token, latest)
+                }
+                other => Event::Audio(token, other),
+            };
+            tx.try_send(event).is_ok()
+        }));
         cx.notify();
     }
 
@@ -611,6 +626,7 @@ impl Studio {
         cx.notify();
     }
     pub(super) fn audio_event(&mut self, token: u64, event: Signal, cx: &mut Context<Self>) {
+        // 旧歌的 Finished 可能在切歌后才到达。如果不先核对 token，新歌会被错误地跳过。
         if self.music.token != token || self.music.handle.is_none() {
             return;
         }

@@ -1,5 +1,5 @@
-//! Audio for short online samples and full local tracks. A request owns its
-//! output device on a worker; replacing the handle disconnects that request.
+//! 试听和本地歌曲的音频引擎。工作线程持有输出设备，界面通过 [`Handle`] 发送 [`Control`]，
+//! 通过 [`Signal`] 接收进度和播放结果。谱面预览有独立的播放器，见 [`crate::preview::Player`]。
 use crate::{api::Api, lazer::music::Track};
 use anyhow::{Context, Result, ensure};
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source};
@@ -200,12 +200,13 @@ impl Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
+        // 切歌时释放旧句柄即可发出取消信号。随后 tx 也会被释放，唤醒等待控制命令的线程。
         self.cancel.store(true, Ordering::Release);
     }
 }
 
 struct Job {
-    token: u64,
+    emit: Box<dyn Fn(Signal) -> bool + Send>,
     request: Request,
     volume: u8,
     cancel: Arc<AtomicBool>,
@@ -219,18 +220,17 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(api: Api, emit: impl Fn(u64, Signal) -> bool + Clone + Send + 'static) -> Self {
+    pub fn new(api: Api) -> Self {
         let cache = Arc::new(Mutex::new(Samples::default()));
-        // Only the last queued selection matters. Keep disk playback independent
-        // of in-flight HTTP requests, even when both sample workers are busy.
+        // 试听和本地播放各有一条队列，网络慢时不影响播放本地歌曲。
+        // 快速切歌时，每条队列只保留最后一个尚未开始的请求。
         let workers = |count| {
             let (tx, rx) = async_channel::bounded::<Job>(1);
             for _ in 0..count {
-                let (rx, api, cache, emit) = (rx.clone(), api.clone(), cache.clone(), emit.clone());
+                let (rx, api, cache) = (rx.clone(), api.clone(), cache.clone());
                 std::thread::spawn(move || {
                     while let Ok(job) = rx.recv_blocking() {
-                        let send =
-                            |event| !job.cancel.load(Ordering::Acquire) && emit(job.token, event);
+                        let send = |event| !job.cancel.load(Ordering::Acquire) && (job.emit)(event);
                         if !job.cancel.load(Ordering::Acquire)
                             && let Err(e) = job.run(&api, &cache, send)
                         {
@@ -247,7 +247,12 @@ impl Engine {
         }
     }
 
-    pub fn start(&self, token: u64, request: Request, volume: u8) -> Handle {
+    pub fn start(
+        &self,
+        request: Request,
+        volume: u8,
+        emit: impl Fn(Signal) -> bool + Send + 'static,
+    ) -> Handle {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let animate = Arc::new(AtomicBool::new(false));
@@ -256,7 +261,7 @@ impl Engine {
             Request::Local(..) => &self.library,
         };
         let _ = queue.force_send(Job {
-            token,
+            emit: Box::new(emit),
             request,
             volume,
             cancel: cancel.clone(),
@@ -355,8 +360,8 @@ impl Job {
                 emit(Signal::Finished);
                 break;
             }
-            // Sample the signal independently of display refresh. A paused
-            // sink wakes immediately on resume, seek or handle drop.
+            // 这里控制音频进度和音量数据的上报频率。唱片转动由 GPUI 独立驱动。
+            // recv_timeout 在收到命令时立刻返回，暂停时也能及时响应拖动或继续播放。
             let interval = if sink.is_paused() {
                 Duration::from_secs(1)
             } else if self.animate.load(Ordering::Relaxed) {
@@ -390,8 +395,8 @@ impl Job {
     }
 }
 
-// Sample the actual pre-volume signal in short blocks without allocating or
-// locking on the audio callback. Playback time and seeks stay with rodio.
+// 在应用播放音量之前，按小块计算采样值的均方根。回调只更新一个原子数值，
+// 避免逐个采样分配内存或争用 UI 锁。进度和跳转仍由 rodio 管理。
 struct Meter {
     source: Audio,
     level: Arc<AtomicU32>,
@@ -490,14 +495,13 @@ mod tests {
     fn local_music_output() -> Result<()> {
         let library = crate::lazer::music::scan(Default::default(), &AtomicBool::new(false))?;
         let (tx, rx) = mpsc::channel();
-        let engine = Engine::new(Api::new()?, move |token, event| {
-            tx.send((token, event)).is_ok()
-        });
+        let engine = Engine::new(Api::new()?);
         let play = |n: usize| {
+            let tx = tx.clone();
             engine.start(
-                n as u64,
                 Request::Local(library.root.clone(), library.tracks[n].clone()),
                 0,
+                move |event| tx.send((n as u64, event)).is_ok(),
             )
         };
         ensure!(library.tracks.len() >= 3, "needs three tracks");
