@@ -106,6 +106,7 @@ pub struct Music {
     pub words: words::Words,
     pub queue_list: UniformListScrollHandle,
     pub search: Entity<InputState>,
+    pub lyric_query: Entity<InputState>,
     pub sample_volume: Entity<SliderState>,
     pub music_volume: Entity<SliderState>,
     pub timeline: Entity<SliderState>,
@@ -194,11 +195,22 @@ impl Music {
             _ => {}
         })
         .detach();
+        let lyric_query =
+            cx.new(|cx| InputState::new(w, cx).placeholder("输入曲名或歌手，回车搜索"));
+        cx.subscribe_in(&lyric_query, w, |s, input, event: &InputEvent, win, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) && s.music.words.searching {
+                let query = input.read(cx).value().to_string();
+                win.focus(&s.focus, cx);
+                s.search_lyrics(query, cx);
+            }
+        })
+        .detach();
         Self {
             game_tab: Tab::Discover,
             palette: Default::default(),
             panel: MusicPanel::Library,
             words: Default::default(),
+            lyric_query,
             queue_list: UniformListScrollHandle::new(),
             search,
             sample_volume,

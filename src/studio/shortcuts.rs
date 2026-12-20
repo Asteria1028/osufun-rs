@@ -133,6 +133,13 @@ impl Studio {
             }
             cx.stop_propagation();
         } else if key == "escape" {
+            if self.tab == Tab::Music
+                && self.music.panel == MusicPanel::Lyrics
+                && self.music.words.searching
+            {
+                self.toggle_lyric_search(win, cx);
+                return;
+            }
             if self.music.clip.is_some() {
                 self.music.stop();
             }

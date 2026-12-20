@@ -94,6 +94,8 @@ pub struct Preferences {
     pub sample_volume: u8,
     pub music_volume: u8,
     pub online_lyrics: bool,
+    #[serde(default)]
+    pub lyric_source: Option<crate::lyrics::Source>,
     pub live: bool,
     pub refresh_ms: u64,
     pub recent: usize,
@@ -125,6 +127,7 @@ impl Default for Preferences {
             sample_volume: 35,
             music_volume: 35,
             online_lyrics: false,
+            lyric_source: Some(crate::lyrics::Source::Auto),
             retention: Retention {
                 automatic: false,
                 gib: 5,
@@ -146,6 +149,16 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    pub fn lyric_mode(&self) -> crate::lyrics::Source {
+        use crate::lyrics::Source;
+        // 旧版的联网授权只涉及 LRCLIB。用户显式选择「自动」后才启用其他来源。
+        self.lyric_source.unwrap_or(if self.online_lyrics {
+            Source::Lrclib
+        } else {
+            Source::Auto
+        })
+    }
+
     pub fn upgraded() -> Self {
         Self {
             onboarded: true,
@@ -215,6 +228,19 @@ impl Preferences {
 mod tests {
     use super::*;
     use crate::download::{Library, Package};
+    #[test]
+    fn legacy_lyrics_stay_on_the_previously_enabled_site() {
+        use crate::lyrics::Source;
+        let mut old: Preferences = serde_json::from_str(r#"{"online_lyrics":true}"#).unwrap();
+        assert_eq!(old.lyric_mode(), Source::Lrclib);
+        let fresh: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!fresh.online_lyrics);
+        assert_eq!(fresh.lyric_mode(), Source::Auto);
+        old.lyric_source = Some(Source::Kugou);
+        let saved: Preferences =
+            serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+        assert_eq!(saved.lyric_mode(), Source::Kugou);
+    }
     #[test]
     fn onboarding_is_only_automatic_for_new_installs() {
         assert!(!Library::default().settings.onboarded);

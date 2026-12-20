@@ -155,6 +155,35 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
             window.click("lyrics-tab", cx);
             assert!(window.find("allow-lyrics").visible());
             assert!(!view.read(cx).library.settings.online_lyrics);
+            // 点击来源后在自动匹配的延时内打开搜索，再关闭联网。测试不向网站发出请求。
+            window.click("allow-lyrics", cx);
+            window.click(("lyric-source", 2usize), cx);
+            assert_eq!(
+                view.read(cx).library.settings.lyric_mode(),
+                crate::lyrics::Source::Kugou
+            );
+            assert!(
+                window.find(("lyric-source", 3usize)).bounds().right()
+                    <= window.find("lyric-search").bounds().left()
+            );
+            window.click("lyric-search", cx);
+            assert!(window.find("submit-lyric-search").visible());
+            assert!(!view.read(cx).music.words.loading);
+            assert_eq!(
+                view.read(cx).music.lyric_query.read(cx).value().as_ref(),
+                "Test musician Song 193"
+            );
+            view.update(cx, |s, cx| {
+                s.music.words.candidates = vec![crate::lyrics::Candidate::example(); 18];
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find(("lyric-choice", 0usize)).visible());
+            window.click("lyric-network", cx);
+            assert!(
+                !view.read(cx).music.words.searching
+                    && view.read(cx).music.words.candidates.is_empty()
+            );
             window.click("lyric-file", cx);
         })
         .unwrap();
@@ -169,7 +198,7 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.find(("lyric-line", 1usize)).visible());
-            assert!(view.read(cx).music.words.local);
+            assert!(view.read(cx).music.words.local());
             window.click("lyric-earlier", cx);
             assert_eq!(view.read(cx).music.words.offset, 500);
             window.click("lyric-reset", cx);
@@ -189,7 +218,7 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
             assert!(view.read(cx).tab == Tab::Music);
             window.render_frame(cx);
             assert_eq!(view.read(cx).music.animated, width > 1300.);
-            assert!(view.read(cx).music.words.local);
+            assert!(view.read(cx).music.words.local());
             window.click("lyric-file", cx);
         })
         .unwrap();

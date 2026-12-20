@@ -1,9 +1,17 @@
 use super::*;
-use crate::lyrics::Sheet;
+use crate::lyrics::{Sheet, Source};
 
 impl Studio {
     pub(super) fn lyric_tools(&self, cx: &mut Context<Self>) -> Div {
         let on = self.library.settings.online_lyrics;
+        let mode = self.library.settings.lyric_mode();
+        let hint = if on {
+            "关闭在线歌词并清除在线歌词缓存".to_owned()
+        } else if mode == Source::Auto {
+            "开启后向网易云、酷狗和 LRCLIB 查询当前歌曲的歌词".to_owned()
+        } else {
+            format!("开启后向{}查询当前歌曲的歌词", mode.label())
+        };
         row()
             .gap(px(4.))
             .child(
@@ -16,15 +24,12 @@ impl Studio {
                         14.,
                         if on { MINT } else { MUTED },
                     ))
-                    .child(strong("LRCLIB", 12., if on { MINT } else { MUTED }))
-                    .tooltip(move |w, cx| {
-                        Tooltip::new(if on {
-                            "关闭在线歌词并清除在线歌词缓存"
-                        } else {
-                            "开启后将当前歌名、歌手和时长发给 LRCLIB"
-                        })
-                        .build(w, cx)
-                    })
+                    .child(strong(
+                        if on { "在线" } else { "联网" },
+                        12.,
+                        if on { MINT } else { MUTED },
+                    ))
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
                     .on_click(cx.listener(|s, _, _, cx| s.enable_lyrics(cx)))
                     .test_support(),
             )
@@ -170,20 +175,207 @@ impl Studio {
 
     pub(super) fn lyric_view(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let words = &self.music.words;
+        if !self.library.settings.online_lyrics
+            || !self.music.ready
+            || self.music.current.is_none()
+            || words.local()
+        {
+            return self.lyric_content(width, height, cx);
+        }
+        let active = self.library.settings.lyric_mode();
+        let mut sources = row().gap(px(3.)).rounded(px(11.)).bg(rgb(BG)).p(px(3.));
+        for (i, mode) in Source::MODES.into_iter().enumerate() {
+            let selected = active == mode;
+            sources = sources.child(
+                button(("lyric-source", i))
+                    .h(px(28.))
+                    .px(px(if width < 440. { 8. } else { 11. }))
+                    .when(selected, |b| b.bg(rgb(SOFT)))
+                    .child(strong(
+                        mode.label(),
+                        12.,
+                        if selected { ACCENT } else { MUTED },
+                    ))
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(if mode == Source::Auto {
+                            "依次尝试网易云、酷狗和 LRCLIB，优先匹配同步歌词".to_owned()
+                        } else {
+                            format!("仅从{}查找歌词", mode.label())
+                        })
+                        .build(w, cx)
+                    })
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.lyric_source(mode, cx);
+                    }))
+                    .test_support(),
+            );
+        }
+        let header = row()
+            .h(px(48.))
+            .px(px(16.))
+            .flex_shrink_0()
+            .child(sources)
+            .child(space())
+            .child(
+                button("lyric-search")
+                    .px(px(9.))
+                    .gap(px(5.))
+                    .child(icon(
+                        if words.searching { I::X } else { I::Search },
+                        15.,
+                        INK,
+                    ))
+                    .child(strong(
+                        if words.searching {
+                            "返回"
+                        } else {
+                            "找歌词"
+                        },
+                        12.,
+                        INK,
+                    ))
+                    .on_click(cx.listener(|s, _, w, cx| s.toggle_lyric_search(w, cx)))
+                    .test_support(),
+            );
+        let content = if words.searching || !words.candidates.is_empty() {
+            self.lyric_choices(cx)
+        } else {
+            self.lyric_content(width, height - 48., cx)
+        };
+        col().flex_1().min_h_0().child(header).child(content)
+    }
+
+    fn lyric_choices(&self, cx: &mut Context<Self>) -> Div {
+        let words = &self.music.words;
+        let mut body = col().flex_1().min_h_0().pb(px(10.));
+        if words.searching {
+            body = body.child(
+                row()
+                    .px(px(16.))
+                    .gap(px(8.))
+                    .h(px(48.))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.music.lyric_query).cleanable(true)),
+                    )
+                    .child(
+                        action("submit-lyric-search", I::Search, "搜索", true)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let query = s.music.lyric_query.read(cx).value().to_string();
+                                w.focus(&s.focus, cx);
+                                s.search_lyrics(query, cx);
+                            }))
+                            .test_support(),
+                    ),
+            );
+        }
+        if words.loading {
+            return body.child(loading("正在查找歌词…").flex_1());
+        }
+        if words.candidates.is_empty() {
+            let (title, hint) = match &words.error {
+                Some(e) => ("请换个关键词或来源", e.as_str()),
+                None => (
+                    "搜索其他版本",
+                    "尝试输入歌曲原名，或去掉谱面标题中的剪辑说明。",
+                ),
+            };
+            return body.child(empty(I::Search, title, hint).flex_1());
+        }
+        let hint = if words.searching {
+            "选择与当前录音一致的版本"
+        } else {
+            "未能自动匹配，请选择版本或点击「找歌词」"
+        };
+        body = body.child(
+            text(
+                words.error.as_deref().unwrap_or(hint).to_owned(),
+                12.,
+                if words.error.is_some() { GOLD } else { MUTED },
+            )
+            .px(px(21.))
+            .py(px(8.))
+            .flex_shrink_0(),
+        );
+        let results = uniform_list(
+            "lyric-results",
+            words.candidates.len(),
+            cx.processor(|s, range: Range<usize>, _, cx| {
+                let duration = s
+                    .music
+                    .duration
+                    .map_or(0, |d| d.as_secs_f64().round() as u64);
+                range
+                    .filter_map(|i| {
+                        let c = s.music.words.candidates.get(i)?;
+                        let can_sync = c.can_sync(duration);
+                        let time = if c.seconds == 0 {
+                            "–:––".to_owned()
+                        } else {
+                            timer(c.seconds as u32)
+                        };
+                        Some(
+                            div().h(px(60.)).px(px(11.)).child(
+                                button(("lyric-choice", i))
+                                    .w_full()
+                                    .h(px(58.))
+                                    .px(px(11.))
+                                    .gap(px(10.))
+                                    .child(
+                                        col()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(2.))
+                                            .child(strong(c.title.clone(), 14., INK).truncate())
+                                            .child(text(c.artist.clone(), 12., MUTED).truncate()),
+                                    )
+                                    .child(
+                                        col()
+                                            .items_end()
+                                            .gap(px(2.))
+                                            .child(strong(c.source.label(), 12., MINT))
+                                            .child(text(
+                                                if can_sync {
+                                                    time
+                                                } else {
+                                                    format!("{time} · 纯文本")
+                                                },
+                                                12.,
+                                                if can_sync { MUTED } else { GOLD },
+                                            )),
+                                    )
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        w.focus(&s.focus, cx);
+                                        s.choose_lyric(i, cx);
+                                    }))
+                                    .test_support(),
+                            ),
+                        )
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&words.results)
+        .size_full();
+        body.child(self.scroll_frame("lyric-result-scroll", &words.results, results))
+    }
+
+    fn lyric_content(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let words = &self.music.words;
         let online = self.library.settings.online_lyrics;
         let enabled = self.music.current.is_some() && self.music.ready;
-        let source = if words.local {
-            "本地歌词"
-        } else {
-            "LRCLIB"
-        };
+        let source = words.source.map_or("本地歌词", Source::label);
         let toolbar = row()
             .px(px(17.))
             .h(px(48.))
             .gap(px(5.))
             .flex_shrink_0()
             .child(text(source, 12., MUTED))
-            .when(words.local, |r| {
+            .when(words.local(), |r| {
                 r.child(
                     tool("clear-local-lyrics", I::X, "移除本次载入的歌词")
                         .on_click(cx.listener(|s, _, _, cx| s.rematch_lyrics(cx))),
@@ -271,23 +463,44 @@ impl Studio {
                     .flex_1()
                     .min_h_0()
                     .child(self.scroll_frame("plain-lyrics", state, content))
-                    .child(toolbar.child(text("纯文本", 12., MUTED)));
+                    .child(toolbar.child(text(
+                        if words.different_length {
+                            "时长不符 · 仅显示文本"
+                        } else {
+                            "纯文本"
+                        },
+                        12.,
+                        MUTED,
+                    )));
             }
             _ => {}
         }
+        let mode = self.library.settings.lyric_mode();
+        let notice = if mode == Source::Auto {
+            "仅在歌词页向网易云、酷狗和 LRCLIB 发送当前曲名、歌手、时长或搜索词。".to_owned()
+        } else {
+            format!(
+                "仅在歌词页向{}发送当前曲名、歌手、时长或搜索词。",
+                mode.label()
+            )
+        };
         let (title, hint) = if let Some(error) = &words.error {
             ("暂时无法获取歌词", error.as_str())
         } else if !online {
-            (
-                "在线歌词已关闭",
-                "开启后，仅在歌词页将当前曲名、歌手和时长发给 LRCLIB。",
-            )
+            ("在线歌词已关闭", notice.as_str())
         } else if matches!(words.sheet.as_deref(), Some(Sheet::Instrumental)) {
-            ("纯音乐", "LRCLIB 将这首歌标记为纯音乐。")
+            (
+                "纯音乐",
+                "该版本被标记为纯音乐。可以通过「找歌词」选择其他版本。",
+            )
         } else {
             (
                 "未找到对应版本的歌词",
-                "剪辑版或混音可能与原曲时长不同。可以载入本地歌词。",
+                if mode == Source::Auto {
+                    "点击「找歌词」试试原文曲名，也可以载入本地歌词。"
+                } else {
+                    "切换到「自动」尝试其他来源，或点击「找歌词」手动选版。"
+                },
             )
         };
         let mut controls = row().gap(px(10.)).mt(px(12.));
@@ -297,19 +510,24 @@ impl Studio {
                     .on_click(cx.listener(|s, _, _, cx| s.enable_lyrics(cx)))
                     .test_support(),
             );
-        } else if words.error.is_some() || matches!(words.sheet.as_deref(), Some(Sheet::Missing)) {
+        } else if words.sheet.is_none() {
             controls = controls.child(
                 action("retry-lyrics", I::RefreshCw, "重新匹配", false)
                     .on_click(cx.listener(|s, _, _, cx| s.rematch_lyrics(cx))),
             );
         }
         col().flex_1().child(
-            empty(I::AudioLines, title, hint).flex_1().child(
-                controls.child(
-                    action("local-lyrics", I::FileMusic, "载入歌词", false)
-                        .on_click(cx.listener(|s, _, _, cx| s.import_lyrics(cx))),
+            empty(I::AudioLines, title, hint)
+                .flex_1()
+                .when(words.source.is_some(), |d| {
+                    d.child(text(source, 12., MUTED))
+                })
+                .child(
+                    controls.child(
+                        action("local-lyrics", I::FileMusic, "载入歌词", false)
+                            .on_click(cx.listener(|s, _, _, cx| s.import_lyrics(cx))),
+                    ),
                 ),
-            ),
         )
     }
 }

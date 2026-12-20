@@ -8,7 +8,10 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Clone, Debug, Default)]
@@ -17,6 +20,8 @@ pub struct Track {
     pub added: i64,
     pub title: String,
     pub artist: String,
+    // 仅为原文与罗马音不同的歌曲保留另一组名称。歌词查询和切歌共用这一份数据。
+    pub native: Option<Arc<(String, String)>>,
     pub search: String,
     set: i64,
     audio: String,
@@ -51,6 +56,12 @@ pub(crate) fn normalized(name: &str) -> String {
         .replace('\\', "/")
         .trim_start_matches("./")
         .to_lowercase()
+}
+
+// 不重复保存相同的歌手或曲名。空字段在匹配时回退到显示名称。
+fn alternate<'a>(original: &'a str, display: &str) -> &'a str {
+    let original = original.trim();
+    if original == display { "" } else { original }
 }
 
 fn snapshot<T>(root: &Path, read: impl Fn(&mut File, &Header) -> Result<T>) -> Result<T> {
@@ -138,6 +149,10 @@ pub fn scan(location: Location, cancel: &AtomicBool) -> Result<Collection> {
                     &titles[i]
                 };
                 let artist = &artists[i];
+                let original_title = alternate(&native_titles[i], title);
+                let original_artist = alternate(&native_artists[i], artist);
+                let native = (!original_title.is_empty() || !original_artist.is_empty())
+                    .then(|| Arc::new((original_title.to_owned(), original_artist.to_owned())));
                 tracks.push(Track {
                     sid,
                     added,
@@ -149,6 +164,7 @@ pub fn scan(location: Location, cancel: &AtomicBool) -> Result<Collection> {
                     .to_lowercase(),
                     title: title.clone(),
                     artist: artist.clone(),
+                    native,
                     audio,
                     background: normalized(&backgrounds[i]),
                 });
@@ -237,6 +253,15 @@ impl Lookup {
 }
 
 impl Track {
+    pub fn lyric_title(&self) -> &str {
+        // 标题缺失时列表用音频文件名占位。这个占位值不应作为在线检索词。
+        if self.title == self.audio {
+            ""
+        } else {
+            &self.title
+        }
+    }
+
     pub fn has_background(&self) -> bool {
         !self.background.is_empty()
     }
