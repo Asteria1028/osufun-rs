@@ -1,3 +1,6 @@
+//! 将不同来源的谱面数据转换成共用的 [`Set`] 和 [`Detail`]。
+//! 网络请求使用阻塞式客户端，调用方应把查询交给后台线程。
+
 use std::{
     collections::HashSet,
     fs,
@@ -234,7 +237,8 @@ impl Api {
                 p
             };
             page.cursor.source = Some(source);
-            // The UI counter is monotonic even when a different provider starts at page one.
+            // 官方的字符串游标和国内源的偏移量分别保存在 cursor 中。
+            // endid 负责向发现页表示进度，切换来源从头查时也要继续递增，0 表示结束。
             if page.endid != 0 {
                 page.endid = page.endid.max(query.offset + 1);
             }

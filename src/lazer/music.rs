@@ -1,5 +1,5 @@
-//! Offline music index. Read Realm columns in bulk; resolve file links only
-//! for the track being opened. Names from a beatmap never become disk paths.
+//! 本机音乐索引。先批量读取曲目元数据，等到播放或加载封面时才解析文件关联。
+//! 谱面中的文件名只用于匹配，实际磁盘路径由曲库中的文件标识确定。
 use super::{
     Array, File, Header, Location, header,
     realm::{Table, catalog, path_for},

@@ -1,5 +1,5 @@
-//! Read the Score cluster without opening a Realm session. The stored links
-//! contain ObjKey + 1, not a row number or a ruleset ID.
+//! 直接读取 Realm 的成绩表，无需建立游戏的数据库会话。
+//! 关联字段保存的是 `ObjKey + 1`，解析后要按对象键查找，不能直接当成行号或模式编号。
 use super::{
     File, Header, header,
     realm::{Table, catalog, path_for},

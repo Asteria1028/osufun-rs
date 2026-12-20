@@ -63,8 +63,9 @@ fn database(root: &Path) -> Result<PathBuf> {
 
 #[cfg(windows)]
 fn require_closed() -> Result<()> {
-    // A fresh process snapshot is checked both before preparing and just
-    // before committing. Also lock the database against writers during commit.
+    // 准备和提交前都重新检查游戏进程。提交时还会单独锁住曲库。
+    // SAFETY: 先检查快照句柄，再把已设好 dwSize 的可写结构交给 Win32。
+    // 枚举完成后在返回错误之前统一关闭句柄。
     unsafe {
         let processes = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         ensure!(processes != INVALID_HANDLE_VALUE, "无法确认游戏已退出");
@@ -328,8 +329,8 @@ fn guard_file(path: &Path, write: bool) -> Result<File> {
         .context("曲库正在使用，请完全退出游戏")
 }
 
-// Only swap a finished, verified sibling file. A crash, full disk, incompatible
-// schema or changed selection before this point leaves client.realm untouched.
+// 所有修改都先在同一文件系统的工作副本上完成。提交时再次核对原库和替换文件，
+// 防止把扫描后玩家新增的成绩或谱面覆盖掉。
 fn commit(
     location: &Location,
     root: &Path,
@@ -343,6 +344,8 @@ fn commit(
     );
     let db = database(root)?;
     let lock = root.join("client.realm.lock");
+    // 下划线前缀的变量仍然持有资源，直到作用域结束才释放。
+    // 如果写成 let _ = ...，临时句柄会在语句结束时释放，后面的校验和替换就失去了保护。
     let _lock = lock_database(&lock)?;
     let _guard = guard_file(&db, false)?;
     let mut input = guard_file(replacement, true)?;

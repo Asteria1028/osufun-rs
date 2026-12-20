@@ -1,5 +1,5 @@
-//! Shared, byte-limited decoded image store. Passing RenderImage to GPUI
-//! avoids a second, unbounded copy in the application's asset cache.
+//! 解码后的图片由窗口统一管理。界面只登记需求，后台线程读取和解码，
+//! 结果通过 `Event::ImageReady` 回到 UI 线程，再按像素字节数和条目数控制缓存。
 mod decode;
 #[cfg(test)]
 mod tests;
@@ -34,7 +34,7 @@ enum Key {
 }
 
 impl Key {
-    // Thumbnails and large covers share one download per set.
+    // 同一谱面集的大图和缩略图共用一个下载位置，避免并发下载同一份原图。
     fn slot(&self) -> Self {
         match self {
             Self::Cover(sid, _) => Self::Cover(*sid, SizeClass::Thumb),
@@ -154,6 +154,8 @@ pub(crate) struct Usage {
 pub(crate) struct Images {
     images: HashMap<Key, Entry>,
     bytes: usize,
+    // 构造卡片时只有 &self，也需要记录访问顺序和可见图片。
+    // Cell 适合可复制的计数器，RefCell 在运行时检查集合的借用，两者都只在 UI 线程使用。
     tick: Cell<u64>,
     visible: RefCell<HashSet<Key>>,
     pending: RefCell<HashSet<Key>>,
@@ -175,7 +177,7 @@ impl Images {
             pending: Default::default(),
             failed: Default::default(),
             covers: Workers::new(COVER_WORKERS, api, events, &epoch),
-            // An archive or a local score must not wait behind slow network requests.
+            // 给本地图片单独留一个工作线程，避免网络封面阻塞预览和成绩页。
             local: Workers::new(1, api, events, &epoch),
             epoch,
             hidden: false,
@@ -342,6 +344,8 @@ impl Images {
 
     pub(super) fn accept(&mut self, loaded: Loaded, mib: u32, cx: &mut App) -> bool {
         let Request { key, source, epoch } = loaded.request;
+        // 切页后可能又请求了同一张图。先核对这一批请求的编号，
+        // 否则旧结果会删掉新请求的 pending 标记，甚至把刚清掉的图重新放进缓存。
         if epoch != self.epoch.load(Ordering::Relaxed) {
             return false;
         }
@@ -391,12 +395,14 @@ impl Images {
     fn remove(&mut self, key: &Key, cx: &mut App) {
         if let Some(entry) = self.images.remove(key) {
             self.bytes -= entry.bytes;
+            // 从 HashMap 移除只释放了这里持有的引用，还要通知 GPUI 清理相应的图集资源。
             cx.drop_image(entry.image, None);
         }
     }
 
     fn evict(&mut self, kind: Option<Kind>, cx: &mut App) {
         let visible = self.visible.get_mut();
+        // 元组按字段顺序比较，false 排在 true 前面。优先淘汰屏幕外的图片，同组再选最久未用的。
         let key = self
             .images
             .iter()

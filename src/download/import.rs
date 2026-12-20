@@ -1,11 +1,12 @@
+//! 下载和导入各有自己的状态。一份文件可以下载成功、交付失败，然后单独重试导入。
+
 use super::{Job, Library, Status, batch_len};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
-// Allow long date-based queues to make progress without starting the launcher
-// once per beatmap. A single download or the end of a queue flushes early.
+// 长队列按组唤起客户端。单张下载或队列收尾时可以提前交付剩余文件。
 const GROUP_SIZE: usize = 50;
 const MISSING_PACKAGE: &str = "文件已移动或删除";
 

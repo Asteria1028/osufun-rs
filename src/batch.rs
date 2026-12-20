@@ -1,5 +1,5 @@
-//! Date-based discovery uses the official ranking timestamp, not last_update.
-//! The mirror remains the source of .osz files.
+//! 按上架日期补图。官方上架时间决定谱面是否入选，编辑谱面的更新时间可能与它不同。
+//! 本模块查目录、筛选、报告进度，实际的 `.osz` 文件由下载器从镜像获取。
 use crate::{api::Set, download::Package};
 mod catalog;
 mod index;
@@ -347,6 +347,8 @@ impl Request {
                 next.complete = next.phase == filters.len();
             }
             check(stop)?;
+            // 先把整页数据和下一个游标一起提交，再把待下载项目发回界面。
+            // 如果此时退出，下一次可以从本地目录重新核对哪些谱面仍然缺失。
             db.commit(&state, &next, &hits)?;
             state = next;
             let mut jobs = vec![];

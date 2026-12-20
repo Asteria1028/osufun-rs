@@ -1,5 +1,5 @@
-//! Whole-set cleanup. The worker never opens the user's database. It reads and
-//! changes disposable snapshots only, using the installed client's Realm schema.
+//! 以谱面集为单位筛选和清理。辅助进程只处理临时快照，
+//! 原库的备份、校验和最终替换由 Rust 存储模块负责。
 use super::Location;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -260,6 +260,8 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// 执行前重新检查每个选中项。界面的筛选结果可能已经过期，
+    /// 存储层还会继续核对实际曲库是否与扫描快照一致。
     pub fn validate(&self) -> Result<()> {
         ensure!(!self.selected.is_empty(), "请先勾选要删除的谱面集");
         let limit = self.filter.limit()?;

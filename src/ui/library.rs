@@ -1,3 +1,5 @@
+//! 发现和收藏共用卡片网格。这里把行号映射成谱面，查询状态由 `studio/discovery.rs` 管理。
+
 use super::*;
 use crate::studio::Discovery;
 
@@ -485,7 +487,7 @@ impl Studio {
         let height = (((width - 44. - (cols as f32 - 1.) * 16.) / cols as f32) * 0.397)
             .round()
             .clamp(94., 156.);
-        let row_height = height + 93. + 4. + 16.; // Cover, labels, border and row gap.
+        let row_height = height + 93. + 4. + 16.; // 封面、文字区、边框、行距。
         let rows = count.div_ceil(cols);
         let (grid, id, bar) = if discover {
             (&mut self.discover_grid, "discovery", "discovery-bar")
@@ -493,6 +495,8 @@ impl Studio {
             (&mut self.favorites_grid, "favorites", "favorites-bar")
         };
         grid.resize(cols, row_height);
+        // uniform_list 的单位是等高的行。回调只为 GPUI 要求的行构造元素，
+        // 第 ix 行对应的谱面下标从 ix * cols 开始，最后一行可能不满。
         let list = uniform_list(
             id,
             rows,
@@ -526,8 +530,7 @@ impl Studio {
                             }))
                     })
                     .collect();
-                // Give every visible card a chance to claim a worker first.
-                // Skip the single-row measurement pass used by uniform_list.
+                // 先让可见卡片申请加载封面，再预取上下各两行。单行测量时跳过预取。
                 if visible.len() > 1 {
                     for row in (visible.end..(visible.end + 2).min(rows))
                         .chain((visible.start.saturating_sub(2)..visible.start).rev())
@@ -540,8 +543,8 @@ impl Studio {
                 result
             }),
         )
-        // GPUI measures one row even when it is offscreen. Use the scroll
-        // anchor so the first row doesn't stay permanently hot in the LRU.
+        // 列表还会额外测量一行。选用当前滚动位置附近的行，
+        // 避免每次测量都访问第一行，让它的封面始终被当成刚用过的图片。
         .with_width_from_item(Some(grid.first_item() / cols))
         .size_full()
         .track_scroll(&grid.handle);

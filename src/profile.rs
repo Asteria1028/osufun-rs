@@ -1,5 +1,4 @@
-//! Only the public profile and score fields used by the dashboard are cached.
-//! No game credentials, browser session, or developer token is needed.
+//! 个人资料和最近成绩。只缓存面板所用的公开字段，这条查询路径无需游戏凭据或浏览器会话。
 use crate::{api::Api, download::cache_dir, lazer::Location};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local, Utc};

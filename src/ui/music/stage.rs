@@ -1,8 +1,7 @@
 use super::*;
 use std::{f32::consts::TAU, sync::Arc};
 
-// Sample the decoded BGRA image at fixed intervals. This also works for the
-// small cached backgrounds, without keeping a separate full-screen texture.
+// 从已解码封面中等间隔取样，用色相投票选出两种背景色，避免再保留一张全屏位图。
 fn palette(art: Option<&RenderImage>) -> (Hsla, Hsla) {
     let mut tones = [rgb(0xa855ad).into(), rgb(0x687beb).into()];
     if let Some(data) = art.and_then(|a| a.as_bytes(0)) {
@@ -40,8 +39,7 @@ fn palette(art: Option<&RenderImage>) -> (Hsla, Hsla) {
     (tones[0], tones[1])
 }
 
-// Rasterise each mask at one fixed size. Resizing the player changes only
-// its transform, so the atlas doesn't accumulate one texture per window size.
+// 固定 SVG 蒙版的栅格化尺寸，窗口缩放只改变变换矩阵，避免为每种窗口大小缓存一份纹理。
 fn rotating_layer(
     id: &'static str,
     mask: Svg,
@@ -62,9 +60,10 @@ fn rotating_layer(
             .into_any_element();
     }
 
-    // The scene's native sprite rotation and repeat_synced share GPUI's epoch.
-    // Subtract its phase to align it with the audio clock on rebuilds. Between
-    // reports GPUI presents the cached scene without laying out the song list.
+    // repeat_synced 和场景旋转共用 GPUI 的时间起点。用音乐进度减去 GPUI 的周期进度，
+    // 例如音乐已转 1/4 圈、GPUI 时钟已走 1/8 圈，就补上 1/8 圈。
+    // with_max_fps(1.) 限制外层校准主动请求重绘的频率。内层 TimedTransformation
+    // 仍能在显示帧之间更新旋转角度，复用已经布局好的歌单。
     mask.with_animation(
         id,
         Animation::new(period).repeat_synced().with_max_fps(1.),
@@ -90,7 +89,7 @@ fn record(diameter: f32, music: &crate::studio::Music) -> Div {
             .flex_shrink_0()
             .text_color(rgb(0xffffff))
     };
-    // Keep fine grooves stationary to avoid shimmer. Only the markers rotate.
+    // 同心纹路旋转后形状不变。把它固定下来，只旋转刻度，避免细线在采样时闪烁。
     div()
         .size_full()
         .relative()
@@ -140,8 +139,8 @@ impl Studio {
 
     pub(super) fn ambient(&self, art: Option<&RenderImage>, width: f32, height: f32) -> Div {
         let (a, b) = self.colors(art);
-        // An off-centre, pre-blurred mask gives both lights a gentle orbit
-        // without evaluating two full-window blur shaders on every present.
+        // 旋转中心略微偏离光斑中心，旋转时就能产生漂移感。柔边已画在蒙版里，
+        // 每一帧都可以复用，省去两次大面积模糊计算。
         let light = |id, tone: Hsla, x, y, diameter: f32| {
             let scale = (height * diameter).max(width * 1.2) / 128.;
             rotating_layer(
@@ -326,8 +325,7 @@ impl Studio {
                 s.toggle_music(cx)
             }))
             .test_support();
-        // The opaque sleeve covers the left side throughout the slide.
-        // Clip it before painting instead of shading the complete disc.
+        // 封面会挡住唱片左侧。裁剪时给封面圆角留出 17 像素，减少被遮住的区域的绘制量。
         let overlap = side - 17.;
         let stage = div()
             .w(px(side * 1.245))

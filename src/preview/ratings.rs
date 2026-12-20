@@ -1,4 +1,5 @@
-//! Rate every listed difficulty against the .osu files in the playing archive.
+//! 按当前 Mods 计算整套谱面的星级。每个结果保持与难度列表相同的下标，
+//! 某个难度缺少对应的 `.osu` 时保留空位，后面的星级就不会显示到错误的难度上。
 use super::{Difficulty, Metadata, Mods, Resources};
 use crate::{performance, preferences::Engine};
 use anyhow::{Result, ensure};
@@ -53,7 +54,7 @@ pub fn calculate(
     let settings = std::array::from_fn::<_, 4, _>(|mode| mod_settings(mods, mode as u8));
     let mut ratings = vec![None; diffs.len()];
     let mut exact = vec![false; diffs.len()];
-    // Limit the retained uncompressed .osu data across the entire set.
+    // 同时限制单个文件和整套谱面的解压字节数，避免难度很多的压缩包耗尽内存。
     let mut remaining = 64 * 1024 * 1024;
     let use_official = cfg!(lazer_calculator) && engine != Engine::Rust && exe.is_some();
     let mut charts = vec![None; diffs.len()];
@@ -73,7 +74,7 @@ pub fn calculate(
             continue;
         }
         let mode = map.mode as u8;
-        // Match playback's BID preference and ruleset-specific version fallback.
+        // 和预览使用相同的匹配顺序。先匹配模式和难度 ID，再尝试同模式下的难度名。
         let by_id = diffs
             .iter()
             .position(|d| d.mode == mode && d.bid == info.beatmap_id as u32);
@@ -109,7 +110,7 @@ pub fn calculate(
             } else if engine == Engine::Auto
                 && let Some((mode, bytes)) = chart
             {
-                // Only decode again when this difficulty needs the fallback.
+                // 只为需要回退到 Rust 估算的难度重新解析谱面。
                 ratings[i] = rosu_pp::Beatmap::from_bytes(&bytes)
                     .ok()
                     .and_then(|map| estimate(&map, &settings[mode as usize]));

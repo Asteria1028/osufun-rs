@@ -1,5 +1,4 @@
-//! Durable catalogue, separate from the download queue and the game database.
-//! A page's rows and its *next* cursor are committed in one transaction.
+//! SQLite 保存上架目录和扫描断点。断点表示已处理到哪一页，下载和导入各有自己的进度。
 use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -181,6 +180,7 @@ impl Index {
     }
 
     pub fn commit(&mut self, old: &Position, p: &Position, hits: &[(Set, i64)]) -> Result<()> {
+        // 同一事务内写入这一页及其下一页游标。中途由 ? 返回时，未提交的事务会回滚。
         let tx = self.conn.transaction()?;
         if let Some(next) = &p.cursor {
             ensure!(
@@ -212,6 +212,8 @@ impl Index {
             )?;
             tx.execute("DELETE FROM cursors WHERE scope=?1", [&self.scope])?;
         }
+        // 用读取时的旧断点作更新条件。另一次扫描若已抢先提交，这次更新会影响零行，
+        // 整页一起回滚，防止用较旧的游标覆盖新进度。
         ensure!(
             tx.execute(
                 "UPDATE runs SET state=?1 WHERE scope=?2 AND state=?3",

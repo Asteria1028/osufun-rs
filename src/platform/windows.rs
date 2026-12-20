@@ -1,4 +1,4 @@
-//! User-initiated Windows integration. No system changes occur during detection.
+//! Windows 平台集成。检测环境只读取信息，修改登录启动项等操作由用户触发。
 use anyhow::{Result, ensure};
 use gpui_kit::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -46,7 +46,8 @@ pub fn set_login(on: bool) -> Result<()> {
 
 pub fn file_version(path: &Path) -> Option<String> {
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // Read the file's version resource without loading game assemblies.
+    // SAFETY: path 以零结尾，data 按 Win32 返回的字节数向上取整分配。
+    // info 指向 data 内部，检查返回值和长度后，在 data 释放之前复制版本信息。
     unsafe {
         let len = GetFileVersionInfoSizeW(path.as_ptr(), ptr::null_mut());
         if len == 0 || len > 4 * 1024 * 1024 {
@@ -92,8 +93,8 @@ unsafe extern "system" fn callback(
     id: usize,
     recreated: usize,
 ) -> LRESULT {
-    // No Rust pointers are retained by Windows. Remove the shim on restore,
-    // close, or shell restart so the user always has a way back.
+    // SAFETY: 参数来自 SetWindowSubclass 注册的回调，recreated 是消息编号。
+    // 恢复、关闭或资源管理器重启时移除子类回调，其余消息交还原窗口过程。
     unsafe {
         if msg == WM_NCDESTROY
             || msg == recreated as u32
@@ -119,7 +120,8 @@ pub fn to_tray(window: &Window, _: &gpui_kit::App) -> bool {
         return false;
     };
     let hwnd = h.hwnd.get() as HWND;
-    // Never hide unless both the icon and its callback are installed.
+    // SAFETY: 窗口句柄来自当前借用的 Window。注册时仅传入函数地址和整数，
+    // 不把栈上 data 的地址留给后续回调。图标和回调都安装成功后才隐藏窗口。
     unsafe {
         let mut data = notify(hwnd);
         data.uFlags = NIF_MESSAGE | NIF_TIP | NIF_ICON;

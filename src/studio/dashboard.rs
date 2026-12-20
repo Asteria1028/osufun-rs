@@ -1,3 +1,6 @@
+//! 个人数据页。账号或模式变化会使整份资料过期，切换成绩只需要更新本次分析。
+//! 两条路径各有自己的请求序号，避免旧计算把刚选中的成绩覆盖掉。
+
 use super::*;
 use crate::{
     lazer::scores,
@@ -337,13 +340,14 @@ impl Studio {
         .detach();
     }
 
-    // The score table only gets a new root on a write to that table. Poll
-    // this small snapshot, instead of rereading the database on every frame.
+    // 通过成绩表的版本标记判断是否需要重新加载。轮询间隔来自设置，与显示器刷新率无关。
     fn watch_scores(&mut self, mut stamp: Option<scores::Stamp>, cx: &mut Context<Self>) {
         let interval = Duration::from_millis(self.library.settings.refresh_ms);
         let token = self.dashboard.profile_token;
         let mode = self.dashboard.mode;
         let name = self.dashboard.account.clone();
+        // 保留 Task 是为了控制生命周期。切换账号时把 watch 置为 None，
+        // 丢弃句柄会取消轮询，已开始的后台读取仍需用 profile_token 核对结果。
         self.dashboard.watch = Some(cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(interval).await;

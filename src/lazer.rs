@@ -1,5 +1,5 @@
-//! Resolve the actual storage root and read snapshots of lazer's Realm.
-//! Indexing and score tracking stay read-only. Explicit library changes are isolated in cleanup.
+//! 解析 osu!lazer 实际存储目录并读取 Realm 快照。索引、成绩和音乐查询只读。
+//! 需要写入曲库的操作集中在 [`cleanup`] 模块。
 pub mod cleanup;
 pub mod music;
 mod realm;
@@ -37,7 +37,7 @@ impl Location {
         if let Some(root) = &self.manual {
             return resolve_root(root);
         }
-        // A missing external drive must not silently select another library.
+        // 用户指定的移动硬盘可能暂时离线。这时应报告路径错误，避免悄悄切到另一份曲库。
         for root in crate::platform::data_roots(self.exe.as_deref()) {
             if root.join("storage.ini").is_file() || root.join("client.realm").is_file() {
                 return resolve_root(&root);
@@ -233,6 +233,8 @@ struct Snapshot {
     ids: Arc<HashSet<u32>>,
 }
 
+/// 外层 Arc 让多个任务共用一个索引。更新快照时持有互斥锁，
+/// 查询方拿到内层 Arc 后可以在锁外查找 SID，避免复制整份集合。
 #[derive(Clone, Default)]
 pub struct Index(Arc<Mutex<Option<Snapshot>>>);
 
@@ -253,7 +255,7 @@ impl Index {
                 return Ok(snapshot.ids.clone());
             }
             let sets = read_sets(&mut file, &version);
-            // Don't accept a partial snapshot if lazer committed during the read.
+            // 互斥锁只约束本程序里的读取者，游戏仍可写入。读前读后的文件头不一致就重试。
             if header(&mut file)? != version {
                 continue;
             }

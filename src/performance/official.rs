@@ -1,5 +1,5 @@
-//! Run the user's installed osu!lazer calculator outside GPUI. The two embedded
-//! files are our adapter only. Game assemblies stay in the client installation.
+//! 在独立进程中运行 osu!lazer 的计算器。程序只嵌入自己的适配器和运行时配置，
+//! 计算所需的游戏程序集从用户安装的客户端目录加载。
 use super::*;
 use std::{
     io::{Read, Write},

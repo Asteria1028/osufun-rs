@@ -1,3 +1,6 @@
+//! 曲库清理页面只保留一份共享快照。筛选结果和勾选集合记录快照里的下标，
+//! 多次调整条件时可以复用同一批谱面数据。
+
 use super::*;
 use crate::lazer::cleanup::{self, Filter, Plan, Snapshot, Undo};
 use std::collections::HashSet;
@@ -64,8 +67,7 @@ impl Cleanup {
         }
     }
 
-    /// Leave filters and the independent undo backup intact. Resuming this
-    /// page always takes a fresh snapshot of the current library.
+    /// 离开时保留筛选条件和独立的撤销备份，重新进入时再获取最新曲库快照。
     pub(super) fn leave(&mut self) {
         self.scan_cancel.store(true, Ordering::Relaxed);
         self.scanning = false;

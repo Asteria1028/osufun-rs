@@ -1,5 +1,5 @@
-//! Keep transitions local to the elements they animate. GPUI retires the
-//! spring state when a virtual list item leaves the window.
+//! 元素的局部过渡。GPUI 根据元素 ID 在相邻帧之间延续动画状态。
+//! 列表重排时应使用谱面集 ID 等稳定标识，避免让新卡片接着播放旧卡片的动画。
 use super::*;
 
 pub(super) fn enabled() -> bool {

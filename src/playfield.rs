@@ -1,3 +1,6 @@
+//! 预览画布。每帧传入共享的谱面数据、当前毫秒数和 Mods。
+//! 画笔只负责当前帧，播放、暂停和跳转都由 [`crate::preview::Player`] 管理。
+
 use crate::preview::{Chart, Mods, Note, Point2 as P};
 use gpui_kit::*;
 use std::sync::Arc;
@@ -9,6 +12,8 @@ pub fn field(chart: Arc<Chart>, ms: f32, mods: Mods) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
+            // 布局完成后才知道画布的实际大小。取较小的缩放比例保持纵横比，
+            // 以画布中心为原点定位物件，调整窗口尺寸时无需重新解析谱面。
             let scale =
                 (f32::from(bounds.size.width) / 640.).min(f32::from(bounds.size.height) / 480.);
             if scale <= 0. {

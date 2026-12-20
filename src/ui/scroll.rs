@@ -1,5 +1,5 @@
-//! Wheel animation for regular and virtual lists. The handle always holds
-//! the visible position, so layout, lazy loading and the scrollbar agree.
+//! 普通列表和虚拟列表共用的平滑滚动。滚动句柄记录当前显示位置，
+//! 动画目标单独保存在 Motion 中，保证滚动条、布局和预取使用同一坐标。
 use super::*;
 use crate::preferences::Scrolling;
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -232,9 +232,8 @@ impl Element for Viewport {
                 cx.notify(view);
             }
         });
-        // Snapshot before the child, then observe its accepted delta in bubble.
-        // This preserves GPUI's line height, hit testing and nested text inputs.
-        // Both updates happen within one dispatch, before the next paint.
+        // 捕获阶段记下原位置，冒泡阶段再读子元素实际接受的位移。
+        // 这样内嵌输入框先处理滚轮，外层只平滑列表真正发生的滚动。
         let state = state.clone();
         let mut before = px(0.);
         window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {

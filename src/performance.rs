@@ -1,3 +1,6 @@
+//! 单次成绩的 PP 分析。本机和线上成绩最终都转换为统一的游玩记录和谱面字节，
+//! 再由同一条计算路径处理模式、Mods、判定和连击。
+
 #[cfg(lazer_calculator)]
 pub(crate) mod official;
 use crate::preferences::Engine;
@@ -246,6 +249,8 @@ fn calculate(
         density: density(&map),
         ..Default::default()
     };
+    // cfg 在编译时决定是否包含官方适配器，engine 是运行时的用户选择。
+    // 自动模式允许回退到 Rust 估算，用户指定官方引擎时应明确返回失败。
     #[cfg(lazer_calculator)]
     if engine != Engine::Rust && (play.passed || play.ruleset_id == 0) {
         match official::calculate(bytes, play, _exe, &mut out, cancel) {
@@ -311,8 +316,8 @@ fn rust_estimate(
         .difficulty(settings.clone())
         .calculate()
         .pp();
-    // Estimate a full combo using the mix of successful hits in this play.
-    // Restores slider ticks and ends and projects over unfinished sections.
+    // 假设满连时，按这次游玩中成功判定的比例估算未完成部分，并补全滑条判定。
+    // 结果是对另一种打法的预测，不能当成本次成绩的实得 PP。
     let fc = Performance::new(full.clone())
         .difficulty(settings)
         .combo(full.max_combo())

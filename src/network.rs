@@ -1,5 +1,4 @@
-//! All workers use the same transport snapshot. Changing the proxy replaces
-//! the snapshot without waiting for in-flight downloads or holding UI locks.
+//! 网络配置按快照共享。切换代理时替换当前快照，已拿到旧快照的请求仍可继续执行。
 use crate::batch::{Catalog, Options};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Proxy, Url, blocking::Client, redirect::Policy};
@@ -10,8 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Count decoded bytes rather than trusting Content-Length on gzip responses.
-// Only small metadata documents use this path, never archives or queue history.
+// gzip 的 Content-Length 可能只表示压缩后的大小。这条路径按解压后的字节数限制 JSON，
+// 只用于小型元数据，谱面压缩包和本地队列走各自的读写流程。
 pub fn read_json<T: serde::de::DeserializeOwned>(reader: impl Read) -> Result<T> {
     const LIMIT: u64 = 16 * 1024 * 1024;
     let mut bytes = Vec::new();
@@ -310,6 +309,8 @@ pub struct Routes {
     health: Mutex<[Health; Service::ALL.len()]>,
 }
 
+/// 克隆 Api 共享同一个配置入口。读取时只在锁内克隆当前的 Arc，
+/// 随后释放读锁，让代理设置可以在网络请求进行中更新。
 #[derive(Clone)]
 pub struct Api(Arc<RwLock<Arc<Routes>>>);
 
@@ -404,8 +405,7 @@ impl Routes {
         }
         h.probe_pending = true;
         let weak = Arc::downgrade(self);
-        // Reuse a single timer across rapid failure/recovery cycles. A proxy
-        // change drops the old client even when its timer hasn't fired yet.
+        // 同一服务短时间内反复失败时共用计时器。弱引用不会让已被替换的客户端一直存活。
         std::thread::spawn(move || {
             loop {
                 let Some(routes) = weak.upgrade() else { break };
@@ -447,7 +447,7 @@ impl Routes {
         }
     }
 
-    // Keep a search on its current provider so opaque cursors stay meaningful.
+    // 后续页优先沿用上一次成功的来源，避免把一个服务的分页游标交给另一个服务。
     pub fn pair(
         self: &Arc<Self>,
         domestic: Service,

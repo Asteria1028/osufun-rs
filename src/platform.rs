@@ -1,4 +1,5 @@
-//! Keep OS-specific client layout and desktop integration out of the UI.
+//! 平台适配入口。用 `#[cfg]` 选择参与编译的实现，再用 `pub use` 导出同名接口。
+//! 上层可以统一调用 `platform::to_tray`，不用了解各系统如何创建托盘图标。
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
