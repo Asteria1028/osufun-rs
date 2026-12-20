@@ -155,7 +155,8 @@ impl Studio {
             )
             .child(
                 action("load-profile", I::Search, "查询", true)
-                    .on_click(cx.listener(|s, _, w, cx| s.apply_profile(w, cx))),
+                    .on_click(cx.listener(|s, _, w, cx| s.apply_profile(w, cx)))
+                    .test_support(),
             )
             .child(
                 button("local-profile")
@@ -171,7 +172,8 @@ impl Studio {
                             .update(cx, |input, cx| input.set_value("", w, cx));
                         s.library.profile.mode = None;
                         s.apply_profile(w, cx)
-                    })),
+                    }))
+                    .test_support(),
             )
             .child(
                 tool("refresh-profile", I::RefreshCw, "刷新资料与最近成绩")
@@ -620,9 +622,12 @@ impl Studio {
             .child(space())
             .child(
                 strong(title, if small { 20. } else { 25. }, INK)
-                    .truncate()
+                    .line_height(px(if small { 24. } else { 30. }))
+                    .line_clamp(2)
+                    .text_ellipsis()
                     .id("score-title")
-                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                    .test_support(),
             )
             .child(text(format!("{}   ·   [{}]", m.artist, b.version), 14., INK).truncate())
             .child(
@@ -679,7 +684,8 @@ impl Studio {
                 row()
                     .relative()
                     .size_full()
-                    .p(px(18.))
+                    .px(px(18.))
+                    .py(px(14.))
                     .items_stretch()
                     .gap(px(13.))
                     .child(info)
@@ -703,7 +709,8 @@ impl Studio {
                                 c.child(
                                     tool("go-score", I::ExternalLink, "打开官网成绩")
                                         .bg(rgba(0x10101ac4))
-                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                        .on_click(move |_, _, cx| cx.open_url(&url))
+                                        .test_support(),
                                 )
                             })
                             .when(sid > 0, |c| {
@@ -895,7 +902,11 @@ impl Studio {
                 row()
                     .child(caption(I::Crosshair, "判定分布"))
                     .child(space())
-                    .child(text(format!("{} 次", grouped(total as u64)), 12., FAINT)),
+                    .child(
+                        text(format!("{} 次", grouped(total as u64)), 12., FAINT)
+                            .id("judgment-total")
+                            .test_support(),
+                    ),
             )
             .children(stats.into_iter().map(|(name, n, color)| {
                 row()
@@ -992,7 +1003,7 @@ impl Studio {
             row()
                 .child(caption(I::ChartSpline, "物件密度"))
                 .child(space())
-                .child(text(ratio, 12., MUTED)),
+                .child(text(ratio, 12., MUTED).id("plots-pass-rate").test_support()),
         );
         if let Some(a) = a {
             let mx = a.density.iter().copied().max().unwrap_or(1) as f32;
@@ -1111,8 +1122,10 @@ impl Studio {
         let d = &self.dashboard;
         let small = width < 1140.;
         let pad = if small { 14. } else { 20. };
+        // 页面和侧栏共享一行。允许页面收缩到剩余宽度，长曲名才能在成绩卡内部省略。
         let mut page = col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .gap(px(15.))
             .pl(px(pad))

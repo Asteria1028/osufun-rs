@@ -881,3 +881,119 @@ fn storage_confirmation_and_rescan(cx: &mut TestAppContext) {
     drop(view);
     cx.run_until_parked();
 }
+
+#[gpui_kit::test]
+fn profile_fits_long_song_and_all_toolbar_actions(cx: &mut TestAppContext) {
+    use crate::{
+        performance::{Analysis, FailTimes},
+        profile::{self, Play, Source},
+    };
+    cx.update(gpui_kit::init);
+    // 侧栏在 1280 切换宽度，内容区在 1140 切换工具栏。覆盖两个断点的两侧。
+    for width in [
+        930., 1050., 1217., 1218., 1279., 1280., 1302., 1303., 1333., 1420., 1600.,
+    ] {
+        let mut view = None;
+        let handle = cx.open_window(size(px(width), px(908.)), |window, cx| {
+            let content = cx.new(|cx| {
+                let mut lib = Library::default();
+                lib.catalog.ignore_config = true;
+                lib.settings.animations = width == 1333.;
+                let mut s = Studio::from_library(window, cx, Ok(lib), false);
+                s.library.settings.onboarded = true;
+                s.tab = Tab::Profile;
+                let mut overview = profile::compose("test", Source::Combined, None, &[]);
+                overview.user.statistics = Some(profile::Stats::default());
+                let mut p = Play {
+                    id: 1,
+                    mods: vec![serde_json::json!("HD")],
+                    ended_at: "2026-01-10T12:00:00Z".into(),
+                    ..Default::default()
+                };
+                p.beatmapset.title =
+                    "A long song title with plenty of words to fill the score card".into();
+                p.beatmapset.artist = "Artist".into();
+                p.beatmapset.creator = "Mapper".into();
+                p.beatmapset.favourite_count = 120;
+                p.beatmapset.play_count = 100000;
+                p.beatmap.id = 1234567;
+                p.beatmap.version = "Extra Stage".into();
+                p.beatmap.status = "loved".into();
+                p.beatmap.playcount = 100000;
+                p.beatmap.passcount = 5000;
+                overview.plays.push(p);
+                let d = &mut s.dashboard;
+                d.overview = Some(overview);
+                d.selected = Some(0);
+                d.passed_only = false;
+                d.analysis = Some(Analysis {
+                    stars: 7.5,
+                    density: vec![5; 100],
+                    ..Default::default()
+                });
+                d.fail_times = Some(FailTimes {
+                    fail: vec![1; 100],
+                    exit: vec![3; 100],
+                });
+                s
+            });
+            view = Some(content.clone());
+            Root::new(content, window, cx)
+        });
+        let view = view.unwrap();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            for extra_long in [false, true] {
+                if extra_long {
+                    view.update(cx, |s, cx| {
+                        let p = &mut s.dashboard.overview.as_mut().unwrap().plays[0];
+                        p.beatmapset.title = "長い曲名".repeat(60);
+                        p.beatmap.version = "Extra difficulty".repeat(14);
+                        p.beatmapset.creator = "mapper".repeat(40);
+                        cx.notify();
+                    });
+                    w.render_frame(cx);
+                }
+                let detail = &view.read(cx).dashboard.detail;
+                assert!(
+                    detail.bounds().right() <= px(width) && detail.bounds().size.width > px(0.),
+                    "{width} {:?}",
+                    detail.bounds()
+                );
+                assert_eq!(
+                    detail.max_offset().x,
+                    px(0.),
+                    "horizontal overflow at {width}"
+                );
+                for id in [
+                    "load-profile",
+                    "local-profile",
+                    "refresh-profile",
+                    "score-title",
+                    "go-score",
+                    "judgment-total",
+                    "plots-pass-rate",
+                ] {
+                    let el = w.find(id);
+                    assert!(
+                        el.visible()
+                            && el.bounds().right() <= px(width)
+                            && el.bounds().size.width > px(0.),
+                        "{width} {id} {el:?}"
+                    );
+                }
+                let title = w.find("score-title").bounds();
+                assert!(title.right() < w.find("go-score").bounds().left());
+                assert!(title.size.height <= px(60.5));
+                if extra_long {
+                    assert!(
+                        title.size.height >= px(47.),
+                        "expected two lines at {width} {title:?}"
+                    );
+                }
+            }
+            w.remove_window();
+        })
+        .unwrap();
+    }
+}
