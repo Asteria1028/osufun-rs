@@ -446,108 +446,6 @@ impl Studio {
         }
         cx.notify();
     }
-    pub fn maps(&self) -> &[Set] {
-        if self.tab == Tab::Favorites {
-            let maps = &self.library.favorites;
-            let i = (self.fav_page * api::PAGE_SIZE).min(maps.len());
-            &maps[i..(i + api::PAGE_SIZE).min(maps.len())]
-        } else {
-            &self.feed.items
-        }
-    }
-    pub fn inspector(&self) -> &Inspector {
-        if self.tab == Tab::Favorites {
-            &self.favorites_panel
-        } else {
-            &self.discover_panel
-        }
-    }
-    pub fn inspector_mut(&mut self, tab: Tab) -> &mut Inspector {
-        if tab == Tab::Favorites {
-            &mut self.favorites_panel
-        } else {
-            &mut self.discover_panel
-        }
-    }
-    fn update_favorite_selection(&mut self, cx: &mut Context<Self>) {
-        self.fav_page = self
-            .fav_page
-            .min(self.library.favorites.len().saturating_sub(1) / api::PAGE_SIZE);
-        if self
-            .favorites_panel
-            .selected
-            .as_ref()
-            .is_some_and(|selected| self.maps().iter().any(|m| m.sid == selected.sid))
-        {
-            return;
-        }
-        if let Some(map) = self.maps().first().cloned() {
-            self.select(map, cx);
-        } else {
-            if self.music.clip.is_some() {
-                self.music.stop();
-            }
-            self.favorites_panel = Inspector::default();
-        }
-    }
-    pub fn turn_favorites(&mut self, next: bool, cx: &mut Context<Self>) {
-        if self.tab != Tab::Favorites {
-            return;
-        }
-        self.fav_page = if next {
-            self.fav_page + 1
-        } else {
-            self.fav_page.saturating_sub(1)
-        };
-        self.favorites_grid.top();
-        self.update_favorite_selection(cx);
-        cx.notify();
-    }
-    pub fn select(&mut self, map: Set, cx: &mut Context<Self>) {
-        let tab = self.tab;
-        let sid = map.sid;
-        let pane = self.inspector();
-        if pane.selected.as_ref().is_some_and(|old| old.sid == sid)
-            && (pane.pending.is_some() || pane.detail.is_some())
-        {
-            return;
-        }
-        if self.music.clip.is_some_and(|active| active != sid) {
-            self.music.stop();
-        }
-        self.detail_token += 1;
-        let token = self.detail_token;
-        *self.inspector_mut(tab) = Inspector {
-            selected: Some(map),
-            pending: Some(token),
-            ..Default::default()
-        };
-        self.show_options = false;
-        let (api, tx) = (self.dl.api.clone(), self.tx.clone());
-        self.detail_work[usize::from(tab == Tab::Favorites)].submit(move || {
-            let _ = tx.try_send(Event::Detail(tab, token, api.detail(sid)));
-        });
-        cx.notify();
-    }
-    pub fn favorite(&mut self, map: Set, cx: &mut Context<Self>) {
-        let fav = &mut self.library.favorites;
-        if let Some(i) = fav.iter().position(|m| m.sid == map.sid) {
-            fav.remove(i);
-            if self.tab == Tab::Favorites {
-                self.update_favorite_selection(cx);
-            }
-            self.message("已移出收藏", cx);
-        } else {
-            fav.insert(0, map);
-            self.message("已加入本地收藏", cx);
-        }
-        self.save(cx);
-    }
-    pub fn toggle_selection(&mut self, map: Set) {
-        if self.selection.remove(&map.sid).is_none() {
-            self.selection.insert(map.sid, map);
-        }
-    }
     pub fn diff(&self) -> Option<&Difficulty> {
         let pane = self.inspector();
         pane.detail.as_ref()?.bid_data.get(pane.difficulty)
@@ -850,22 +748,7 @@ impl Studio {
             }
             Event::List(token, result) => return self.receive_list(token, result, cx),
             Event::Detail(tab, token, result) => {
-                let mode = self.query.mode.filter(|_| tab == Tab::Discover);
-                let pane = self.inspector_mut(tab);
-                if pane.pending != Some(token) {
-                    return;
-                }
-                pane.pending = None;
-                match result {
-                    Ok(d) => {
-                        pane.difficulty = mode
-                            .and_then(|m| d.bid_data.iter().position(|b| b.mode == m))
-                            .unwrap_or(0);
-                        pane.scroll.scroll_to_item(pane.difficulty);
-                        pane.detail = Some(d);
-                    }
-                    Err(e) => pane.detail_error = Some(format!("{e:#}")),
-                }
+                return self.receive_detail(tab, token, result, cx);
             }
             Event::ImageReady(loaded) => {
                 if !self

@@ -1,8 +1,9 @@
+//! 发现页的查询状态。[`Discovery`] 只处理数据，[`Studio`] 把它接到 GPUI 和后台请求上。
+
 use super::*;
 use std::{collections::HashSet, ops::Range};
 
-/// The server cursor is independent of the number of visible sets. In particular,
-/// filtering by mode may scan many more records than are appended to the grid.
+/// 分页进度和已显示数量分开维护。按模式过滤或按 SID 去重后，一整页也可能没有新卡片。
 #[derive(Default)]
 pub struct Discovery {
     pub items: Vec<Set>,
@@ -21,6 +22,7 @@ impl Discovery {
     pub const GROUP_SIZE: usize = 90;
 
     pub(super) fn reset(&mut self) {
+        // 重置内容时保留递增序号。否则旧搜索和新搜索的第一页都可能拿到序号 1。
         *self = Self {
             serial: self.serial,
             next: Some(0),
@@ -47,6 +49,7 @@ impl Discovery {
     }
 
     fn complete(&mut self, token: u64, result: anyhow::Result<Page>) -> Option<Range<usize>> {
+        // 必须先比较再清空 pending，否则晚到的旧响应会误清除当前请求的加载状态。
         if self.pending != Some(token) {
             return None;
         }
@@ -65,8 +68,7 @@ impl Discovery {
                 if before != self.items.len() {
                     self.empty_batches = 0;
                 } else if self.has_more() {
-                    // Sparse filters can return an empty batch with a valid cursor.
-                    // Don't spin forever on a mirror that keeps repeating its data.
+                    // 允许跨过少量空页。若镜像反复返回同一批内容，暂停自动续查，避免死循环。
                     self.empty_batches += 1;
                     if self.empty_batches >= 3 {
                         self.error = Some("暂时没有新的匹配谱面，点击重试继续查找".into());
@@ -80,6 +82,134 @@ impl Discovery {
 }
 
 impl Studio {
+    pub fn maps(&self) -> &[Set] {
+        if self.tab == Tab::Favorites {
+            let maps = &self.library.favorites;
+            let i = (self.fav_page * api::PAGE_SIZE).min(maps.len());
+            &maps[i..(i + api::PAGE_SIZE).min(maps.len())]
+        } else {
+            &self.feed.items
+        }
+    }
+    pub fn inspector(&self) -> &Inspector {
+        if self.tab == Tab::Favorites {
+            &self.favorites_panel
+        } else {
+            &self.discover_panel
+        }
+    }
+    pub fn inspector_mut(&mut self, tab: Tab) -> &mut Inspector {
+        if tab == Tab::Favorites {
+            &mut self.favorites_panel
+        } else {
+            &mut self.discover_panel
+        }
+    }
+    pub(super) fn update_favorite_selection(&mut self, cx: &mut Context<Self>) {
+        self.fav_page = self
+            .fav_page
+            .min(self.library.favorites.len().saturating_sub(1) / api::PAGE_SIZE);
+        if self
+            .favorites_panel
+            .selected
+            .as_ref()
+            .is_some_and(|selected| self.maps().iter().any(|m| m.sid == selected.sid))
+        {
+            return;
+        }
+        if let Some(map) = self.maps().first().cloned() {
+            self.select(map, cx);
+        } else {
+            if self.music.clip.is_some() {
+                self.music.stop();
+            }
+            self.favorites_panel = Inspector::default();
+        }
+    }
+    pub fn turn_favorites(&mut self, next: bool, cx: &mut Context<Self>) {
+        if self.tab != Tab::Favorites {
+            return;
+        }
+        self.fav_page = if next {
+            self.fav_page + 1
+        } else {
+            self.fav_page.saturating_sub(1)
+        };
+        self.favorites_grid.top();
+        self.update_favorite_selection(cx);
+        cx.notify();
+    }
+    pub fn select(&mut self, map: Set, cx: &mut Context<Self>) {
+        let tab = self.tab;
+        let sid = map.sid;
+        let pane = self.inspector();
+        if pane.selected.as_ref().is_some_and(|old| old.sid == sid)
+            && (pane.pending.is_some() || pane.detail.is_some())
+        {
+            return;
+        }
+        if self.music.clip.is_some_and(|active| active != sid) {
+            self.music.stop();
+        }
+        self.detail_token += 1;
+        let token = self.detail_token;
+        *self.inspector_mut(tab) = Inspector {
+            selected: Some(map),
+            pending: Some(token),
+            ..Default::default()
+        };
+        self.show_options = false;
+        let (api, tx) = (self.dl.api.clone(), self.tx.clone());
+        self.detail_work[usize::from(tab == Tab::Favorites)].submit(move || {
+            let _ = tx.try_send(Event::Detail(tab, token, api.detail(sid)));
+        });
+        cx.notify();
+    }
+    pub fn favorite(&mut self, map: Set, cx: &mut Context<Self>) {
+        let fav = &mut self.library.favorites;
+        if let Some(i) = fav.iter().position(|m| m.sid == map.sid) {
+            fav.remove(i);
+            if self.tab == Tab::Favorites {
+                self.update_favorite_selection(cx);
+            }
+            self.message("已移出收藏", cx);
+        } else {
+            fav.insert(0, map);
+            self.message("已加入本地收藏", cx);
+        }
+        self.save(cx);
+    }
+    pub fn toggle_selection(&mut self, map: Set) {
+        if self.selection.remove(&map.sid).is_none() {
+            self.selection.insert(map.sid, map);
+        }
+    }
+
+    pub(super) fn receive_detail(
+        &mut self,
+        tab: Tab,
+        token: u64,
+        result: anyhow::Result<Detail>,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = self.query.mode.filter(|_| tab == Tab::Discover);
+        let pane = self.inspector_mut(tab);
+        if pane.pending != Some(token) {
+            return;
+        }
+        pane.pending = None;
+        match result {
+            Ok(d) => {
+                pane.difficulty = mode
+                    .and_then(|m| d.bid_data.iter().position(|b| b.mode == m))
+                    .unwrap_or(0);
+                pane.scroll.scroll_to_item(pane.difficulty);
+                pane.detail = Some(d);
+            }
+            Err(e) => pane.detail_error = Some(format!("{e:#}")),
+        }
+        cx.notify();
+    }
     pub(super) fn submit_search(&mut self, text: String, cx: &mut Context<Self>) {
         self.close_preview(cx);
         if self.tab == Tab::Cleanup {
@@ -94,8 +224,8 @@ impl Studio {
     }
 
     pub fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        // Programmatic input changes need not emit InputEvent::Change. Commit
-        // the empty query first so an emitted event cannot start a second page.
+        // 输入框的显示值和已提交的查询是两份状态。先提交空查询，再改输入框，
+        // 这样即使 set_value 触发 Change，订阅回调也不会重复请求第一页。
         self.submit_search(String::new(), cx);
         self.search
             .update(cx, |input, cx| input.set_value("", w, cx));
@@ -128,6 +258,7 @@ impl Studio {
         let Some((token, offset)) = self.feed.begin() else {
             return;
         };
+        // 后台拿到的是这一刻的查询快照。用户随后编辑搜索框不会改动已发出的请求。
         let query = Query {
             offset,
             cursor: self.feed.cursor.clone(),
@@ -141,8 +272,8 @@ impl Studio {
         cx.notify();
     }
 
-    /// Called by the virtual list during layout, including wheel, scrollbar drag
-    /// and window resize. Defer mutations until GPUI has finished this frame.
+    /// 虚拟列表在布局时报告需要的行。把加载动作推迟到下一帧，
+    /// 让本次布局始终使用同一份行数，并在执行前确认用户还在看同一批结果。
     pub fn prefetch(
         &self,
         visible_end: usize,
@@ -224,8 +355,7 @@ impl Studio {
     }
 }
 
-/// Keep an independent scroll offset for each grid. Re-anchor the same first
-/// visible card if resizing changes the number or height of the rows.
+/// 窗口变宽可能让每行从三张卡片变成四张。用首张可见卡片重新定位，避免列表跳到别处。
 #[derive(Default)]
 pub struct GridScroll {
     pub handle: UniformListScrollHandle,
