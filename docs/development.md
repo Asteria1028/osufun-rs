@@ -101,6 +101,16 @@ UI 测试使用 GPUI Kit 的内存窗口，覆盖两种尺寸的首次引导、�
 
 安装了兼容的 lazer 并完全退出游戏后，运行 `cargo test --locked isolated_lazer_cleanup -- --ignored --nocapture` 可在临时目录用本机数据库的副本验证整套标记、过期快照、文件大小变更和数据库占用拦截，以及逐字节撤销。该测试需要至少三套符合条件的谱面，不会提交到实际曲库。
 
+## 数据源与断点测试
+
+- `cargo test --locked --features ui-tests` 使用临时 SQLite 数据库和本地 HTTP 服务，覆盖断点重开、游标重复、限流重试、镜像故障、无效压缩包和设置交互。
+- `cargo test --locked live_official_source -- --ignored --nocapture` 使用应用已配置的 OAuth 凭据，只读验证搜索、分页、详情、模式筛选、公开玩家的 BP、谱面通过记录、常玩难度以及关闭临时索引后续扫第二页。使用系统凭据时需要可用的桌面会话。
+- `cargo test --locked live_connections -- --ignored --nocapture` 与设置页使用相同的连接测试，不附带 OAuth 凭据。
+- `cargo test --locked local_discovery_media -- --ignored` 只读验证本机曲库的音频、预览和 Mods 星级，无需播放声音。
+- `cargo test --locked large_queue_roundtrip -- --ignored --nocapture` 在临时目录分 400 页添加 20,000 个任务，报告入队、保存和重新加载的耗时。比较时使用同一平台与编译配置，测试不下载文件。
+
+上架索引位于应用配置目录，由内嵌 SQLite 管理。按模式、起始日期和上架范围分别保存分页进度。每次提交同时保存谱面元数据、当前阶段和下一页游标。下载规格、目标路径、已安装状态在恢复时重新判断。扫描使用官网上架时间，Sayobot 列表的更新时间不参与日期筛选。
+
 ## 接口与资源
 
 - osu! API v2 的[客户端凭据授权](https://osu.ppy.sh/docs/index.html#client-credentials-grant)和[谱面集搜索](https://osu.ppy.sh/docs/index.html#search-beatmapset)。[官网日期筛选](https://github.com/ppy/osu-web/blob/master/app/Libraries/Search/BeatmapsetSearch.php)不包含 Qualified，批量补图会单独遍历该状态。
