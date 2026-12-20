@@ -141,6 +141,7 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
                 cx.notify();
             });
             window.render_frame(cx);
+            assert_eq!(view.read(cx).music.animated, width > 1300.);
             window.hover("music-play", cx);
             window.render_frame(cx);
         })
@@ -175,6 +176,8 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
             window.click("game-mode", cx);
             assert!(view.read(cx).tab == Tab::Downloads);
             assert!(view.read(cx).music.current.is_some());
+            window.render_frame(cx);
+            assert!(!view.read(cx).music.animated);
             let mini = window.find("mini-toggle");
             assert!(
                 mini.visible()
@@ -183,6 +186,8 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
 
             window.click("music-mode", cx);
             assert!(view.read(cx).tab == Tab::Music);
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).music.animated, width > 1300.);
             assert!(view.read(cx).music.words.local);
             window.click("lyric-file", cx);
         })
@@ -226,6 +231,55 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
         drop(view);
         cx.run_until_parked();
     }
+}
+
+#[gpui_kit::test]
+fn music_motion_respects_visibility_pause_and_reduced_motion(cx: &mut TestAppContext) {
+    use gpui_kit::WindowVisibility;
+    cx.update(gpui_kit::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1120.), px(720.)), |window, cx| {
+        let content = cx.new(|cx| {
+            let mut lib = Library::default();
+            lib.catalog.ignore_config = true;
+            lib.settings.animations = true;
+            let mut s = Studio::from_library(window, cx, Ok(lib), false);
+            s.tab = Tab::Music;
+            s.music.current = Some(0);
+            s.music.ready = true;
+            s
+        });
+        view = Some(content.clone());
+        Root::new(content, window, cx)
+    });
+    let view = view.unwrap();
+    let check = |cx: &mut TestAppContext, animated| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).music.animated, animated);
+        })
+        .unwrap()
+    };
+    check(cx, true);
+    cx.simulate_window_visibility_change(handle.into(), WindowVisibility::Hidden);
+    cx.run_until_parked();
+    cx.update(|cx| assert!(!view.read(cx).music.animated));
+    cx.simulate_window_visibility_change(handle.into(), WindowVisibility::Visible);
+    cx.run_until_parked();
+    check(cx, true);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    check(cx, false);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    check(cx, true);
+    cx.update(|cx| {
+        view.update(cx, |s, cx| {
+            s.music.paused = true;
+            cx.notify();
+        })
+    });
+    check(cx, false);
+    cx.update_window(handle.into(), |_, w, _| w.remove_window())
+        .unwrap();
 }
 
 #[gpui_kit::test]
@@ -317,11 +371,13 @@ fn best_scores_and_recent_history_are_independent(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui_kit::test]
-fn preview_mod_ratings(cx: &mut TestAppContext) {
+fn preview_window(
+    cx: &mut TestAppContext,
+    temp: &tempfile::TempDir,
+    animations: bool,
+) -> (gpui_kit::WindowHandle<Root>, gpui_kit::Entity<Studio>) {
     use crate::preview::{Media, Mods, Player, ratings::sample_set};
     cx.update(gpui_kit::init);
-    let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("sample.osz");
     let mut detail = sample_set(&path);
     // Returning from preview should not start an Internet cover request
@@ -336,7 +392,7 @@ fn preview_mod_ratings(cx: &mut TestAppContext) {
             lazer: None,
             ..Default::default()
         };
-        lib.settings.animations = true;
+        lib.settings.animations = animations;
         let content = cx.new(|cx| {
             let mut s = Studio::from_library(window, cx, Ok(lib), false);
             s.tab = Tab::Discover;
@@ -352,7 +408,43 @@ fn preview_mod_ratings(cx: &mut TestAppContext) {
         view = Some(content.clone());
         Root::new(content, window, cx)
     });
-    let view = view.unwrap();
+    (handle, view.unwrap())
+}
+
+#[gpui_kit::test]
+fn preview_requests_frames_only_while_playing_and_visible(cx: &mut TestAppContext) {
+    use gpui_kit::WindowVisibility;
+    let temp = tempfile::tempdir().unwrap();
+    // Disable decorative effects so only the playfield requests frames.
+    let (handle, view) = preview_window(cx, &temp, false);
+    let check = |cx: &mut TestAppContext, playing, visible| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).player.as_ref().unwrap().playing, playing);
+            assert_eq!(window.is_visible(), visible);
+            assert_eq!(window.simulate_next_frame(cx) > 0, playing && visible);
+        })
+        .unwrap()
+    };
+    check(cx, false, true);
+    cx.update(|cx| view.update(cx, |s, _| s.player.as_mut().unwrap().toggle_play()));
+    check(cx, true, true);
+    cx.simulate_window_visibility_change(handle.into(), WindowVisibility::Hidden);
+    cx.run_until_parked();
+    check(cx, true, false);
+    cx.simulate_window_visibility_change(handle.into(), WindowVisibility::Visible);
+    cx.run_until_parked();
+    check(cx, true, true);
+    cx.update_window(handle.into(), |_, w, _| w.remove_window())
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn preview_mod_ratings(cx: &mut TestAppContext) {
+    use crate::preview::Mods;
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, view) = preview_window(cx, &temp, true);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("HT", cx);
