@@ -233,7 +233,8 @@ impl Studio {
         })
         .detach();
 
-        let images = Images::new(&api, &tx);
+        let mut images = Images::new(&api, &tx);
+        images.hidden = !window.is_visible();
         cx.observe_window_visibility(window, |s, visibility, _, cx| {
             s.images.hidden = !visibility.is_visible();
             if s.images.hidden {
@@ -242,9 +243,9 @@ impl Studio {
             if s.images.hidden && s.library.settings.trim_hidden {
                 s.images.clear(cx);
             }
-            if !s.images.hidden {
-                cx.notify()
-            }
+            // Retire scene animations on hide and resume the playback clock
+            // on the first visible frame, independently of keyboard focus.
+            cx.notify()
         })
         .detach();
         // Serialize manual and automatic launches off the UI thread. On a

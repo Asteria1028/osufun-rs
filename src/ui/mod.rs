@@ -667,9 +667,16 @@ impl Render for Studio {
         let rail = self.nav_width(viewport);
         let width = viewport - rail;
         let height = f32::from(window.viewport_size().height);
-        self.music
-            .animate(self.tab == Tab::Music && prefs.animations && !self.images.hidden);
-        if !self.music.scrubbing && (self.tab == Tab::Music || self.music.clip.is_some()) {
+        let visible = window.is_visible();
+        self.music.animate(
+            (self.tab == Tab::Music || self.music.clip.is_some())
+                && !self.preview
+                && visible
+                && prefs.animations
+                && !cx.reduce_motion(),
+        );
+        if visible && !self.music.scrubbing && (self.tab == Tab::Music || self.music.clip.is_some())
+        {
             let fraction = self
                 .music
                 .duration
@@ -684,6 +691,7 @@ impl Render for Studio {
             }
         }
         if self.preview
+            && visible
             && let Some(p) = &mut self.player
         {
             p.tick();
@@ -713,7 +721,7 @@ impl Render for Studio {
             {
                 self.save(cx);
             }
-            if self.tap.running() {
+            if visible && self.tap.running() {
                 window.request_animation_frame();
             }
             self.speed_view(width, window, cx)

@@ -56,6 +56,9 @@ fn main() {
                 app_id: Some("osufun".into()),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(930.), px(600.))),
+                // A visible preview can be on a second monitor. Let the display
+                // pace it even without focus, keeping power and thermal limits.
+                inactive_frame_interval: None,
                 ..TitleBar::window_options()
             },
             cx,
