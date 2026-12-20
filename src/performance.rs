@@ -2,7 +2,7 @@
 pub(crate) mod official;
 use crate::preferences::Engine;
 use crate::{
-    api::Sayo,
+    api::Api,
     profile::{self, Play},
 };
 use anyhow::{Context, Result, ensure};
@@ -40,7 +40,7 @@ pub struct Analysis {
     pub density: Vec<u32>,
 }
 
-fn web_chart(api: &Sayo, play: &Play) -> Result<Vec<u8>> {
+fn web_chart(api: &Api, play: &Play) -> Result<Vec<u8>> {
     let id = play.beatmap.id;
     let hash = play
         .beatmap
@@ -78,7 +78,7 @@ pub fn cached_fail_times(bid: u32) -> Option<FailTimes> {
     serde_json::from_slice(&bytes).ok()
 }
 
-pub fn fail_times(api: &Sayo, bid: u32) -> Result<FailTimes> {
+pub fn fail_times(api: &Api, bid: u32) -> Result<FailTimes> {
     let path = profile::cache(&format!("fails-{bid}.json"));
     if path
         .metadata()
@@ -160,7 +160,7 @@ fn density(chart: &Beatmap) -> Vec<u32> {
 }
 
 pub fn analyse(
-    api: &Sayo,
+    api: &Api,
     play: &Play,
     exe: Option<&std::path::Path>,
     engine: Engine,
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     #[ignore = "Uses the configured public osu! profile and downloads a difficulty file"]
     fn live_profile() {
-        let api = Sayo::new().unwrap();
+        let api = Api::new().unwrap();
         let user = profile::detect(&crate::lazer::Location::default());
         let overview = profile::overview(&api, &user.name, user.mode.unwrap_or_default()).unwrap();
         profile::fetch_avatar(&api, overview.user.id, overview.user.avatar_url.as_deref()).unwrap();

@@ -96,7 +96,7 @@ struct Workers {
 }
 
 impl Workers {
-    fn new(n: usize, api: &Sayo, events: &Sender<Event>, epoch: &Arc<AtomicU64>) -> Self {
+    fn new(n: usize, api: &Api, events: &Sender<Event>, epoch: &Arc<AtomicU64>) -> Self {
         let (tx, queue) = async_channel::bounded::<Request>(n);
         for _ in 0..n {
             let (api, rx, events, current) =
@@ -165,7 +165,7 @@ pub(crate) struct Images {
 }
 
 impl Images {
-    pub(super) fn new(api: &Sayo, events: &Sender<Event>) -> Self {
+    pub(super) fn new(api: &Api, events: &Sender<Event>) -> Self {
         let epoch = Arc::new(AtomicU64::new(0));
         Self {
             images: HashMap::new(),

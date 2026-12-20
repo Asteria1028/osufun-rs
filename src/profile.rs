@@ -1,6 +1,6 @@
 //! Only the public profile and score fields used by the dashboard are cached.
 //! No game credentials, browser session, or developer token is needed.
-use crate::{api::Sayo, download::cache_dir, lazer::Location};
+use crate::{api::Api, download::cache_dir, lazer::Location};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
@@ -331,32 +331,42 @@ pub fn store(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn get(api: &Sayo, url: impl reqwest::IntoUrl, limit: u64) -> Result<Vec<u8>> {
-    let mut data = Vec::new();
-    let response = api
-        .0
-        .get(url)
-        .timeout(Duration::from_secs(15))
-        .send()
-        .map_err(|e| e.without_url())?;
-    ensure!(
-        response.status().is_success(),
-        "osu! 官网返回 HTTP {}",
-        response.status().as_u16()
-    );
-    response.take(limit + 1).read_to_end(&mut data)?;
-    ensure!(
-        !data.is_empty() && data.len() as u64 <= limit,
-        "官网返回的数据大小异常"
-    );
-    Ok(data)
+pub fn get(api: &Api, url: impl reqwest::IntoUrl, limit: u64) -> Result<Vec<u8>> {
+    let url = url.into_url()?;
+    let service = if url.host_str() == Some("a.ppy.sh") {
+        crate::network::Service::Avatar
+    } else {
+        crate::network::Service::Official
+    };
+    let routes = api.routes();
+    routes.try_sources(&[service], |_| {
+        let mut data = Vec::new();
+        let response = routes
+            .client
+            .get(url.clone())
+            .timeout(Duration::from_secs(15))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| e.without_url())?;
+        ensure!(
+            response.status().is_success(),
+            "osu! 官网返回 HTTP {}",
+            response.status().as_u16()
+        );
+        response.take(limit + 1).read_to_end(&mut data)?;
+        ensure!(
+            !data.is_empty() && data.len() as u64 <= limit,
+            "官网返回的数据大小异常"
+        );
+        Ok(data)
+    })
 }
 
 pub fn avatar(id: u32) -> PathBuf {
     cache(&format!("avatar-{id}.img"))
 }
 /// Returns true only if the file on disk has been replaced.
-pub fn fetch_avatar(api: &Sayo, id: u32, source: Option<&str>) -> Result<bool> {
+pub fn fetch_avatar(api: &Api, id: u32, source: Option<&str>) -> Result<bool> {
     let path = avatar(id);
     if path
         .metadata()
@@ -401,7 +411,7 @@ fn parse_user(page: &str) -> Result<User> {
     anyhow::bail!("无法解析官网玩家资料，请检查用户名或稍后重试")
 }
 
-fn recent(api: &Sayo, id: u32, mode: u8, limit: usize) -> Result<Vec<Play>> {
+fn recent(api: &Api, id: u32, mode: u8, limit: usize) -> Result<Vec<Play>> {
     let url = format!(
         "https://osu.ppy.sh/users/{id}/scores/recent?mode={}&limit={limit}&include_fails=1",
         MODES[mode as usize]
@@ -423,7 +433,7 @@ fn recent(api: &Sayo, id: u32, mode: u8, limit: usize) -> Result<Vec<Play>> {
     Ok(scores)
 }
 
-pub fn web_changed(api: &Sayo, id: u32, mode: u8, previous: Option<u64>) -> bool {
+pub fn web_changed(api: &Api, id: u32, mode: u8, previous: Option<u64>) -> bool {
     recent(api, id, mode, 1).is_ok_and(|rows| rows.first().is_some_and(|p| Some(p.id) != previous))
 }
 
@@ -438,15 +448,14 @@ pub fn cached(name: &str, mode: u8) -> Option<Overview> {
     if !valid_user(name) || mode >= 4 {
         return None;
     }
-    let data = fs::read(overview_file(name, mode)).ok()?;
-    let mut info: Overview = serde_json::from_slice(&data).ok()?;
+    let mut info: Overview = crate::network::cached_json(overview_file(name, mode))?;
     info.plays
         .retain(|p| p.ruleset_id == mode && p.user_id == info.user.id);
     info.plays.truncate(50);
     Some(info)
 }
 
-pub fn overview(api: &Sayo, name: &str, mode: u8) -> Result<Overview> {
+pub fn overview(api: &Api, name: &str, mode: u8) -> Result<Overview> {
     ensure!(
         valid_user(name) && mode < 4,
         "请输入有效的 osu! 用户名或数字 ID"

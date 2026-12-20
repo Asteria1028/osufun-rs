@@ -7,6 +7,7 @@ mod download;
 mod lazer;
 mod lyrics;
 mod music;
+mod network;
 mod performance;
 mod platform;
 mod playfield;

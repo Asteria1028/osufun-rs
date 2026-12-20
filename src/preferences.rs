@@ -83,6 +83,7 @@ pub struct Preferences {
     pub palette: usize,
     pub animations: bool,
     pub scroll: Scrolling,
+    pub network: crate::network::Settings,
     pub tray: bool,
     pub shortcuts: [String; DEFAULT_KEYS.len()],
     pub retention: Retention,
@@ -116,6 +117,7 @@ impl Default for Preferences {
             palette: 0,
             animations: true,
             scroll: Scrolling::default(),
+            network: Default::default(),
             tray: false,
             shortcuts: DEFAULT_KEYS.map(String::from),
             image_mib: 128,
@@ -152,6 +154,7 @@ impl Preferences {
     }
     pub fn validate(&mut self) {
         self.scroll.validate();
+        self.network.validate();
         self.sample_volume = self.sample_volume.min(100);
         self.music_volume = self.music_volume.min(100);
         if self.start >= 5 {

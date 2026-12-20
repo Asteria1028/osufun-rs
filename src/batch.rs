@@ -3,8 +3,8 @@
 use crate::{api::Set, download::Package};
 mod catalog;
 use anyhow::{Context, Result, ensure};
-pub(crate) use catalog::Credentials;
-use catalog::{Catalog, Filter, Page};
+pub(crate) use catalog::{Catalog, Credentials};
+use catalog::{Filter, Page};
 use chrono::{NaiveDate, NaiveDateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,6 +14,15 @@ use std::{
     thread,
     time::Duration,
 };
+
+#[derive(Debug)]
+pub struct RateLimited(pub u64);
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "官网限流，请在 {} 秒后重试", self.0)
+    }
+}
+impl std::error::Error for RateLimited {}
 
 pub const KEY_TARGET: &str = "osufun://osu.ppy.sh/oauth/v2";
 
@@ -93,8 +102,8 @@ impl Options {
     }
 }
 
-pub fn test_key(options: &Options) -> Result<()> {
-    let mut api = Catalog::open(options)?;
+pub fn test_key(options: &Options, settings: &crate::network::Settings) -> Result<()> {
+    let mut api = Catalog::with_settings(options, settings)?;
     let page = api.page(
         0,
         NaiveDate::from_ymd_opt(2007, 1, 1).unwrap(),

@@ -444,7 +444,7 @@ mod tests {
 #[ignore = "Opt-in Linux game import. Use a disposable Linux HOME and data directory"]
 fn linux_import_round_trip() -> anyhow::Result<()> {
     use crate::{
-        api::{Sayo, Set},
+        api::{Api, Set},
         download::{Downloader, Package},
         lazer::{Index, Location},
     };
@@ -488,7 +488,7 @@ fn linux_import_round_trip() -> anyhow::Result<()> {
         exe: lib.lazer.clone(),
         manual: None,
     };
-    let downloader = Downloader::new(Sayo::new()?);
+    let downloader = Downloader::new(Api::new()?);
     for (batch, group) in [(false, &ids[..1]), (true, &ids[1..])] {
         lib.enqueue_as(
             group.iter().copied().map(Set::from_id),

@@ -255,6 +255,7 @@ impl Studio {
                         s.library.catalog.vault = false;
                         s.library.catalog.ignore_config = false;
                         s.library.catalog.inspect_config();
+                        s.configure_account(cx);
                         s.hub.key_status = None;
                     } else {
                         s.library.data_dir = Some(path);

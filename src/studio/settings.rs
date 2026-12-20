@@ -12,16 +12,18 @@ pub enum Section {
     General,
     Lazer,
     Downloads,
+    Network,
     Account,
     Shortcuts,
     Storage,
     About,
 }
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Lazer,
         Self::Downloads,
+        Self::Network,
         Self::Account,
         Self::Shortcuts,
         Self::Storage,
@@ -32,6 +34,7 @@ impl Section {
             "通用设置",
             "osu!lazer",
             "下载设置",
+            "网络与数据源",
             "账号与数据",
             "快捷键",
             "存储与缓存",
@@ -53,6 +56,12 @@ pub enum Binding {
     Tap(usize),
 }
 pub struct Hub {
+    pub proxy_input: Entity<InputState>,
+    pub edit_proxy: bool,
+    pub network_status: [Option<String>; crate::network::Service::ALL.len()],
+    pub probes: usize,
+    pub loading_vault: bool,
+    account_epoch: u64,
     pub section: Section,
     pub back: Tab,
     pub scroll: ScrollHandle,
@@ -76,13 +85,28 @@ pub struct Hub {
     epoch: u64,
 }
 impl Hub {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Studio>) -> Self {
+    pub(super) fn new(
+        network: &crate::network::Settings,
+        window: &mut Window,
+        cx: &mut Context<Studio>,
+    ) -> Self {
         let key_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
                 .placeholder("Client Secret")
         });
         Self {
+            proxy_input: cx.new(|cx| {
+                let mut input = InputState::new(window, cx)
+                    .placeholder("http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080");
+                input.set_value(network.address.clone(), window, cx);
+                input
+            }),
+            edit_proxy: network.proxy == crate::network::ProxyMode::Custom,
+            network_status: Default::default(),
+            probes: 0,
+            loading_vault: false,
+            account_epoch: 0,
             section: Section::General,
             back: Tab::Discover,
             scroll: ScrollHandle::new(),
@@ -109,6 +133,99 @@ impl Hub {
 }
 
 impl Studio {
+    pub(super) fn configure_account(&mut self, cx: &mut Context<Self>) {
+        let routes = self.dl.api.routes();
+        let mut options = self.library.catalog.clone();
+        self.feed.reset();
+        self.hub.account_epoch += 1;
+        let epoch = self.hub.account_epoch;
+        self.hub.loading_vault = options.vault;
+        if !options.vault {
+            routes.set_account(&options);
+            return;
+        }
+        let credential = cx.read_credentials(batch::KEY_TARGET);
+        cx.spawn(async move |view, cx| {
+            options.supplied = credential
+                .await
+                .ok()
+                .flatten()
+                .and_then(batch::Credentials::from_vault);
+            let _ = view.update(cx, |s, cx| {
+                if epoch != s.hub.account_epoch {
+                    return;
+                }
+                routes.set_account(&options);
+                s.hub.loading_vault = false;
+                if routes.catalog().is_none() {
+                    s.hub.key_status = Some("无法读取系统凭据，已使用国内源".into());
+                }
+                if s.tab == Tab::Discover && s.feed.items.is_empty() && !s.feed.loading() {
+                    s.refresh(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_network(&mut self, settings: crate::network::Settings, cx: &mut Context<Self>) {
+        if let Err(e) = self.dl.api.configure(&settings) {
+            self.message(format!("无法应用网络设置 · {e}"), cx);
+            return;
+        }
+        self.library.settings.network = settings;
+        self.hub.network_status = Default::default();
+        self.hub.probes = 0;
+        self.configure_account(cx);
+        self.save(cx);
+        cx.notify();
+    }
+
+    pub fn apply_proxy(&mut self, cx: &mut Context<Self>) {
+        let mut settings = self.library.settings.network.clone();
+        settings.proxy = crate::network::ProxyMode::Custom;
+        settings.address = self.hub.proxy_input.read(cx).value().trim().to_string();
+        if let Err(e) = crate::network::Settings::proxy_url(&settings.address) {
+            self.message(e.to_string(), cx);
+            return;
+        }
+        self.apply_network(settings, cx);
+        if self.library.settings.network.proxy == crate::network::ProxyMode::Custom
+            && self.library.settings.network.address == self.hub.proxy_input.read(cx).value().trim()
+        {
+            self.message("已应用自定义代理", cx);
+        }
+    }
+
+    pub fn probe_network(&mut self, cx: &mut Context<Self>) {
+        if self.hub.probes > 0 {
+            return;
+        }
+        self.hub.probes = crate::network::Service::ALL.len();
+        self.hub.network_status = Default::default();
+        for service in crate::network::Service::ALL {
+            let routes = self.dl.api.routes();
+            cx.spawn(async move |view, cx| {
+                let client = routes.clone();
+                let status = cx
+                    .background_executor()
+                    .spawn(async move { client.probe(service) })
+                    .await;
+                let _ = view.update(cx, |s, cx| {
+                    if !Arc::ptr_eq(&routes, &s.dl.api.routes()) {
+                        return;
+                    }
+                    s.hub.probes -= 1;
+                    s.hub.network_status[service as usize] = Some(status);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     pub fn check_updates(&mut self, cx: &mut Context<Self>) {
         if self.hub.updating {
             return;
@@ -328,6 +445,7 @@ impl Studio {
                     s.library.catalog.config = None;
                     s.library.catalog.ignore_config = !save;
                     s.library.catalog.inspect_config();
+                    s.configure_account(cx);
                     s.bulk.summary = None;
                     s.hub.key_status = Some(
                         if save {
@@ -355,6 +473,7 @@ impl Studio {
         }
         self.hub.key_busy = true;
         self.hub.key_status = None;
+        let settings = self.library.settings.network.clone();
         let mut options = self.library.catalog.clone();
         let vault = options
             .vault
@@ -369,7 +488,7 @@ impl Studio {
             }
             let result = cx
                 .background_executor()
-                .spawn(async move { batch::test_key(&options) })
+                .spawn(async move { batch::test_key(&options, &settings) })
                 .await;
             let _ = view.update(cx, |s, cx| {
                 s.hub.key_status = Some(match result {
@@ -451,6 +570,13 @@ impl Studio {
                 self.library.set_auto_import(false);
                 self.bulk.summary = None;
                 self.pump(cx)
+            }
+            Section::Network => {
+                self.hub.edit_proxy = false;
+                self.hub
+                    .proxy_input
+                    .update(cx, |input, cx| input.set_value("", w, cx));
+                self.apply_network(Default::default(), cx);
             }
             Section::Account => {
                 prefs.live = true;

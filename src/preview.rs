@@ -573,13 +573,13 @@ SliderMultiplier:1
     #[ignore = "Downloads a temporary beatmap from Sayobot"]
     fn live_preview() {
         use crate::{
-            api::{Sayo, Set},
+            api::{Api, Set},
             download::{Downloader, Job, Package},
             preferences::{Engine, environment::default_client},
         };
         let exe = default_client();
         let temp = tempfile::tempdir().unwrap();
-        let dl = Downloader::new(Sayo::new().unwrap());
+        let dl = Downloader::new(Api::new().unwrap());
         for (sid, mode) in [(873811, 0), (873811, 1), (2488536, 2), (2570715, 3)] {
             let job = Job::new(Set::from_id(sid), Package::Mini, temp.path());
             let n = dl.fetch(&job, |_, _| {}).unwrap();

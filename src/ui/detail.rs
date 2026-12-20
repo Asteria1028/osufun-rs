@@ -106,6 +106,13 @@ impl Studio {
                         r.child(self.sample_button(map, false, cx).mr(px(7.)).test_support())
                     })
                     .child(
+                        tool("open-in-game", I::Gamepad2, "在游戏中打开谱面集")
+                            .size(px(27.))
+                            .mr(px(7.))
+                            .bg(rgba(0x0a0b14ba))
+                            .on_click(move |_, _, cx| cx.open_url(&format!("osu://s/{sid}"))),
+                    )
+                    .child(
                         button("web")
                             .bg(rgba(0x0a0b14ba))
                             .h(px(27.))

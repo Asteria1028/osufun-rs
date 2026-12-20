@@ -8,6 +8,8 @@ pub struct Discovery {
     pub items: Vec<Set>,
     ids: HashSet<u32>,
     next: Option<u64>,
+    pub cursor: api::Cursor,
+    pub offline: bool,
     serial: u64,
     pending: Option<u64>,
     empty_batches: u8,
@@ -18,7 +20,7 @@ pub struct Discovery {
 impl Discovery {
     pub const GROUP_SIZE: usize = 90;
 
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         *self = Self {
             serial: self.serial,
             next: Some(0),
@@ -52,6 +54,8 @@ impl Discovery {
         let before = self.items.len();
         match result {
             Ok(page) => {
+                self.offline = page.status == -2;
+                self.cursor = page.cursor;
                 self.next = (page.endid > self.next.unwrap_or(0)).then_some(page.endid);
                 self.items.extend(
                     page.data
@@ -116,11 +120,17 @@ impl Studio {
     }
 
     fn request_more(&mut self, cx: &mut Context<Self>) {
+        if self.hub.loading_vault
+            && self.library.settings.network.preference == crate::network::Preference::Official
+        {
+            return;
+        }
         let Some((token, offset)) = self.feed.begin() else {
             return;
         };
         let query = Query {
             offset,
+            cursor: self.feed.cursor.clone(),
             ..self.query.clone()
         };
         let api = self.dl.api.clone();
@@ -265,6 +275,7 @@ mod tests {
             data: ids.iter().copied().map(Set::from_id).collect(),
             endid: next,
             status: 0,
+            ..Default::default()
         }
     }
 

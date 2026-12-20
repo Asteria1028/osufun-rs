@@ -18,7 +18,8 @@ gpui-kit = "1"
 html-escape = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 md-5 = "0.10"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls", "gzip", "socks", "system-proxy"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 rodio = "0.21.1"
 rosu-map = "0.2.2"
 rosu-mods = { version = "0.4", features = ["serde"] }

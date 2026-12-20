@@ -1,6 +1,6 @@
 //! Audio for short online samples and full local tracks. A request owns its
 //! output device on a worker; replacing the handle disconnects that request.
-use crate::{api::Sayo, lazer::music::Track};
+use crate::{api::Api, lazer::music::Track};
 use anyhow::{Context, Result, ensure};
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source};
 use std::{
@@ -49,32 +49,36 @@ impl Samples {
     }
 }
 
-fn download(api: &Sayo, sid: u32, cancel: &AtomicBool) -> Result<Arc<[u8]>> {
-    let mut response = api
-        .0
-        .get(format!("https://b.ppy.sh/preview/{sid}.mp3"))
-        .timeout(Duration::from_secs(10))
-        .send()?
-        .error_for_status()?;
-    ensure!(
-        response.content_length().unwrap_or_default() <= MAX_SAMPLE as u64,
-        "试听片段过大"
-    );
-    let mut bytes = Vec::new();
-    let mut buf = [0; 16384];
-    while !cancel.load(Ordering::Relaxed) {
-        let n = response.read(&mut buf)?;
-        if n == 0 {
-            break;
+fn download(api: &Api, sid: u32, cancel: &AtomicBool) -> Result<Arc<[u8]>> {
+    let routes = api.routes();
+    routes.try_sources(&[crate::network::Service::Audio], |_| {
+        ensure!(!cancel.load(Ordering::Acquire), "已取消试听");
+        let mut response = routes
+            .client
+            .get(format!("https://b.ppy.sh/preview/{sid}.mp3"))
+            .timeout(Duration::from_secs(10))
+            .send()?
+            .error_for_status()?;
+        ensure!(
+            response.content_length().unwrap_or_default() <= MAX_SAMPLE as u64,
+            "试听片段过大"
+        );
+        let mut bytes = Vec::new();
+        let mut buf = [0; 16384];
+        while !cancel.load(Ordering::Relaxed) {
+            let n = response.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            ensure!(bytes.len() + n <= MAX_SAMPLE, "试听片段过大");
+            bytes.extend_from_slice(&buf[..n]);
         }
-        ensure!(bytes.len() + n <= MAX_SAMPLE, "试听片段过大");
-        bytes.extend_from_slice(&buf[..n]);
-    }
-    ensure!(
-        !cancel.load(Ordering::Relaxed) && !bytes.is_empty(),
-        "没有可用的试听片段"
-    );
-    Ok(bytes.into())
+        ensure!(
+            !cancel.load(Ordering::Relaxed) && !bytes.is_empty(),
+            "没有可用的试听片段"
+        );
+        Ok(bytes.into())
+    })
 }
 
 type Audio = Box<dyn Source<Item = f32> + Send>;
@@ -144,7 +148,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(api: Sayo, emit: impl Fn(u64, Signal) -> bool + Clone + Send + 'static) -> Self {
+    pub fn new(api: Api, emit: impl Fn(u64, Signal) -> bool + Clone + Send + 'static) -> Self {
         let cache = Arc::new(Mutex::new(Samples::default()));
         // Only the last queued selection matters. Keep disk playback independent
         // of in-flight HTTP requests, even when both sample workers are busy.
@@ -197,7 +201,7 @@ impl Engine {
 }
 
 impl Job {
-    fn open(&self, api: &Sayo, cache: &Mutex<Samples>) -> Result<(Audio, Option<PathBuf>)> {
+    fn open(&self, api: &Api, cache: &Mutex<Samples>) -> Result<(Audio, Option<PathBuf>)> {
         match &self.request {
             Request::Sample(sid) => {
                 let cached = cache.lock().unwrap().get(*sid);
@@ -219,7 +223,7 @@ impl Job {
         }
     }
 
-    fn run(&self, api: &Sayo, cache: &Mutex<Samples>, emit: impl Fn(Signal) -> bool) -> Result<()> {
+    fn run(&self, api: &Api, cache: &Mutex<Samples>, emit: impl Fn(Signal) -> bool) -> Result<()> {
         let (source, art) = self.open(api, cache)?;
         if self.cancel.load(Ordering::Acquire) {
             return Ok(());
@@ -354,7 +358,7 @@ mod tests {
     #[test]
     #[ignore = "Downloads only a short official sample, no output device required"]
     fn live_music_sample() -> Result<()> {
-        let data = download(&Sayo::new()?, 873811, &AtomicBool::new(false))?;
+        let data = download(&Api::new()?, 873811, &AtomicBool::new(false))?;
         let mut source = decode_sample(data.clone())?;
         println!(
             "{} bytes, duration {:?}",
@@ -375,7 +379,7 @@ mod tests {
     fn local_music_output() -> Result<()> {
         let library = crate::lazer::music::scan(Default::default(), &AtomicBool::new(false))?;
         let (tx, rx) = mpsc::channel();
-        let engine = Engine::new(Sayo::new()?, move |token, event| {
+        let engine = Engine::new(Api::new()?, move |token, event| {
             tx.send((token, event)).is_ok()
         });
         let play = |n: usize| {

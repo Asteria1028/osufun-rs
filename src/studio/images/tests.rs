@@ -171,7 +171,7 @@ fn eviction_protects_visible_and_rejects_late_results(cx: &mut gpui_kit::TestApp
     use super::{Images, Loaded, Request};
     use std::sync::Arc;
     let (tx, _rx) = async_channel::unbounded();
-    let mut cache = Images::new(&crate::api::Sayo::new().unwrap(), &tx);
+    let mut cache = Images::new(&crate::api::Api::new().unwrap(), &tx);
     let response = |sid| Loaded {
         request: Request {
             key: Key::Cover(sid, SizeClass::Thumb),
@@ -244,7 +244,7 @@ fn local_backgrounds_share_pixels_and_cannot_return_after_close(cx: &mut gpui_ki
     let path = temp.path().join(name);
     std::fs::write(&path, bg.data.as_slice()).unwrap();
     let (tx, rx) = async_channel::unbounded();
-    let mut cache = Images::new(&crate::api::Sayo::new().unwrap(), &tx);
+    let mut cache = Images::new(&crate::api::Api::new().unwrap(), &tx);
     let next = || match rx.recv_blocking().unwrap() {
         Event::ImageReady(result) => result,
         _ => unreachable!(),
@@ -301,7 +301,7 @@ fn long_avatar_animations_fall_back_to_a_single_frame() {
 fn recent_images_have_count_limits_and_charge_all_frames(cx: &mut gpui_kit::TestAppContext) {
     use super::{Images, Loaded, Request};
     let (tx, _rx) = async_channel::unbounded();
-    let mut cache = Images::new(&crate::api::Sayo::new().unwrap(), &tx);
+    let mut cache = Images::new(&crate::api::Api::new().unwrap(), &tx);
     let data = gif(2);
     cx.update(|cx| {
         for i in 1u8..=12 {

@@ -6,11 +6,11 @@ use std::{
     time::Duration,
 };
 
+pub use crate::network::Api;
+use crate::network::Service;
 use anyhow::{Context, Result, ensure};
-use reqwest::{
-    blocking::Client,
-    header::{HeaderMap, HeaderValue, REFERER},
-};
+mod official;
+pub mod player;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
@@ -55,7 +55,7 @@ impl Set {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Difficulty {
     pub bid: u32,
@@ -83,7 +83,7 @@ impl Difficulty {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Detail {
     #[serde(flatten)]
     pub set: Set,
@@ -93,12 +93,20 @@ pub struct Detail {
     pub source: String,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Cursor {
+    pub source: Option<Service>,
+    domestic: u64,
+    official: Option<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct Query {
     pub text: String,
     pub newest: bool,
     pub mode: Option<u8>,
     pub offset: u64,
+    pub cursor: Cursor,
 }
 
 #[derive(Default, Debug, Deserialize)]
@@ -106,6 +114,8 @@ pub struct Query {
 pub struct Page {
     pub data: Vec<Set>,
     pub endid: u64,
+    #[serde(skip)]
+    pub cursor: Cursor,
     pub status: i32,
 }
 
@@ -151,10 +161,7 @@ pub fn cover_path(cache: &Path, sid: u32) -> PathBuf {
     cache.join("covers").join(format!("{sid}.jpg"))
 }
 
-#[derive(Clone)]
-pub struct Sayo(pub Client);
-
-impl Sayo {
+impl Api {
     /// User-initiated version check. Never fetch or run a release asset.
     pub fn latest_release(&self) -> Result<String> {
         #[derive(Deserialize)]
@@ -162,7 +169,7 @@ impl Sayo {
             tag_name: String,
         }
         let response = self
-            .0
+            .client()
             .get("https://api.github.com/repos/Asteria1028/osufun-rs/releases/latest")
             .timeout(Duration::from_secs(12))
             .send()
@@ -187,34 +194,80 @@ impl Sayo {
         })
     }
 
-    pub fn new() -> Result<Self> {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            REFERER,
-            HeaderValue::from_static(env!("CARGO_PKG_REPOSITORY")),
-        );
-        Ok(Self(
-            Client::builder()
-                .default_headers(headers)
-                .user_agent(concat!(
-                    "osuFun/",
-                    env!("CARGO_PKG_VERSION"),
-                    " (beatmap browser for osu!lazer)"
-                ))
-                .connect_timeout(Duration::from_secs(12))
-                .timeout(Duration::from_secs(25))
-                .build()?,
-        ))
-    }
-
     pub fn list(&self, query: &Query) -> Result<Page> {
         if let Some(sid) = parse_sid(&query.text) {
-            let set = self.detail(sid)?.set;
+            let (detail, source) = self.detail_with_source(sid)?;
             return Ok(Page {
-                data: vec![set],
+                data: vec![detail.set],
+                status: if source.is_some() { 0 } else { -2 },
+                cursor: Cursor {
+                    source,
+                    ..Default::default()
+                },
                 ..Default::default()
             });
         }
+        let routes = self.routes();
+        let catalog = routes.catalog();
+        let order = routes.pair(
+            Service::Sayo,
+            Service::Official,
+            catalog.is_some(),
+            query.cursor.source,
+        );
+        let result = routes.try_sources(&order, |source| {
+            let mut page = if source == Service::Official {
+                let mut api = catalog.as_ref().context("未配置官方 API")?.lock().unwrap();
+                official::search(&mut api, query)?
+            } else {
+                let offset = if query.cursor.source.is_none() {
+                    query.offset
+                } else {
+                    query.cursor.domestic
+                };
+                let mut p = self.domestic(&Query {
+                    offset,
+                    ..query.clone()
+                })?;
+                p.cursor = query.cursor.clone();
+                p.cursor.domestic = p.endid;
+                p
+            };
+            page.cursor.source = Some(source);
+            // The UI counter is monotonic even when a different provider starts at page one.
+            if page.endid != 0 {
+                page.endid = page.endid.max(query.offset + 1);
+            }
+            Ok(page)
+        });
+        if query.offset != 0 || !query.text.is_empty() {
+            return result;
+        }
+        let key = 1 + query.mode.unwrap_or(4) + if query.newest { 5 } else { 0 };
+        let path = crate::download::cache_dir()
+            .join("covers")
+            .join(format!("feed-{key}.json"));
+        match result {
+            Ok(page) => {
+                if !page.data.is_empty()
+                    && let Ok(data) = serde_json::to_vec(&page.data)
+                {
+                    let _ = crate::profile::store(&path, &data);
+                }
+                Ok(page)
+            }
+            Err(e) => {
+                let data = crate::network::cached_json(path).ok_or(e)?;
+                Ok(Page {
+                    data,
+                    status: -2,
+                    ..Default::default()
+                })
+            }
+        }
+    }
+
+    fn domestic(&self, query: &Query) -> Result<Page> {
         if !query.text.is_empty() {
             let mut page = self.fetch_page(4, query, PAGE_SIZE)?;
             page.data
@@ -252,11 +305,10 @@ impl Sayo {
     }
 
     fn fetch_page(&self, t: u64, query: &Query, limit: usize) -> Result<Page> {
-        let mut request = self.0.get("https://api.sayobot.cn/beatmaplist").query(&[
-            ("L", limit as u64),
-            ("O", query.offset),
-            ("T", t),
-        ]);
+        let mut request = self
+            .client()
+            .get("https://api.sayobot.cn/beatmaplist")
+            .query(&[("L", limit as u64), ("O", query.offset), ("T", t)]);
         if t == 4 {
             request = request.query(&[("K", &query.text)]);
         }
@@ -265,10 +317,7 @@ impl Sayo {
         {
             request = request.query(&[("M", 1u8 << mode)]);
         }
-        let mut page: Page = request
-            .send()?
-            .error_for_status()?
-            .json()
+        let mut page: Page = crate::network::read_json(request.send()?.error_for_status()?)
             .context("无法解析谱面列表")?;
         if page.status == -1 && page.data.is_empty() {
             return Ok(Page::default());
@@ -282,20 +331,56 @@ impl Sayo {
     }
 
     pub fn detail(&self, sid: u32) -> Result<Detail> {
+        Ok(self.detail_with_source(sid)?.0)
+    }
+
+    fn detail_with_source(&self, sid: u32) -> Result<(Detail, Option<Service>)> {
+        let routes = self.routes();
+        let catalog = routes.catalog();
+        let order = routes.pair(Service::Sayo, Service::Official, catalog.is_some(), None);
+        let path = crate::download::cache_dir()
+            .join("covers")
+            .join(format!("detail-{sid}.json"));
+        let result = routes.try_sources(&order, |source| {
+            let detail = if source == Service::Official {
+                let mut api = catalog.as_ref().context("未配置官方 API")?.lock().unwrap();
+                official::detail(&mut api, sid)?
+            } else {
+                self.domestic_detail(sid)?
+            };
+            Ok((Self::validate_detail(sid, detail)?, Some(source)))
+        });
+        match result {
+            Ok((d, source)) => {
+                if let Ok(data) = serde_json::to_vec(&d) {
+                    let _ = crate::profile::store(&path, &data);
+                }
+                Ok((d, source))
+            }
+            Err(e) => crate::network::cached_json(path)
+                .and_then(|d| Self::validate_detail(sid, d).ok())
+                .map(|d| (d, None))
+                .ok_or(e),
+        }
+    }
+
+    fn domestic_detail(&self, sid: u32) -> Result<Detail> {
         #[derive(Deserialize)]
         struct Response {
             status: i32,
             data: Option<Detail>,
         }
-        let res: Response = self
-            .0
+        let response = self
+            .client()
             .get("https://api.sayobot.cn/v2/beatmapinfo")
             .query(&[("K", sid)])
             .send()?
-            .error_for_status()?
-            .json()?;
+            .error_for_status()?;
+        let res: Response = crate::network::read_json(response)?;
         ensure!(res.status == 0, "未找到谱面集 #{sid}");
-        let mut d = res.data.context("缺少谱面数据")?;
+        res.data.context("缺少谱面数据")
+    }
+    fn validate_detail(sid: u32, mut d: Detail) -> Result<Detail> {
         // The endpoint falls back to a beatmap ID lookup when a set is missing.
         ensure!(
             d.set.sid == sid,
@@ -314,19 +399,28 @@ impl Sayo {
         let path = cover_path(cache, sid);
         if !path.is_file() {
             fs::create_dir_all(&dir)?;
-            let mut buf = Vec::new();
-            self.0
-                .get(format!(
-                    "https://a.sayobot.cn/beatmaps/{sid}/covers/cover.jpg"
-                ))
-                .send()?
-                .error_for_status()?
-                .take(4 * 1024 * 1024)
-                .read_to_end(&mut buf)?;
-            ensure!(
-                buf.starts_with(&[0xff, 0xd8]) && buf.len() < 4 * 1024 * 1024,
-                "封面格式错误"
-            );
+            let routes = self.routes();
+            let order = routes.pair(Service::Images, Service::Assets, true, None);
+            let buf = routes.try_sources(&order, |source| {
+                let host = if source == Service::Assets {
+                    "assets.ppy.sh"
+                } else {
+                    "a.sayobot.cn"
+                };
+                let mut buf = Vec::new();
+                routes
+                    .client
+                    .get(format!("https://{host}/beatmaps/{sid}/covers/cover.jpg"))
+                    .send()?
+                    .error_for_status()?
+                    .take(4 * 1024 * 1024)
+                    .read_to_end(&mut buf)?;
+                ensure!(
+                    buf.starts_with(&[0xff, 0xd8]) && buf.len() < 4 * 1024 * 1024,
+                    "封面格式错误"
+                );
+                Ok(buf)
+            })?;
             let mut file = NamedTempFile::new_in(dir)?;
             file.write_all(&buf)?;
             file.persist(&path)?;
@@ -351,7 +445,7 @@ mod tests {
     #[test]
     #[ignore = "Uses the live Sayobot API"]
     fn live_search() {
-        let api = Sayo::new().unwrap();
+        let api = Api::new().unwrap();
         let empty = api
             .list(&Query {
                 text: "zxkvxk23nvlkxqwwrty".into(),

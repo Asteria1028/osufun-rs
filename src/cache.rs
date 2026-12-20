@@ -21,7 +21,7 @@ impl Kind {
     pub fn title(self) -> &'static str {
         match self {
             Self::Preview => "谱面预览",
-            Self::Covers => "谱面封面",
+            Self::Covers => "谱面封面与详情",
             Self::Player => "玩家资料与头像",
             Self::Performance => "PP 谱面与统计",
         }
@@ -102,10 +102,24 @@ fn bucket(dir: &str, name: &str) -> Option<Kind> {
             .is_some_and(numeric)
     };
     match dir {
-        "preview" if id("", " - mini.osz") => Some(Kind::Preview),
-        "covers" if id("", ".jpg") => Some(Kind::Covers),
+        "preview" if id("", " - mini.osz") || id("sample-", ".mp3") => Some(Kind::Preview),
+        "covers" if id("", ".jpg") || id("detail-", ".json") || id("feed-", ".json") => {
+            Some(Kind::Covers)
+        }
         "player" if id("map-", ".osu") || id("fails-", ".json") => Some(Kind::Performance),
         "player" if id("avatar-", ".img") => Some(Kind::Player),
+        "player"
+            if ["best-", "popular-", "passed-"].iter().any(|prefix| {
+                name.strip_prefix(prefix)
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .and_then(|s| s.rsplit_once('-'))
+                    .is_some_and(|(player, key)| {
+                        crate::profile::valid_user(player) && key.parse::<u32>().is_ok()
+                    })
+            }) =>
+        {
+            Some(Kind::Player)
+        }
         "player" => {
             let (name, mode) = name
                 .strip_prefix("profile-")?

@@ -9,7 +9,7 @@ mod discovery;
 mod settings;
 mod work;
 use crate::{
-    api::{self, Detail, Difficulty, Page, Query, Sayo, Set},
+    api::{self, Api, Detail, Difficulty, Page, Query, Set},
     download::import::{ImportBatch, ImportRequest, ImportResults},
     download::{Downloader, Job, Library, Package, Receipt, Status, cache_dir},
     preview::{Media, Mods, Player, ratings},
@@ -211,7 +211,13 @@ impl Studio {
             },
         )
         .detach();
-        let api = Sayo::new().expect("initialize HTTPS client");
+        let writable = lib.is_ok();
+        let mut library = lib.unwrap_or_default();
+        library.catalog.inspect_config();
+        let api = Api::with(&library.settings.network).unwrap_or_else(|_| {
+            library.settings.network = Default::default();
+            Api::with(&library.settings.network).expect("initialize HTTPS client")
+        });
         let (tx, rx) = async_channel::unbounded();
         cx.spawn(async move |view, cx| {
             while let Ok(event) = rx.recv().await {
@@ -255,9 +261,6 @@ impl Studio {
         })
         .detach();
 
-        let writable = lib.is_ok();
-        let mut library = lib.unwrap_or_default();
-        library.catalog.inspect_config();
         let bulk = Bulk::new(&library, window, cx);
         let dashboard = Dashboard::new(window, cx);
         if !library.profile.name.is_empty() {
@@ -267,7 +270,7 @@ impl Studio {
         }
         let mut studio = Self {
             tab: Tab::Welcome,
-            hub: Hub::new(window, cx),
+            hub: Hub::new(&library.settings.network, window, cx),
             cleanup: cleanup::Cleanup::new(window, cx),
             music: music::Music::new(window, &library.settings, cx),
             search,
@@ -318,6 +321,7 @@ impl Studio {
             studio.library.settings.onboarded = true;
             studio.message("本地记录无法读取，本次更改不会覆盖原文件", cx);
         }
+        studio.configure_account(cx);
         studio.refresh_index(cx);
         #[cfg(any(windows, target_os = "linux"))]
         {
@@ -690,6 +694,10 @@ impl Studio {
             .cloned()
             .unwrap_or_else(|| Job::new(map, Package::Mini, &cache_dir().join("preview")));
         job.cancel = self.preview_cancel.clone();
+        job.fallback = self.library.fallback;
+        job.transfer.direct = self.library.settings.direct_first;
+        job.transfer.retries = self.library.settings.retries;
+        job.transfer.speed_mib = self.library.settings.speed_mib;
         let (token, dl, tx) = (self.preview_token, self.dl.clone(), self.tx.clone());
         self.preview_work.submit(move || {
             if job.cancel.load(Ordering::Relaxed) {

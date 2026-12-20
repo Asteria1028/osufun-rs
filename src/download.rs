@@ -1,7 +1,8 @@
 pub mod import;
 
 use self::import::ImportState;
-use crate::api::{Sayo, Set};
+use crate::api::{Api, Set};
+use crate::network::{Service, transient};
 use anyhow::{Context, Result, ensure};
 use rosu_map::section::{events::Events, metadata::Metadata};
 use serde::{Deserialize, Serialize};
@@ -351,17 +352,21 @@ type Locks = HashMap<u32, Weak<Mutex<()>>>;
 
 #[derive(Clone)]
 pub struct Downloader {
-    pub api: Sayo,
+    pub api: Api,
     locks: Arc<Mutex<Locks>>,
     next_slice: Arc<Mutex<Instant>>,
+    #[cfg(test)]
+    mock_origin: Option<String>,
 }
 
 impl Downloader {
-    pub fn new(api: Sayo) -> Self {
+    pub fn new(api: Api) -> Self {
         Self {
             api,
             locks: Default::default(),
             next_slice: Arc::new(Mutex::new(Instant::now())),
+            #[cfg(test)]
+            mock_origin: None,
         }
     }
 
@@ -392,8 +397,8 @@ impl Downloader {
                 Self::wait(job, Duration::from_secs(1 << (attempt - 1)))?;
             }
             check()?;
-            match self.attempt(job, dir, &mut progress) {
-                Err(e) if attempt < job.transfer.retries && retryable(&e) => continue,
+            match self.try_mirrors(job, dir, &mut progress) {
+                Err(e) if attempt < job.transfer.retries && transient(&e) => continue,
                 result => return result,
             }
         }
@@ -409,15 +414,27 @@ impl Downloader {
     }
     fn source(&self, job: &Job, direct: bool) -> reqwest::Result<reqwest::blocking::Response> {
         let sid = job.map.sid;
+        #[cfg(test)]
+        if let Some(base) = &self.mock_origin {
+            return self
+                .api
+                .client()
+                .get(format!("{base}/{direct}/{sid}"))
+                .send()?
+                .error_for_status();
+        }
         let request = if direct {
-            let req = self.api.0.get(format!("https://osu.direct/api/d/{sid}"));
+            let req = self
+                .api
+                .client()
+                .get(format!("https://osu.direct/api/d/{sid}"));
             if job.kind == Package::Full {
                 req
             } else {
                 req.query(&[("noVideo", "1")])
             }
         } else {
-            self.api.0.get(format!(
+            self.api.client().get(format!(
                 "https://dl.sayobot.cn/beatmaps/download/{}/{sid}",
                 job.kind.slug()
             ))
@@ -428,9 +445,69 @@ impl Downloader {
             .and_then(|r| r.error_for_status())
             .map_err(|e| e.without_url())
     }
+    fn try_mirrors(
+        &self,
+        job: &Job,
+        dir: &Path,
+        progress: &mut impl FnMut(u64, u64),
+    ) -> Result<Receipt> {
+        let routes = self.api.routes();
+        // Do not drain a large queue into failed jobs during a temporary outage.
+        let primary = if job.transfer.direct {
+            Service::Direct
+        } else {
+            Service::Download
+        };
+        let wait = if job.fallback {
+            routes
+                .wait_for(Service::Download)
+                .min(routes.wait_for(Service::Direct))
+        } else {
+            routes.wait_for(primary)
+        };
+        if !wait.is_zero() {
+            Self::wait(job, wait)?;
+        }
+        let mut error = None;
+        for direct in [job.transfer.direct, !job.transfer.direct]
+            .into_iter()
+            .take(if job.fallback { 2 } else { 1 })
+        {
+            let service = if direct {
+                Service::Direct
+            } else {
+                Service::Download
+            };
+            if wait.is_zero() && routes.cooling(service) {
+                continue;
+            }
+            ensure!(!job.cancel.load(Ordering::Relaxed), "已取消");
+            let start = Instant::now();
+            match self.attempt(job, direct, dir, progress) {
+                Ok(value) => {
+                    routes.record(service, Some(start.elapsed()));
+                    return Ok(value);
+                }
+                Err(e) => {
+                    if transient(&e) {
+                        routes.record(service, None);
+                    } else if !e
+                        .downcast_ref::<reqwest::Error>()
+                        .is_some_and(|x| x.status().is_some_and(|s| s.as_u16() == 404))
+                        && !e.is::<InvalidArchive>()
+                    {
+                        return Err(e);
+                    }
+                    error = Some(e.context(service.label()));
+                }
+            }
+        }
+        Err(error.unwrap_or_else(|| anyhow::anyhow!("下载源暂时不可用，请稍后重试")))
+    }
     fn attempt(
         &self,
         job: &Job,
+        direct: bool,
         dir: &Path,
         progress: &mut impl FnMut(u64, u64),
     ) -> Result<Receipt> {
@@ -440,23 +517,7 @@ impl Downloader {
             Ok::<_, anyhow::Error>(())
         };
         let mut tmp = NamedTempFile::new_in(dir)?;
-        let mut direct = job.transfer.direct;
-        let mut response = match self.source(job, direct) {
-            Ok(r) => r,
-            Err(err)
-                if job.check_lazer
-                    && job.fallback
-                    && err
-                        .status()
-                        .is_none_or(|s| s.is_server_error() || s.as_u16() == 404) =>
-            {
-                check()?;
-                direct = !direct;
-                self.source(job, direct)
-                    .context("两个下载源均未能提供此谱面")?
-            }
-            Err(e) => return Err(e.into()),
-        };
+        let mut response = self.source(job, direct)?;
         let total = response.content_length().unwrap_or(0);
         let mut n = 0u64;
         let mut buf = [0u8; 65536];
@@ -486,33 +547,28 @@ impl Downloader {
                 last = Instant::now();
             }
         }
-        ensure!(n > 0 && (total == 0 || total == n), "下载不完整，请重试");
+        if n == 0 || (total != 0 && total != n) {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof))
+                .context("下载不完整，请重试");
+        }
         tmp.flush()?;
         if direct && job.kind != Package::Full {
             check()?;
-            tmp = filter_archive(tmp, job.kind, dir)?;
+            tmp = filter_archive(tmp, job.kind, dir).context(InvalidArchive)?;
         }
-        let receipt = validate(tmp.as_file(), sid)?;
+        let receipt = validate(tmp.as_file(), sid).context(InvalidArchive)?;
         check()?;
         tmp.persist_noclobber(&job.path)?;
         Ok(receipt)
     }
 }
 
-fn retryable(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<reqwest::Error>().is_some_and(|e| {
-        e.status().map_or_else(
-            || e.is_connect() || e.is_timeout() || e.is_body(),
-            |s| s.is_server_error() || s.as_u16() == 408,
-        )
-    }) || e.downcast_ref::<std::io::Error>().is_some_and(|e| {
-        matches!(
-            e.kind(),
-            std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::TimedOut
-                | std::io::ErrorKind::UnexpectedEof
-        )
-    })
+#[derive(Debug)]
+struct InvalidArchive;
+impl std::fmt::Display for InvalidArchive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("下载文件未通过谱面校验")
+    }
 }
 
 // The backup mirror has no native Mini format. Keep charts, music, samples
@@ -674,7 +730,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let job = Job::new(Set::from_id(1), Package::Mini, dir.path());
         fs::write(&job.path, b"<html>").unwrap();
-        let dl = Downloader::new(Sayo::new().unwrap());
+        let dl = Downloader::new(Api::new().unwrap());
         assert!(dl.fetch(&job, |_, _| {}).is_err());
         assert_eq!(fs::read(&job.path).unwrap(), b"<html>");
     }
@@ -685,6 +741,65 @@ mod tests {
         assert!(n > 0 && n < paths.len());
         assert_eq!(batch_len(&paths[..n]).unwrap(), n);
         assert_eq!(batch_len(&paths[n..]).unwrap(), paths.len() - n);
+    }
+    #[test]
+    fn single_and_batch_fall_back_even_if_the_primary_sent_an_invalid_archive() -> Result<()> {
+        use std::{
+            io::{BufRead, BufReader, Cursor},
+            net::TcpListener,
+        };
+        let tmp = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let mut dl = Downloader::new(Api::with(&crate::network::Settings {
+            proxy: crate::network::ProxyMode::Direct,
+            ..Default::default()
+        })?);
+        dl.mock_origin = Some(format!("http://{}", listener.local_addr()?));
+        let worker = std::thread::spawn(move || {
+            for path in ["/false/1", "/true/1", "/false/2", "/true/2", "/false/3"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                let mut reader = BufReader::new(&mut socket);
+                while !line.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                }
+                assert!(line.starts_with(&format!("GET {path} ")));
+                let (status, data) = match path {
+                    "/false/2" => ("200 OK", b"invalid archive".to_vec()),
+                    "/false/1" | "/false/3" => ("503 Unavailable", vec![]),
+                    _ => {
+                        let sid = path.chars().last().unwrap();
+                        let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+                        zip.start_file("map.osu", zip::write::SimpleFileOptions::default())
+                            .unwrap();
+                        writeln!(zip,"osu file format v14\n[Metadata]\nTitle:Test\nArtist:Artist\nBeatmapSetID:{sid}").unwrap();
+                        ("200 OK", zip.finish().unwrap().into_inner())
+                    }
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    data.len()
+                )
+                .unwrap();
+                socket.write_all(&data).unwrap();
+            }
+        });
+        for id in 1..=3 {
+            if id == 3 {
+                dl.api
+                    .routes()
+                    .record(Service::Download, Some(Duration::ZERO));
+            }
+            let mut job = Job::new(Set::from_id(id), Package::Full, tmp.path());
+            job.check_lazer = id == 2;
+            job.fallback = id != 3;
+            let result = dl.fetch(&job, |_, _| {});
+            assert_eq!(result.is_ok(), id != 3, "{result:?}");
+            assert_eq!(job.path.is_file(), id != 3);
+        }
+        worker.join().unwrap();
+        Ok(())
     }
     #[test]
     fn backup_mini_keeps_referenced_assets_only() {

@@ -80,14 +80,17 @@ impl Studio {
         let discover = self.tab == Tab::Discover;
         bar.child(space())
             .when(
-                discover && !self.feed.items.is_empty() && width >= 970.,
+                discover && !self.feed.items.is_empty() && width >= 860.,
                 |b| {
                     let count = self.feed.items.len();
-                    let status = if self.feed.has_more() {
-                        format!("已加载 {count} 张")
+                    let provider = if self.feed.offline {
+                        "离线缓存"
+                    } else if self.feed.cursor.source == Some(crate::network::Service::Official) {
+                        "osu! 官方"
                     } else {
-                        format!("共 {count} 张")
+                        "Sayobot"
                     };
+                    let status = format!("{provider} · {count} 张");
                     b.child(text(status, 12., FAINT).mr(px(5.)))
                 },
             )

@@ -1,8 +1,9 @@
 //! osu! API v2. Client credentials are used only for the public OAuth grant.
 use super::{Options, check, sleep_checked};
-use anyhow::{Context, Result, bail, ensure};
+use crate::network::Settings;
+use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
-use reqwest::{StatusCode, blocking::Client, header, redirect::Policy};
+use reqwest::{StatusCode, blocking::Client, header};
 use serde::Deserialize;
 use std::{
     fs,
@@ -223,14 +224,31 @@ struct Token {
     access_token: String,
     expires_in: u64,
 }
-pub(super) struct Catalog {
+pub(crate) struct Catalog {
+    retries: u8,
     client: Client,
     credentials: Credentials,
     token: Option<(String, Instant)>,
     base: String,
 }
+fn check_limit(response: &reqwest::blocking::Response) -> Result<()> {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        let seconds = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(60);
+        return Err(super::RateLimited(seconds).into());
+    }
+    Ok(())
+}
+
 impl Catalog {
     pub(super) fn open(options: &Options) -> Result<Self> {
+        Self::with_settings(options, &Settings::default())
+    }
+    pub(crate) fn with_settings(options: &Options, settings: &Settings) -> Result<Self> {
         let credentials = if options.vault {
             options
                 .supplied
@@ -243,12 +261,8 @@ impl Catalog {
             credentials,
             token: None,
             base: "https://osu.ppy.sh".into(),
-            client: Client::builder()
-                .user_agent(concat!("osuFun/", env!("CARGO_PKG_VERSION")))
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(40))
-                .redirect(Policy::none())
-                .build()?,
+            client: settings.client(true)?,
+            retries: settings.retries,
         })
     }
     fn bearer(&mut self) -> Result<&str> {
@@ -268,14 +282,22 @@ impl Catalog {
                     ("scope", "public"),
                 ])
                 .send()
-                .map_err(|_| anyhow::anyhow!("无法连接 osu! OAuth 服务"))?;
+                .map_err(|e| e.without_url())
+                .context("无法连接 osu! OAuth 服务")?;
+            check_limit(&response)?;
+            if response.status().is_server_error() {
+                return Err(response
+                    .error_for_status()
+                    .unwrap_err()
+                    .without_url()
+                    .into());
+            }
             ensure!(
                 response.status().is_success(),
                 "OAuth 授权失败（HTTP {}），请检查 Client ID 和 Client Secret",
                 response.status().as_u16()
             );
-            let token = response
-                .json::<Token>()
+            let token = crate::network::read_json::<Token>(response)
                 .map_err(|_| anyhow::anyhow!("官网未返回有效的访问令牌"))?;
             ensure!(
                 !token.access_token.is_empty() && token.expires_in > 0,
@@ -288,6 +310,34 @@ impl Catalog {
         Ok(&self.token.as_ref().unwrap().0)
     }
 
+    pub(crate) fn get<T: serde::de::DeserializeOwned>(
+        &mut self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T> {
+        for refresh in [false, true] {
+            let request = self
+                .client
+                .get(format!("{}/api/v2/{path}", self.base))
+                .header(header::ACCEPT, "application/json")
+                .header("x-api-version", "20220705")
+                .query(query);
+            let response = request
+                .bearer_auth(self.bearer()?)
+                .send()
+                .map_err(|e| e.without_url())?;
+            if response.status() == StatusCode::UNAUTHORIZED && !refresh {
+                self.token = None;
+                continue;
+            }
+            check_limit(&response)?;
+            let response = response.error_for_status().map_err(|e| e.without_url())?;
+            ensure!(response.status().is_success(), "官网未返回有效响应");
+            return crate::network::read_json(response).context("官网未返回有效的 v2 数据");
+        }
+        unreachable!()
+    }
+
     pub(super) fn page(
         &mut self,
         mode: u8,
@@ -296,69 +346,36 @@ impl Catalog {
         cursor: Option<&str>,
         stop: &AtomicBool,
     ) -> Result<Page> {
-        let mut renewed = false;
-        let mut delay = Duration::ZERO;
-        for attempt in 0..=3 {
-            sleep_checked(stop, delay)?;
+        let mode = mode.to_string();
+        let since = format!("ranked>={start}");
+        let mut query = vec![
+            ("m", mode.as_str()),
+            ("s", filter.name()),
+            ("sort", "ranked_asc"),
+            ("nsfw", "true"),
+        ];
+        // Qualified ordering is unrelated to approval date. Read every cursor.
+        if filter != Filter::Qualified {
+            query.push(("q", &since));
+        }
+        if let Some(cursor) = cursor {
+            query.push(("cursor_string", cursor));
+        }
+        for attempt in 0..=self.retries {
             check(stop)?;
-            let request = self
-                .client
-                .get(format!("{}/api/v2/beatmapsets/search", self.base))
-                .header(header::ACCEPT, "application/json")
-                .query(&[
-                    ("m", mode.to_string().as_str()),
-                    ("s", filter.name()),
-                    ("sort", "ranked_asc"),
-                    ("nsfw", "true"),
-                ]);
-            let mut request = request.bearer_auth(self.bearer()?);
-            // The ranked date filter excludes Qualified. Its queue order is not
-            // approval order, so read every cursor and filter ranked_date locally.
-            if filter != Filter::Qualified {
-                request = request.query(&[("q", format!("ranked>={start}"))]);
-            }
-            if let Some(cursor) = cursor {
-                request = request.query(&[("cursor_string", cursor)]);
-            }
-            check(stop)?;
-            delay = Duration::from_secs(2u64.pow(attempt + 1));
-            let response = match request.send() {
-                Ok(r) => r,
-                Err(_) if attempt < 3 => continue,
-                Err(_) => bail!("连接 osu! API v2 失败，请稍后重试"),
-            };
-            let status = response.status();
-            if status == StatusCode::UNAUTHORIZED && !renewed && attempt < 3 {
-                self.token = None;
-                renewed = true;
-                continue;
-            }
-            if (status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS) && attempt < 3
-            {
-                if let Some(seconds) = response
-                    .headers()
-                    .get(header::RETRY_AFTER)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                {
-                    ensure!(seconds <= 120, "官网限流，请在 {seconds} 秒后重新检查");
-                    delay = delay.max(Duration::from_secs(seconds));
+            match self.get::<Page>("beatmapsets/search", &query) {
+                Ok(page) => {
+                    ensure!(
+                        page.error.as_deref().is_none_or(str::is_empty),
+                        "官网谱面搜索暂不可用，请稍后重试"
+                    );
+                    return Ok(page);
                 }
-                continue;
+                Err(e) if attempt < self.retries && crate::network::transient(&e) => {
+                    sleep_checked(stop, Duration::from_secs(1 << attempt))?;
+                }
+                Err(e) => return Err(e),
             }
-            ensure!(
-                status.is_success(),
-                "osu! API v2 返回 HTTP {}，请检查网络及 OAuth 配置",
-                status.as_u16()
-            );
-            let page = response
-                .json::<Page>()
-                .map_err(|_| anyhow::anyhow!("官网未返回有效的 v2 谱面列表"))?;
-            ensure!(
-                page.error.as_deref().is_none_or(str::is_empty),
-                "官网谱面搜索暂不可用，请稍后重试"
-            );
-            return Ok(page);
         }
         unreachable!()
     }

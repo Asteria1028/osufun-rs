@@ -171,7 +171,7 @@ pub struct Provider {
 }
 
 impl Provider {
-    pub fn fetch(&self, api: &crate::api::Sayo, song: &Song, cancel: &AtomicBool) -> Result<Sheet> {
+    pub fn fetch(&self, api: &crate::api::Api, song: &Song, cancel: &AtomicBool) -> Result<Sheet> {
         ensure!(
             !song.title.trim().is_empty()
                 && !song.artist.trim().is_empty()
@@ -195,7 +195,7 @@ impl Provider {
         }
         ensure!(!cancel.load(Ordering::Acquire), "已取消歌词请求");
         let response = api
-            .0
+            .client()
             .get("https://lrclib.net/api/get")
             .header(
                 USER_AGENT,
@@ -287,7 +287,7 @@ mod tests {
             seconds: 213,
         };
         let result =
-            Provider::default().fetch(&crate::api::Sayo::new()?, &song, &AtomicBool::new(false))?;
+            Provider::default().fetch(&crate::api::Api::new()?, &song, &AtomicBool::new(false))?;
         ensure!(
             matches!(result,Sheet::Synced(lines) if lines.len()>5),
             "missing synced lines"
