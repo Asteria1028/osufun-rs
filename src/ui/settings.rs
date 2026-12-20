@@ -444,8 +444,8 @@ impl Studio {
             (
                 I::Database,
                 "游戏曲库",
-                self.bulk.count.is_some(),
-                self.bulk.count.map_or_else(
+                self.bulk.count().is_some(),
+                self.bulk.count().map_or_else(
                     || {
                         if self.bulk.library_status.starts_with("正在") {
                             "正在检测…".into()
@@ -1328,7 +1328,7 @@ impl Studio {
             std::env::consts::ARCH,
             env.and_then(|e| e.version.as_deref()).unwrap_or("未识别"),
             env.and_then(|e| e.runtime.as_deref()).unwrap_or("未识别"),
-            if self.bulk.count.is_some() {
+            if self.bulk.count().is_some() {
                 "Realm v24"
             } else {
                 "未就绪"

@@ -256,6 +256,21 @@ fn status(map: &Set) -> Div {
         .child(div().size(px(5.)).rounded_full().bg(rgb(hex)))
         .child(strong(map.status(), 11., hex))
 }
+fn installed_badge(id: &'static str, sid: u32) -> impl IntoElement {
+    row()
+        .id((id, sid as usize))
+        .flex_shrink_0()
+        .h(px(22.))
+        .px(px(6.))
+        .gap(px(3.))
+        .rounded(px(6.))
+        .bg(rgba(0x0a2927ee))
+        .child(icon(I::CircleCheck, 13., MINT))
+        .child(strong("已入库", 11., MINT))
+        .tooltip(|w, cx| Tooltip::new("本机 osu!lazer 曲库中已有这个谱面集").build(w, cx))
+        .test_support()
+}
+
 fn loading(msg: impl Into<SharedString>) -> Div {
     row()
         .size_full()
@@ -398,7 +413,7 @@ impl Studio {
                 .test_support();
             rail = rail.child(entry);
         }
-        let count = self.bulk.count;
+        let count = self.bulk.count();
         let hint = self.bulk.library_status.clone();
         rail.child(space()).child(rule().mb(px(6.))).child(
             button("library-status")

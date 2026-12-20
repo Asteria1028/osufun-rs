@@ -177,6 +177,13 @@ impl Studio {
         })
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
+            if w.is_window_active()
+                && s.bulk.path.is_some()
+                && s.bulk.scan.is_none()
+                && !s.cleanup.writing
+            {
+                s.request_index(cx);
+            }
             if s.tab == Tab::Speed && !w.is_window_active() {
                 s.tap.unfocus();
                 cx.notify()
@@ -915,7 +922,7 @@ impl Studio {
                 if let Some(j) = self.library.transfer_job_mut(sid, &token) {
                     j.status = Status::Queued;
                 }
-                self.bulk.count = None;
+                self.bulk.installed = None;
                 self.bulk.library_status = error;
                 self.message("无法核对 lazer 曲库，已暂停队列，请检查数据目录", cx);
                 self.pump(cx);

@@ -237,7 +237,7 @@ impl Studio {
                             s.message("请先选择谱面", cx);
                             return;
                         }
-                        if s.library.settings.skip_installed && s.bulk.count.is_none() {
+                        if s.library.settings.skip_installed && s.bulk.count().is_none() {
                             s.settings_page(crate::studio::Section::Lazer, cx);
                             s.message("请先核对 lazer 数据目录，已保留所选谱面", cx);
                             return;
@@ -286,6 +286,7 @@ impl Studio {
 
     fn card(&self, map: &Set, height: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let sid = map.sid;
+        let installed = self.bulk.is_installed(sid);
         let selected = if self.selecting {
             self.selection.contains_key(&sid)
         } else {
@@ -311,7 +312,11 @@ impl Studio {
                     .absolute()
                     .top(px(10.))
                     .left(px(11.))
-                    .child(status(map)),
+                    .gap(px(5.))
+                    .child(status(map))
+                    .when(installed, |r| {
+                        r.child(installed_badge("card-installed", sid))
+                    }),
             )
             .child(
                 row()
@@ -397,6 +402,8 @@ impl Studio {
                                 if done { I::Check } else { I::Download },
                                 if done {
                                     "查看下载记录"
+                                } else if installed {
+                                    "已在曲库中，另存一份谱面包"
                                 } else {
                                     "快速下载"
                                 },

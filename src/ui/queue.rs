@@ -169,7 +169,7 @@ impl Studio {
                 action("batch-add", I::Plus, "加入下载队列", true)
                     .h(px(40.))
                     .on_click(cx.listener(|s, _, w, cx| {
-                        if s.library.settings.skip_installed && s.bulk.count.is_none() {
+                        if s.library.settings.skip_installed && s.bulk.count().is_none() {
                             s.settings_page(crate::studio::Section::Lazer, cx);
                             s.message("请先核对 lazer 数据目录", cx);
                             return;
@@ -444,7 +444,7 @@ impl Studio {
             .child(text(
                 self.bulk.library_status.clone(),
                 12.,
-                if self.bulk.count.is_some() {
+                if self.bulk.count().is_some() {
                     MINT
                 } else {
                     GOLD
@@ -518,7 +518,7 @@ impl Studio {
                     .child(icon(
                         I::Database,
                         16.,
-                        if self.bulk.count.is_some() {
+                        if self.bulk.count().is_some() {
                             MINT
                         } else {
                             GOLD

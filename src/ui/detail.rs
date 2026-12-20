@@ -134,7 +134,19 @@ impl Studio {
                                 move |w, cx| Tooltip::new(title.clone()).build(w, cx)
                             }),
                     )
-                    .child(text(map.artist.clone(), 14., INK).truncate())
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(
+                                text(map.artist.clone(), 14., INK)
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate(),
+                            )
+                            .when(self.bulk.is_installed(sid), |r| {
+                                r.child(installed_badge("detail-installed", sid))
+                            }),
+                    )
                     .child(
                         row()
                             .gap(px(6.))
@@ -158,7 +170,7 @@ impl Studio {
         let job = self.library.current_job(map.sid);
         let done = job.is_some_and(|j| j.status == Status::Done);
         let label = if job.is_some_and(|j| j.import == ImportState::InLibrary) {
-            "已入库"
+            "查看记录"
         } else if done {
             "已下载"
         } else if job.is_some_and(|j| j.active()) {

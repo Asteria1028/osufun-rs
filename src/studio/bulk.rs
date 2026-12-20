@@ -18,7 +18,9 @@ pub struct Bulk {
     pub kind: Package,
     pub path: Option<PathBuf>,
     pub library_status: String,
-    pub count: Option<usize>,
+    // Share the read-only snapshot with the scanner. Rendering never locks
+    // the index or opens client.realm.
+    pub(super) installed: Option<Arc<HashSet<u32>>>,
     pub summary: Option<String>,
     pub scan: Option<Arc<AtomicBool>>,
     pub index: Index,
@@ -64,7 +66,7 @@ impl Bulk {
             kind: library.kind,
             path: None,
             library_status: "正在检测曲库…".into(),
-            count: None,
+            installed: None,
             summary: None,
             scan: None,
             index: Index::default(),
@@ -73,6 +75,16 @@ impl Bulk {
             scan_id: 0,
         }
     }
+    pub fn count(&self) -> Option<usize> {
+        self.installed.as_ref().map(|ids| ids.len())
+    }
+
+    pub fn is_installed(&self, sid: u32) -> bool {
+        self.installed
+            .as_ref()
+            .is_some_and(|ids| ids.contains(&sid))
+    }
+
     pub fn stop(&mut self) {
         self.scan_id += 1;
         if let Some(cancel) = self.scan.take() {
@@ -119,32 +131,44 @@ impl Studio {
         self.check_environment(cx);
         self.invalidate_profile();
         self.bulk.epoch += 1;
-        self.bulk.count = None;
+        self.bulk.installed = None;
         self.bulk.path = None;
         self.bulk.library_status = "正在读取曲库…".into();
+        self.request_index(cx);
+        cx.notify();
+    }
+
+    // On returning from lazer, check for changes without resetting the
+    // current music, scores, selection, or scroll position.
+    pub(super) fn request_index(&self, cx: &mut Context<Self>) {
         let (location, index, epoch, tx) = (
             self.location(),
             self.bulk.index.clone(),
             self.bulk.epoch,
             self.tx.clone(),
         );
+        let previous = self.bulk.installed.clone();
         cx.background_executor()
             .spawn(async move {
                 let result = location.resolve().and_then(|root| {
                     let ids = index.load(&root)?;
                     Ok((root, ids))
                 });
+                if let (Some(old), Ok((_, ids))) = (&previous, &result)
+                    && Arc::ptr_eq(old, ids)
+                {
+                    return;
+                }
                 let _ = tx.try_send(Event::Bulk(BulkEvent::Indexed(epoch, result)));
             })
             .detach();
-        cx.notify();
     }
 
     fn update_library_index(&mut self, (root, ids): LibraryIndex) {
         self.bulk.path = Some(root);
-        self.bulk.count = Some(ids.len());
         self.bulk.library_status = format!("已识别 {} 个谱面集", ids.len());
         self.library.reconcile_imports(&ids);
+        self.bulk.installed = Some(ids);
     }
 
     // A successful launch only means that the game received the request.
@@ -346,7 +370,7 @@ impl Studio {
                 }
                 Err(e) => {
                     self.bulk.path = None;
-                    self.bulk.count = None;
+                    self.bulk.installed = None;
                     self.bulk.library_status = format!("{e:#}");
                 }
             },
@@ -387,10 +411,95 @@ impl Studio {
     }
 
     pub fn enqueue_batch(&mut self, maps: Vec<Set>, cx: &mut Context<Self>) {
-        if self.library.settings.skip_installed && self.bulk.count.is_none() {
+        if self.library.settings.skip_installed && self.bulk.count().is_none() {
             self.message("请先在设置 → osu!lazer 中核对数据目录", cx);
             return;
         }
         self.add_jobs(maps, true, cx);
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::{Arc, BulkEvent, Discovery, HashSet, Library, Set, Status, Studio, Tab};
+    use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
+
+    #[gpui_kit::test]
+    fn installed_badges_follow_the_active_library(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let temp = tempfile::tempdir().unwrap();
+        for (width, height) in [(930., 600.), (1420., 908.)] {
+            let mut view = None;
+            let handle = cx.open_window(size(px(width), px(height)), |window, cx| {
+                let mut lib = Library {
+                    data_dir: Some(temp.path().join("unavailable")),
+                    dir: temp.path().join("downloads"),
+                    ..Default::default()
+                };
+                lib.catalog.ignore_config = true;
+                lib.settings.skip_installed = false;
+                lib.settings.animations = false;
+                let mut first = Set::from_id(1234567);
+                first.approved = -2; // Longest status label, next to the new badge.
+                let second = Set::from_id(7654321);
+                lib.enqueue([second.clone()], false);
+                lib.jobs[0].status = Status::Done;
+                let content = cx.new(|cx| {
+                    let mut s = Studio::from_library(window, cx, Ok(lib), false);
+                    s.library.settings.onboarded = true;
+                    s.images.hidden = true; // Do not fetch covers in this test.
+                    s.tab = Tab::Discover;
+                    s.feed = Discovery::default();
+                    s.feed.items = vec![first.clone(), second];
+                    s.inspector_mut(Tab::Discover).selected = Some(first);
+                    s.bulk.epoch += 1;
+                    s
+                });
+                view = Some(content.clone());
+                Root::new(content, window, cx)
+            });
+            let view = view.unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                let first = ("card-installed", 1234567usize);
+                let second = ("card-installed", 7654321usize);
+                let detail = ("detail-installed", 1234567usize);
+                window.render_frame(cx);
+                assert!(window.try_find(first).is_none() && window.try_find(second).is_none());
+                let snapshot = |sid| (temp.path().to_owned(), Arc::new(HashSet::from([sid])));
+                view.update(cx, |s, cx| {
+                    s.bulk_event(BulkEvent::Indexed(s.bulk.epoch, Ok(snapshot(1234567))), cx);
+                });
+                window.render_frame(cx);
+                let badge = window.find(first);
+                assert!(badge.visible() && window.find(detail).visible());
+                assert!(
+                    badge.bounds().right()
+                        <= window.find(("card-sample", 1234567usize)).bounds().left()
+                );
+                assert!(window.try_find(second).is_none());
+                view.update(cx, |s, cx| {
+                    s.selecting = true;
+                    s.bulk.epoch += 1;
+                    s.bulk_event(BulkEvent::Indexed(s.bulk.epoch, Ok(snapshot(7654321))), cx);
+                    s.bulk_event(
+                        BulkEvent::Indexed(s.bulk.epoch - 1, Ok(snapshot(1234567))),
+                        cx,
+                    );
+                });
+                window.render_frame(cx);
+                assert!(window.try_find(first).is_none() && window.try_find(detail).is_none());
+                assert!(window.find(second).visible());
+                view.update(cx, |s, cx| {
+                    s.bulk_event(
+                        BulkEvent::Indexed(s.bulk.epoch, Err(anyhow::anyhow!("offline"))),
+                        cx,
+                    );
+                });
+                window.render_frame(cx);
+                assert!(window.try_find(second).is_none());
+                window.remove_window();
+            })
+            .unwrap();
+        }
     }
 }
