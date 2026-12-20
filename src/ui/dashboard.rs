@@ -357,6 +357,11 @@ impl Studio {
         } else {
             format!("{}  [{}]", p.beatmapset.title, p.beatmap.version)
         };
+        let title = if self.dashboard.best.is_some() {
+            format!("#{}  {title}", i + 1)
+        } else {
+            title
+        };
         let (source, source_color) = source_badge(p);
         let hint = if let Some(local) = &p.local {
             let owner = if local.owner.is_empty() {
@@ -447,50 +452,93 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Div {
         let d = &self.dashboard;
-        let visible: Vec<_> = info
-            .plays
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| !d.passed_only || p.passed)
-            .map(|(i, _)| i)
-            .collect();
-        let count = visible.len();
+        let best = d.best.is_some();
+        let visible = (!best && d.passed_only).then(|| {
+            d.plays()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.passed.then_some(i))
+                .collect::<Vec<_>>()
+        });
+        let count = visible.as_ref().map_or_else(|| d.plays().len(), Vec::len);
         let top = row()
             .gap(px(7.))
-            .child(strong("最近游玩", 15., INK))
-            .child(text(count.to_string(), 12., MUTED))
-            .when(d.source != Source::Web && self.library.settings.live, |r| {
-                let ok = d.local_issue.is_none();
-                let label = if ok { "自动刷新" } else { "重试中" };
-                let color = if ok { MINT } else { GOLD };
-                let hint = format!(
-                    "本机已读取 {} 条，每 {} 秒检查新成绩",
-                    d.local_count,
-                    self.library.settings.refresh_ms as f32 / 1000.
-                );
-                r.child(
-                    row()
-                        .id("local-monitor")
-                        .gap(px(5.))
-                        .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
-                        .when(width >= 286., |r| r.child(text(label, 11., color)))
-                        .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
-                )
-            })
-            .child(space())
             .child(
-                button("passed-filter")
+                button("profile-best")
+                    .h(px(29.))
                     .px(px(9.))
-                    .h(px(28.))
-                    .bg(rgb(if d.passed_only { SOFT } else { CARD }))
-                    .text_color(rgb(if d.passed_only { ACCENT } else { MUTED }))
-                    .child(if d.passed_only {
-                        "仅通过"
-                    } else {
-                        "含未通过"
+                    .gap(px(6.))
+                    .bg(rgb(if best { SOFT } else { CARD }))
+                    .child(icon(
+                        if best { I::Clock3 } else { I::TrendingUp },
+                        14.,
+                        ACCENT,
+                    ))
+                    .child(strong(
+                        if d.best_pending {
+                            "取消"
+                        } else if best {
+                            "最近"
+                        } else {
+                            "BP 100"
+                        },
+                        12.,
+                        ACCENT,
+                    ))
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(if best {
+                            "返回最近游玩"
+                        } else {
+                            "查看当前模式的官方最佳成绩，最多 100 条"
+                        })
+                        .build(w, cx)
                     })
-                    .on_click(cx.listener(|s, _, _, cx| s.toggle_passed(cx))),
-            );
+                    .on_click(cx.listener(|s, _, _, cx| s.toggle_best(cx)))
+                    .test_support(),
+            )
+            .child(strong(if best { "最佳" } else { "最近" }, 14., INK))
+            .child(text(count.to_string(), 12., MUTED))
+            .when(
+                !best && d.source != Source::Web && self.library.settings.live,
+                |r| {
+                    let ok = d.local_issue.is_none();
+                    let label = if ok { "自动刷新" } else { "重试中" };
+                    let color = if ok { MINT } else { GOLD };
+                    let hint = format!(
+                        "本机已读取 {} 条，每 {} 秒检查新成绩",
+                        d.local_count,
+                        self.library.settings.refresh_ms as f32 / 1000.
+                    );
+                    r.child(
+                        row()
+                            .id("local-monitor")
+                            .gap(px(5.))
+                            .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
+                            .when(width >= 334., |r| r.child(text(label, 11., color)))
+                            .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
+                    )
+                },
+            )
+            .child(space())
+            .when(best, |r| {
+                let min = d.plays().last().and_then(|p| p.pp).unwrap_or_default();
+                r.child(text(format!("#{count}  {min:.0} PP"), 12., ACCENT))
+            })
+            .when(!best, |r| {
+                r.child(
+                    button("passed-filter")
+                        .px(px(9.))
+                        .h(px(28.))
+                        .bg(rgb(if d.passed_only { SOFT } else { CARD }))
+                        .text_color(rgb(if d.passed_only { ACCENT } else { MUTED }))
+                        .child(if d.passed_only {
+                            "仅通过"
+                        } else {
+                            "含未通过"
+                        })
+                        .on_click(cx.listener(|s, _, _, cx| s.toggle_passed(cx))),
+                )
+            });
         let left = col()
             .w(px(width))
             .flex_shrink_0()
@@ -507,8 +555,11 @@ impl Studio {
             cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                 range
                     .filter_map(|row| {
-                        let &i = visible.get(row)?;
-                        let p = s.dashboard.overview.as_ref()?.plays.get(i)?;
+                        let i = match &visible {
+                            Some(indices) => *indices.get(row)?,
+                            None => row,
+                        };
+                        let p = s.dashboard.plays().get(i)?;
                         Some(s.play_item(i, p, cx))
                     })
                     .collect()
@@ -772,6 +823,17 @@ impl Studio {
                             .child(text(format!("{:.2} PP", a.pp), 12., INK)),
                     ),
             );
+        if self.library.settings.fc
+            && let Some(best) = &self.dashboard.best
+            && let Some(selected) = self.dashboard.selected
+            && let Some((rank, delta)) = crate::api::player::gain(best, selected, a.fc)
+        {
+            card=card.child(row().id("weighted-gain").rounded(px(8.)).bg(rgb(SOFT)).gap(px(5.)).px(px(9.)).py(px(6.))
+                .child(icon(I::TrendingUp,14.,MINT))
+                .child(text(format!("FC 后约 #{}",rank),12.,INK)).child(space())
+                .child(strong(format!("+{delta:.1} 加权 PP"),12.,MINT))
+                .tooltip(|w,cx|Tooltip::new("将本局替换成预估满连成绩后重新排序，只估算此列表的加权变化，不含奖励分。").build(w,cx)));
+        }
         if !a.parts.is_empty() {
             card = card.child(row().gap(px(5.)).children(a.parts.iter().enumerate().map(
                 |(i, (name, value))| {

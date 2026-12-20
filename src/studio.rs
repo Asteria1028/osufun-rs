@@ -6,6 +6,7 @@ pub(crate) use images::{Images, SizeClass};
 pub use music::{MusicPanel, Order};
 mod dashboard;
 mod discovery;
+mod player;
 mod settings;
 mod work;
 use crate::{
@@ -81,6 +82,8 @@ pub struct Inspector {
     pub detail: Option<Detail>,
     pub detail_error: Option<String>,
     pub difficulty: usize,
+    pub passes: Option<api::player::Passed>,
+    pub passes_pending: Option<u64>,
     pub scroll: ScrollHandle,
     pending: Option<u64>,
 }
@@ -105,6 +108,8 @@ pub struct Studio {
     detail_token: u64,
     list_work: Latest,
     detail_work: [Latest; 2],
+    best_work: Latest<1>,
+    popular_work: Latest<1>,
     preview_work: Latest,
     pub images: Images,
     pub selecting: bool,
@@ -294,6 +299,8 @@ impl Studio {
             detail_token: 0,
             list_work: Default::default(),
             detail_work: Default::default(),
+            best_work: Default::default(),
+            popular_work: Default::default(),
             preview_work: Default::default(),
             images,
             selecting: false,

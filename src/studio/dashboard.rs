@@ -11,6 +11,9 @@ pub struct Dashboard {
     pub mode: u8,
     pub account: String,
     pub overview: Option<Overview>,
+    pub best: Option<Vec<Play>>,
+    pub best_pending: bool,
+    pub(super) best_epoch: u64,
     pub source: Source,
     pub local_issue: Option<String>,
     pub local_count: usize,
@@ -51,6 +54,9 @@ impl Dashboard {
             mode: 0,
             account: String::new(),
             overview: None,
+            best: None,
+            best_pending: false,
+            best_epoch: 0,
             source: Source::Combined,
             local_issue: None,
             local_count: 0,
@@ -77,10 +83,16 @@ impl Dashboard {
             refreshed: None,
         }
     }
-    pub fn current(&self) -> Option<&Play> {
-        self.overview.as_ref()?.plays.get(self.selected?)
+    pub fn plays(&self) -> &[Play] {
+        self.best
+            .as_deref()
+            .or_else(|| self.overview.as_ref().map(|o| o.plays.as_slice()))
+            .unwrap_or_default()
     }
-    fn cancel_play(&mut self) {
+    pub fn current(&self) -> Option<&Play> {
+        self.plays().get(self.selected?)
+    }
+    pub(super) fn cancel_play(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.play_token += 1;
         self.selected = None;
@@ -116,6 +128,7 @@ impl Studio {
     }
 
     pub fn invalidate_profile(&mut self) {
+        self.invalidate_player_lookups();
         let d = &mut self.dashboard;
         d.watch = None;
         d.cancel_play();
@@ -131,6 +144,7 @@ impl Studio {
     }
 
     pub fn load_profile(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_player_lookups();
         let account = self.library.profile.clone();
         let monitor = self.library.settings.live;
         let loc = self.location();
@@ -409,6 +423,10 @@ impl Studio {
         d.local_count = d.local.len();
         let mut info = profile::compose(&d.account, d.source, d.remote.as_ref(), &d.local);
         info.plays.truncate(self.library.settings.recent);
+        if d.best.is_some() {
+            d.overview = Some(info);
+            return;
+        }
         let was_first = d
             .overview
             .as_ref()
@@ -460,7 +478,7 @@ impl Studio {
 
     pub fn select_play(&mut self, i: usize, cx: &mut Context<Self>) {
         let d = &mut self.dashboard;
-        let Some(play) = d.overview.as_ref().and_then(|ov| ov.plays.get(i)).cloned() else {
+        let Some(play) = d.plays().get(i).cloned() else {
             return;
         };
         d.cancel_play();

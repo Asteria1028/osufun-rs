@@ -241,7 +241,15 @@ impl Studio {
         let track = &self.music.tracks()[index];
         let current = self.music.current == Some(index);
         let playing = current && !self.music.paused;
-        let sid = if track.sid == 0 {
+        let plays = self
+            .music
+            .popular
+            .as_ref()
+            .and_then(|p| p.get(&track.sid))
+            .filter(|_| !queued);
+        let sid = if let Some(n) = plays {
+            format!("{n} 次")
+        } else if track.sid == 0 {
             "本地".to_owned()
         } else {
             format!("#{}", track.sid)
@@ -324,7 +332,15 @@ impl Studio {
                         )
                         .child(text(track.artist.clone(), 12.5, MUTED).truncate()),
                 )
-                .child(text(sid, 12., if current { ACCENT } else { FAINT }))
+                .child(text(
+                    sid,
+                    12.,
+                    if current || plays.is_some() {
+                        ACCENT
+                    } else {
+                        FAINT
+                    },
+                ))
                 .child(icon(
                     if playing { I::Pause } else { I::Play },
                     15.,
@@ -379,6 +395,8 @@ impl Studio {
         if count == 0 {
             let hint = if m.tracks().is_empty() {
                 "在 osu!lazer 中导入谱面后刷新曲库。"
+            } else if m.popular.is_some() {
+                "常玩记录中没有与本机曲库及筛选条件匹配的歌曲，点击常玩可返回。"
             } else {
                 "尝试其他关键词，或关闭收藏筛选。"
             };
@@ -500,6 +518,12 @@ impl Studio {
         } else {
             let info = if queued {
                 format!("当前队列  ·  {} 首", m.queued().len())
+            } else if m.popular.is_some() {
+                format!(
+                    "常玩{}  ·  {} 首",
+                    if m.favorites_only { "收藏" } else { "歌单" },
+                    m.rows.len()
+                )
             } else if m.favorites_only {
                 format!("我的收藏  ·  {} 首", m.rows.len())
             } else if m.rows.len() != m.tracks().len() {
@@ -523,6 +547,13 @@ impl Studio {
                         })
                         .when(!queued, |r| {
                             r.child(
+                                button("music-popular").h(px(28.)).px(px(9.)).gap(px(5.)).mr(px(5.))
+                                    .when(m.popular.is_some(),|r|r.bg(rgb(SOFT)))
+                                    .child(icon(I::Flame,14.,if m.popular.is_some(){ACCENT}else{MUTED}))
+                                    .child(text(if m.popular_pending{"取消"}else{"常玩"},12.,if m.popular.is_some(){ACCENT}else{MUTED}))
+                                    .tooltip(|w,cx|Tooltip::new("用官网前 100 个常玩难度生成本机歌单，同一谱面集次数合并。再次点击退出。").build(w,cx))
+                                    .on_click(cx.listener(|s,_,_,cx|s.toggle_popular(cx))).test_support()
+                            ).when(m.popular.is_none(),|r|r.child(
                                 button("music-sort")
                                     .px(px(9.))
                                     .h(px(28.))
@@ -552,7 +583,7 @@ impl Studio {
                                         s.filter_music(cx);
                                     }))
                                     .test_support(),
-                            )
+                            ))
                         }),
                 )
                 .child(self.songs(queued, cx))

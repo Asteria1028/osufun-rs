@@ -310,6 +310,13 @@ impl Studio {
         let Some(detail) = &self.inspector().detail else {
             return div();
         };
+        let passes = &self.inspector().passes;
+        let checked = detail
+            .bid_data
+            .iter()
+            .filter(|d| passes.as_ref().is_some_and(|p| p.contains(&d.bid)))
+            .count();
+        let loading = self.inspector().passes_pending.is_some();
         let entries = detail.bid_data.iter().enumerate().map(|(index, diff)| {
             let on = index == self.inspector().difficulty;
             let tooltip = format!(
@@ -347,6 +354,10 @@ impl Studio {
                         .flex_1()
                         .truncate(),
                 )
+                .when(
+                    passes.as_ref().is_some_and(|p| p.contains(&diff.bid)),
+                    |r| r.child(icon(I::Check, 15., MINT)),
+                )
                 .child(fade(("stars", index), self.star_badge(index, diff, false)))
                 .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
                 .on_click(cx.listener(move |s, _, w, cx| {
@@ -376,15 +387,38 @@ impl Studio {
                             .px(px(7.)),
                     )
                     .child(space())
-                    .child(text(
-                        if self.preview {
-                            "预览星级"
+                    .when(!self.preview, |r| {
+                        let label:String = if loading {
+                            "查询中…".into()
+                        } else if passes.is_some() {
+                            format!("已过 {checked}/{}", detail.bid_data.len())
                         } else {
-                            "星级 ↓"
-                        },
-                        12.,
-                        FAINT,
-                    )),
+                            "通过进度".into()
+                        };
+                        let color = if passes.is_some() { MINT } else { MUTED };
+                        let button = button("check-passes")
+                            .h(px(27.))
+                            .px(px(8.))
+                            .gap(px(4.))
+                            .bg(rgb(CARD))
+                            .child(icon(I::Check, 13., color))
+                            .child(text(label, 12., color))
+                            .tooltip(|w, cx| {
+                                Tooltip::new("查询当前账号的官网通过记录，含减难 Mods，排除转换谱。再次点击可刷新。").build(w,cx)
+                            })
+                            .on_click(cx.listener(|s, _, _, cx| s.check_passes(cx)))
+                            .test_support();
+                        r.when(passes.is_some() && checked < detail.bid_data.len(), |r| {
+                            r.child(
+                                tool("next-unpassed", I::Play, "预览当前模式下星级最低的未通过难度")
+                                    .size(px(26.))
+                                    .on_click(cx.listener(|s, _, _, cx| s.next_unpassed(cx)))
+                                    .test_support(),
+                            )
+                        })
+                        .child(button)
+                    })
+                    .when(self.preview, |r| r.child(text("预览星级", 12., FAINT))),
             )
             .child(
                 self.scroll_frame(

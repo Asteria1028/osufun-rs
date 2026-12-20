@@ -73,6 +73,9 @@ pub struct Music {
     pub list: UniformListScrollHandle,
     pub favorites_only: bool,
     pub newest_first: bool,
+    pub popular: Option<api::player::Popular>,
+    pub popular_pending: bool,
+    pub(super) popular_epoch: u64,
     pub scanning: bool,
     scanner: Latest<1>,
     pub error: Option<String>,
@@ -163,6 +166,9 @@ impl Music {
             list: UniformListScrollHandle::new(),
             favorites_only: false,
             newest_first: true,
+            popular: None,
+            popular_pending: false,
+            popular_epoch: 0,
             scanning: false,
             scanner: Default::default(),
             error: None,
@@ -268,6 +274,9 @@ impl Music {
         }
         self.cancel.store(true, Ordering::Relaxed);
         self.collection = None;
+        self.popular = None;
+        self.popular_pending = false;
+        self.popular_epoch += 1;
         self.poster = None;
         self.poster_token += 1;
         self.scanning = false;
@@ -389,8 +398,17 @@ impl Studio {
                 favorites
                     .as_ref()
                     .is_none_or(|set| set.contains(&track.sid))
+                    && music
+                        .popular
+                        .as_ref()
+                        .is_none_or(|p| p.contains_key(&track.sid))
                     && words.iter().all(|word| track.search.contains(word))
             }));
+            if let Some(counts) = &music.popular {
+                music
+                    .rows
+                    .sort_by_key(|&i| std::cmp::Reverse(counts[&library.tracks[i].sid]));
+            }
         }
         self.music.list = UniformListScrollHandle::new();
         self.prepare_poster(cx);
