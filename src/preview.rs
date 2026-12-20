@@ -1,7 +1,11 @@
+//! 谱面预览。[`Media`] 负责从本机曲库或压缩包读取资源，
+//! [`Player`] 管理播放时间与 Mods。画面由 [`crate::playfield`] 根据当前进度绘制。
+
+mod audio;
 pub mod ratings;
 use crate::api::Difficulty;
 use anyhow::{Context, Result, bail, ensure};
-use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use audio::{Audio, Position};
 use rosu_map::{
     Beatmap,
     section::{
@@ -12,13 +16,13 @@ use rosu_map::{
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{Cursor, Read},
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 use zip::ZipArchive;
 
@@ -238,7 +242,8 @@ impl Chart {
     }
 
     pub fn visible(&self, ms: f32, approach: f32) -> &[Note] {
-        // The running maximum keeps long sliders/holds visible across short overlaps.
+        // 物件按开始时间排序，结束时间却可能乱序，例如长滑条里穿插了短圆圈。
+        // 用截至当前物件的最晚结束时间做二分，避免跳过仍在显示的长物件。
         let begin = self.notes.partition_point(|n| n.latest_end < ms - 180.);
         let end = self.notes.partition_point(|n| n.start <= ms + approach);
         &self.notes[begin.min(end)..end]
@@ -462,44 +467,6 @@ impl Media {
     }
 }
 
-struct Audio {
-    sink: Sink,
-    _output: OutputStream,
-    position: Arc<AtomicU64>,
-}
-
-impl Audio {
-    fn open(bytes: AudioData, ms: f32, mods: Mods, muted: bool, playing: bool) -> Result<Self> {
-        let mut stream = OutputStreamBuilder::open_default_stream()?;
-        stream.log_on_drop(false);
-        let sink = Sink::connect_new(stream.mixer());
-        if !playing {
-            sink.pause();
-        }
-        sink.set_volume(if muted { 0. } else { 0.38 });
-        sink.set_speed(mods.speed());
-        let mut source = Decoder::try_from(Cursor::new(bytes))?.track_position();
-        if ms > 0. {
-            source
-                .try_seek(Duration::from_secs_f32(ms / 1000.))
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-        }
-        let position = Arc::new(AtomicU64::new(ms as u64));
-        let pos = position.clone();
-        // Measure source time before speed conversion. DT and HT then share the same timeline.
-        sink.append(
-            source.periodic_access(Duration::from_millis(5), move |src| {
-                pos.store(src.get_pos().as_millis() as u64, Ordering::Relaxed);
-            }),
-        );
-        Ok(Self {
-            sink,
-            _output: stream,
-            position,
-        })
-    }
-}
-
 pub struct Player {
     pub media: Media,
     pub mods: Mods,
@@ -526,42 +493,37 @@ impl Player {
     }
 
     pub fn has_audio(&self) -> bool {
-        self.audio.is_some()
+        self.audio.as_ref().is_some_and(Audio::available)
     }
     pub fn tick(&mut self) {
         if !self.playing {
             return;
         }
+        // 一帧可能只过了几毫秒，也可能刚从最小化恢复。按实际时间差推进，
+        // 再用音轨纠正较大的偏差。没有可用音频时，画面仍能按相同规则前进。
         let elapsed = self.last.elapsed().as_secs_f32() * 1000.;
         self.last = Instant::now();
-        self.position += elapsed * self.mods.speed();
-        if let Some(audio) = &self.audio
-            && !audio.sink.empty()
-        {
-            let clock = audio.position.load(Ordering::Relaxed) as f32;
-            if (clock - self.position).abs() > 40. {
-                self.position = clock
-            }
-        }
+        let predicted = self.position + elapsed * self.mods.speed();
+        self.position = match self.audio.as_ref().map(Audio::position) {
+            Some(Position::Preparing) => return,
+            Some(Position::Playing(clock)) if (clock - predicted).abs() > 40. => clock,
+            _ => predicted,
+        };
         if self.position >= self.media.chart.duration {
             self.position = self.media.chart.duration;
             self.playing = false;
-            if let Some(audio) = &self.audio {
-                audio.sink.pause();
-            }
+            self.sync_audio(None);
+        }
+    }
+    fn sync_audio(&mut self, seek: Option<f32>) {
+        if let Some(audio) = &mut self.audio {
+            audio.update(seek, self.playing, self.muted, self.mods);
         }
     }
     pub fn seek(&mut self, ms: f32) {
         self.position = ms.clamp(0., self.media.chart.duration);
-        if let Some(a) = &self.audio
-            && !a.sink.empty()
-            && a.sink
-                .try_seek(Duration::from_secs_f32(
-                    self.position / 1000. / self.mods.speed(),
-                ))
-                .is_ok()
-        {
-            a.position.store(self.position as u64, Ordering::Relaxed);
+        if self.has_audio() {
+            self.sync_audio(Some(self.position));
         } else {
             self.audio = self.media.audio.clone().and_then(|data| {
                 Audio::open(data, self.position, self.mods, self.muted, self.playing).ok()
@@ -575,31 +537,23 @@ impl Player {
         }
         self.playing = !self.playing;
         self.last = Instant::now();
-        if let Some(a) = &self.audio {
-            if self.playing {
-                a.sink.play()
-            } else {
-                a.sink.pause()
-            }
-        }
+        self.sync_audio(None);
     }
     pub fn set_mods(&mut self, mods: Mods) {
         self.mods = mods;
-        if let Some(a) = &self.audio {
-            a.sink.set_speed(mods.speed())
-        }
+        self.sync_audio(None);
     }
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
-        if let Some(a) = &self.audio {
-            a.sink.set_volume(if self.muted { 0. } else { 0.38 })
-        }
+        self.sync_audio(None);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rodio::{Decoder, Source};
+    use std::{io::Cursor, time::Duration};
     #[test]
     fn cancelled_preview_exits_before_reading_media() {
         let dir = tempfile::tempdir().unwrap();
@@ -675,11 +629,13 @@ SliderMultiplier:1
             if mode == 0 && std::env::var_os("OSUFUN_TEST_AUDIO").is_some() {
                 let stream = Audio::open(audio.clone(), 0., Mods::default(), true, true).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(4);
-                while stream.position.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+                while !matches!(stream.position(), Position::Playing(ms) if ms > 0.)
+                    && Instant::now() < deadline
+                {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 assert!(
-                    stream.position.load(Ordering::Relaxed) > 0,
+                    matches!(stream.position(), Position::Playing(ms) if ms > 0.),
                     "audio stream stalled"
                 );
                 println!("muted audio stream is advancing");
