@@ -72,7 +72,7 @@ impl Default for Scrolling {
         Self {
             smooth: true,
             speed_percent: 100,
-            duration_ms: 180,
+            duration_ms: 320,
             bounce: false,
         }
     }
