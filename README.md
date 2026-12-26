@@ -2,7 +2,7 @@
 
 osu!fun 是一款面向 osu!lazer 玩家的第三方桌面工具。开打前可以试听、带 Mods 预览谱面，打完后可以用本机成绩复盘 PP。想听歌时，右上角一键切换到音乐模式。
 
-**[下载正式版](https://github.com/Asteria1028/osufun-rs/releases/latest)**　·　[v0.12.0 更新内容](https://github.com/Asteria1028/osufun-rs/blob/main/docs/releases/v0.12.0.md)　·　[玩家指南](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
+**[下载正式版](https://github.com/Asteria1028/osufun-rs/releases/latest)**　·　[v0.12.1 更新内容](https://github.com/Asteria1028/osufun-rs/blob/main/docs/releases/v0.12.1.md)　·　[玩家指南](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
 
 | 平台 | 下载格式 | 运行环境 |
 | --- | --- | --- |
