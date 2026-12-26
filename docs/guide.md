@@ -1,6 +1,6 @@
 # osu!fun 玩家指南
 
-[返回项目首页](../README.md)　·　[简明使用说明](../osuFun-0.12.1-使用说明.txt)　·　[下载最新版本](https://github.com/Asteria1028/osufun-rs/releases/latest)
+[返回项目首页](../README.md)　·　[简明使用说明](../osuFun-0.12.2-使用说明.txt)　·　[下载最新版本](https://github.com/Asteria1028/osufun-rs/releases/latest)
 
 ## 安装与更新
 
@@ -143,7 +143,9 @@ Linux 发布包面向 x86_64，要求 glibc 2.35 及以上、OpenSSL 3 和支持
 | SS | 使用该谱面和 Mods 的满分判定及最大连击。FC、SS 均为假设值，不会写入账号 |
 | 未通过 | 标准模式按已判定物件数使用官方分段难度，其他模式使用 Rust 分段估算。FC 参考已有命中分布推算整图 |
 
-Windows 发布版内嵌轻量的 .NET 适配程序。使用官方计算器需要本机安装 osu!lazer 与 x64 .NET 10 运行时。适配程序在独立进程中仅处理谱面和数值判定，不启动游戏，也不访问游戏数据库。客户端组件或运行时不可用时，界面会标注「Rust 估算」。估算使用 [rosu-pp-gemini 5.0.4](https://docs.rs/rosu-pp-gemini/5.0.4/)，与当前官方规则可能存在差异。
+v0.12.2 已适配 [osu!lazer 2026.1223.1](https://github.com/ppy/osu/releases/tag/2026.1223.1-lazer) 的官方 PP 接口。客户端更新后，可在「设置中心 → osu!lazer」点击「测试计算」。只要接口和运行环境仍然兼容，osu!fun 就会直接使用更新后的规则集。同一局成绩的 PP 可能随官方算法调整而变化。
+
+使用官方计算器需要本机安装兼容的 osu!lazer 与 x64 .NET 10 运行时。适配程序在独立进程中仅处理谱面和数值判定，不启动游戏，也不访问游戏数据库。自动模式下，客户端组件或运行时不可用时，界面会标注「Rust 估算」。估算使用 [rosu-pp-gemini 5.0.4](https://docs.rs/rosu-pp-gemini/5.0.4/)，与当前官方规则可能存在差异。
 
 ## 自动导入 osu!lazer
 

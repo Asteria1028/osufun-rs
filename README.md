@@ -2,7 +2,7 @@
 
 osu!fun 是一款面向 osu!lazer 玩家的第三方桌面工具。开打前可以试听、带 Mods 预览谱面，打完后可以用本机成绩复盘 PP。想听歌时，右上角一键切换到音乐模式。
 
-**[下载正式版](https://github.com/Asteria1028/osufun-rs/releases/latest)**　·　[v0.12.1 更新内容](https://github.com/Asteria1028/osufun-rs/blob/main/docs/releases/v0.12.1.md)　·　[玩家指南](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
+**[下载正式版](https://github.com/Asteria1028/osufun-rs/releases/latest)**　·　[v0.12.2 更新内容](https://github.com/Asteria1028/osufun-rs/blob/main/docs/releases/v0.12.2.md)　·　[玩家指南](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
 
 | 平台 | 下载格式 | 运行环境 |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Linux 版已在 Ubuntu 22.04 和 Debian 12 上验证，支持将谱面自动导�
 ## 主要功能
 
 - **找图**　默认优先使用 Sayobot，也可接入 osu! 官方搜索。查看各难度的通过进度，带 Mods 预览还没通过的难度。
-- **听歌**　播放本机曲库，用常玩记录生成歌单，下次打开接着听。支持本地歌词，也能从网易云音乐、酷狗和 LRCLIB 找歌词。
+- **听歌**　播放本机曲库，用常玩记录生成歌单，下次打开接着听。支持双语歌词，可载入本地歌词，也能从网易云音乐、酷狗和 LRCLIB 找歌词。
 - **补图**　按模式和起始日期边查边下，中断后可以续扫。自动跳过已有谱面，支持自动导入。
 - **清理曲库**　找出所有难度都低于指定星级的谱面集，按占用空间、游玩记录等条件筛选。默认保留有成绩、在合集里或已收藏的谱面。
 - **复盘**　离线成绩也能计算 PP、FC 和 SS。查看 BP 100，估算满连后能增加多少加权 PP。
