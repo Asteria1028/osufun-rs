@@ -22,9 +22,10 @@ Linux 版已在 Ubuntu 22.04 和 Debian 12 上验证，支持将谱面自动导�
 - **补图**　按模式和起始日期边查边下，中断后可以续扫。自动跳过已有谱面，支持自动导入。
 - **清理曲库**　找出所有难度都低于指定星级的谱面集，按占用空间、游玩记录等条件筛选。默认保留有成绩、在合集里或已收藏的谱面。
 - **复盘**　离线成绩也能计算 PP、FC 和 SS。查看 BP 100，估算满连后能增加多少加权 PP。
+- **回放**　打开本机成绩或 `.osr`，逐帧核对判定和分数，循环回看失误。支持变速、皮肤、故事板、背景视频和打击音效。
 - **测手速**　对照 KPS 和稳定度曲线，看看从哪一秒开始掉速或乱拍。
 
-普通浏览、下载和本地播放无需登录。官方搜索、按日期补图、BP 100、通过进度和常玩歌单需要[配置 osu! API v2](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md#按上架日期补图)。官方 PP 计算和曲库清理需要兼容的 osu!lazer 客户端和 .NET 10 运行时。
+普通浏览、下载和本地播放无需登录。官方搜索、按日期补图、BP 100、通过进度和常玩歌单需要[配置 osu! API v2](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md#按上架日期补图)。使用游戏组件计算 PP、星级或回放分数，以及清理曲库，需要兼容的 osu!lazer 客户端和 .NET 10 运行时。缺少组件时仍可使用内置计算。
 
 ## 界面预览
 
@@ -40,7 +41,7 @@ Linux 版已在 Ubuntu 22.04 和 Debian 12 上验证，支持将谱面自动导�
 
 <sub>点击截图可查看原图。截图来自 Linux 版实际运行界面。BP 与歌单使用公开玩家记录，手速测试使用模拟按键，歌词为自写演示文本。</sub>
 
-osu!fun 使用 Rust 和 GPUI Kit 开发，由 GitHub Actions 构建 Windows 和 Linux 发行包。[构建与测试](https://github.com/Asteria1028/osufun-rs/blob/main/docs/development.md)　·　[发布流程](https://github.com/Asteria1028/osufun-rs/blob/main/docs/development.md#github-actions-发布)
+osu!fun 使用 Rust 和 GPUI Kit 开发。运行 `cargo run --locked` 可从源码启动，Windows 和 Linux 发行包由 [GitHub Actions](https://github.com/Asteria1028/osufun-rs/blob/main/.github/workflows/release.yml) 构建。
 
 [discover-linux]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/discover-linux.png
 [best]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/best.png

@@ -20,3 +20,9 @@ download_config.json
 library.json
 game.ini
 storage.ini
+
+# 个人学习笔记、开发记录和计划
+/docs/architecture.md
+/docs/development.md
+/docs/roadmap.md
+/docs/local/
