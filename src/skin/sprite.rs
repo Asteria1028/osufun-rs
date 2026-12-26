@@ -269,14 +269,14 @@ impl Transforms {
         image: &Arc<RenderImage>,
         bounds: Bounds<Pixels>,
         style: SpriteStyle,
-    ) {
-        // 保持皮肤粒子的原有分档。故事板单独限制每帧新变体的像素预算。
+    ) -> bool {
+        // 皮肤粒子的旋转和透明度按档复用；故事板仍保留细粒度的关键帧。
         let style = SpriteStyle {
             radians: (style.radians * (128. / TAU)).round() * (TAU / 128.),
             opacity: (style.opacity * 15.).round() / 15.,
             ..style
         };
-        self.paint_over(window, image, bounds, style, None);
+        self.paint_over(window, image, bounds, style, None)
     }
 
     pub(crate) fn begin_layer(&self, pixels: usize, variants: usize) {
@@ -290,30 +290,33 @@ impl Transforms {
         bounds: Bounds<Pixels>,
         style: SpriteStyle,
         backdrop: Option<u32>,
-    ) {
+    ) -> bool {
         // 皮肤常用 1×1 透明图隐藏元素。它们无需上传图集或生成旋转变体。
         if matches!(image.as_bytes(0), Some([_, _, _, 0])) {
-            return;
+            return true;
         }
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         if w <= 0. || h <= 0. || !w.is_finite() || !h.is_finite() {
-            return;
+            return true;
         }
         let factor = window.scale_factor();
         let mut key = Key::new(image, w * factor, h * factor, style);
         key.backdrop = backdrop;
         if key.alpha == 0 {
-            return;
+            return true;
         }
         let (texture, key) = if key.identity() {
             (image.clone(), key)
         } else if let Some(texture) = self.texture(window, image, key) {
             texture
         } else {
-            return;
+            // 只有预算不足才请求内置图形兜底，透明皮肤元素仍应保持隐藏。
+            return false;
         };
         let bounds = key.bounds(bounds);
-        let _ = window.paint_image(bounds, bounds, Corners::default(), texture, 0, false);
+        window
+            .paint_image(bounds, bounds, Corners::default(), texture, 0, false)
+            .is_ok()
     }
 
     fn texture(

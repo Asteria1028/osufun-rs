@@ -338,6 +338,20 @@ impl Skin {
         self.source_bytes + self.transforms.bytes()
     }
 
+    // 限制冷缓存时一帧内新生成的旋转、染色和透明度变体。
+    // 击打特效、拖尾不能耗尽分数栏和光标本身的绘制预算。
+    pub fn begin_objects(&self) {
+        self.transforms.begin_layer(2 * MIB, 128);
+    }
+
+    pub fn begin_hud(&self) {
+        self.transforms.begin_layer(512 * 1024, 64);
+    }
+
+    pub fn begin_cursor(&self) {
+        self.transforms.begin_layer(640 * 640, 2);
+    }
+
     pub fn release(&self, cx: &mut App) {
         self.transforms.release(cx);
         for sprite in self
@@ -393,11 +407,11 @@ impl Skin {
         center: Point<Pixels>,
         scale: f32,
         style: SpriteStyle,
-    ) {
+    ) -> bool {
         let dim = size(px(frame.width * scale), px(frame.height * scale));
         let origin = center - point(dim.width * 0.5, dim.height * 0.5);
         self.transforms
-            .paint(window, &frame.image, Bounds::new(origin, dim), style);
+            .paint(window, &frame.image, Bounds::new(origin, dim), style)
     }
 }
 

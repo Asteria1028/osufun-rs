@@ -55,6 +55,26 @@ struct Cue {
     story: bool,
 }
 
+// 同一采样帧的声音在混音前已全部入队。按开关和持续类型各保留最后一组声部，
+// 防止大量重合的采样在音频回调里反复挤出彼此，拖慢播放时钟。
+fn prepare_cues(cues: &mut Vec<Cue>) {
+    cues.sort_by_key(|c| c.start);
+    cues.reverse();
+    let mut last = None;
+    let mut counts = [0; 4];
+    cues.retain(|cue| {
+        if last != Some(cue.start) {
+            counts = [0; 4];
+            last = Some(cue.start);
+        }
+        let group = usize::from(cue.story) * 2 + usize::from(cue.until != 0);
+        counts[group] += 1;
+        counts[group] <= POLYPHONY
+    });
+    cues.reverse();
+    cues.shrink_to_fit();
+}
+
 #[derive(Default)]
 pub(super) struct Sounds {
     pcm: Vec<Vec<f32>>,
@@ -96,6 +116,7 @@ impl Sounds {
             cache: HashMap::new(),
             pcm: Vec::new(),
             budget: 8 * 1024 * 1024,
+            encoded_left: 96 * 1024 * 1024,
             skin,
             reader,
             cancel,
@@ -241,7 +262,7 @@ impl Sounds {
                 }
             }
         }
-        cues.sort_unstable_by_key(|c| c.start);
+        prepare_cues(&mut cues);
         let mut last = 0;
         let sustained = cues
             .iter()
@@ -276,6 +297,7 @@ struct Bank<'a, 'b> {
     cache: HashMap<String, Option<usize>>,
     pcm: Vec<Vec<f32>>,
     budget: usize,
+    encoded_left: usize,
     skin: Option<&'a Skin>,
     reader: &'a mut Reader<'b>,
     cancel: &'a AtomicBool,
@@ -320,7 +342,9 @@ impl Bank<'_, '_> {
         if let Some(&hit) = self.cache.get(&key) {
             return hit;
         }
-        if fallback.is_none() && (self.cache.len() >= 512 || self.budget == 0) {
+        if fallback.is_none()
+            && (self.cache.len() >= 512 || self.budget == 0 || self.encoded_left == 0)
+        {
             return None;
         }
         let data = if fallback.is_some() {
@@ -333,7 +357,16 @@ impl Bank<'_, '_> {
                         .iter()
                         .find_map(|ext| self.files.get(&format!("{name}.{ext}")))
                 })
-                .and_then(|path| self.reader.read(path, 4 * 1024 * 1024, self.cancel).ok())
+                .and_then(|path| {
+                    self.reader
+                        .read(
+                            path,
+                            self.encoded_left.min(4 * 1024 * 1024) as u64,
+                            self.cancel,
+                        )
+                        .ok()
+                })
+                .inspect(|bytes| self.encoded_left -= bytes.len())
                 .map(Arc::new)
         };
         let pcm = data
@@ -345,12 +378,25 @@ impl Bank<'_, '_> {
                     return None;
                 }
                 let limit = self.budget.min(HZ as usize * 12);
-                let mut pcm = mono(source).take(limit + 1).collect::<Vec<f32>>();
+                let mut pcm = Vec::new();
+                let mut source = mono(source);
+                while pcm.len() <= limit {
+                    if self.cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let count = (limit + 1 - pcm.len()).min(4096);
+                    let before = pcm.len();
+                    pcm.extend(source.by_ref().take(count));
+                    if pcm.len() - before < count {
+                        break;
+                    }
+                }
+                // 超长素材也消耗实际解码预算，避免对每个文件都重复解码 12 秒再丢弃。
+                self.budget = self.budget.saturating_sub(pcm.len());
                 if pcm.len() > limit || pcm.is_empty() {
                     return None;
                 }
                 pcm.shrink_to_fit();
-                self.budget -= pcm.len();
                 Some(pcm)
             })
             .or_else(|| fallback.map(|sound| percussion(name, sound)));
@@ -570,6 +616,39 @@ mod tests {
         let mut audio = mono(Packets(250 * 1152 * 2));
         assert_eq!(audio.next(), Some(0.5));
         assert!((audio.count() + 1).abs_diff(6 * HZ as usize) <= 1);
+    }
+
+    #[test]
+    fn simultaneous_cues_keep_latest_voices_without_starving_other_layers() {
+        let template = Cue {
+            start: 9,
+            sample: 0,
+            until: 0,
+            gain: 1.,
+            story: false,
+        };
+        let mut cues = vec![
+            Cue {
+                story: true,
+                ..template
+            },
+            Cue {
+                until: 700,
+                ..template
+            },
+        ];
+        cues.extend((0..5000).map(|sample| Cue { sample, ..template }));
+        cues.push(Cue {
+            start: 1,
+            ..template
+        });
+        prepare_cues(&mut cues);
+        assert_eq!(cues.len(), POLYPHONY + 3);
+        assert_eq!(cues[0].start, 1);
+        assert!(cues[1].story);
+        assert_eq!(cues[2].until, 700);
+        assert_eq!(cues[3].sample, 5000 - POLYPHONY);
+        assert_eq!(cues.last().unwrap().sample, 4999);
     }
 
     #[test]

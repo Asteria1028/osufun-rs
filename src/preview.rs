@@ -160,6 +160,7 @@ impl Note {
 
 pub struct Chart {
     pub notes: Vec<Note>,
+    block_ends: Vec<f32>,
     pub mode: u8,
     pub cs: f32,
     pub ar: f32,
@@ -169,6 +170,8 @@ pub struct Chart {
 }
 
 impl Chart {
+    const BLOCK: usize = 32;
+
     fn new(map: &mut Beatmap, replay_end: Option<f32>, cancel: &AtomicBool) -> Result<Self> {
         ensure!(!map.hit_objects.is_empty(), "该难度没有可播放的物件");
         ensure!(map.hit_objects.len() <= 250_000, "谱面物件过多，无法预览");
@@ -248,6 +251,15 @@ impl Chart {
         }
         Ok(Self {
             mode: map.mode as u8,
+            block_ends: notes
+                .chunks(Self::BLOCK)
+                .map(|chunk| {
+                    chunk
+                        .iter()
+                        .map(|n| n.end)
+                        .fold(f32::NEG_INFINITY, f32::max)
+                })
+                .collect(),
             cs: map.circle_size,
             ar: map.approach_rate,
             duration,
@@ -257,12 +269,29 @@ impl Chart {
         })
     }
 
-    pub fn visible(&self, ms: f32, approach: f32) -> &[Note] {
-        // 物件按开始时间排序，结束时间却可能乱序，例如长滑条里穿插了短圆圈。
-        // 用截至当前物件的最晚结束时间做二分，避免跳过仍在显示的长物件。
-        let begin = self.notes.partition_point(|n| n.latest_end < ms - 180.);
+    pub fn visible(
+        &self,
+        ms: f32,
+        approach: f32,
+    ) -> impl DoubleEndedIterator<Item = (usize, &Note)> {
+        // 用前缀最晚结束时间二分。长滑条或长按键跨越上千个短物件时，
+        // 再按块跳过已经结束的部分，原下标仍可直接查找回放判定。
+        let from = ms - 180.;
+        let begin = self.notes.partition_point(|n| n.latest_end < from);
         let end = self.notes.partition_point(|n| n.start <= ms + approach);
-        &self.notes[begin.min(end)..end]
+        self.notes[..end]
+            .chunks(Self::BLOCK)
+            .zip(&self.block_ends)
+            .enumerate()
+            .skip(begin / Self::BLOCK)
+            .filter(move |(_, (_, last))| **last >= from)
+            .flat_map(move |(block, (chunk, _))| {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, note)| note.end >= from)
+                    .map(move |(i, note)| (block * Self::BLOCK + i, note))
+            })
     }
 
     pub fn cursor(&self, ms: f32) -> Point2 {
@@ -727,7 +756,35 @@ SliderMultiplier:1
         assert_eq!(c.notes[0].end, 3000.);
         assert_eq!(c.notes[0].at(2000.), Point2(300., 100.));
         assert_eq!(c.notes[0].at(3000.), Point2(100., 100.));
-        assert_eq!(c.visible(2600., 800.)[0].start, 1000.);
+        assert_eq!(c.visible(2600., 800.).next().unwrap().1.start, 1000.);
+    }
+
+    #[test]
+    fn long_holds_do_not_keep_expired_objects_in_the_draw_list() {
+        let mut raw = String::from(
+            "osu file format v14\n[General]\nMode:3\n[HitObjects]\n64,192,1000,128,0,60000:0:0:0:0:\n",
+        );
+        for i in 1..=2000 {
+            raw.push_str(&format!("256,192,{},1,0\n", 1000 + 20 * i));
+        }
+        let c = Chart::new(&mut raw.parse().unwrap(), None, &AtomicBool::new(false)).unwrap();
+        for ms in [30_000., 1500., 59_000., 60_500.] {
+            let expected: Vec<_> = c
+                .notes
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, n)| n.end >= ms - 180. && n.start <= ms + 700.)
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(
+                c.visible(ms, 700.)
+                    .rev()
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     #[test]

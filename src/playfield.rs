@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 const COLORS: [u32; 5] = [0xff679f, 0x69d8ff, 0xb395ff, 0xffb560, 0x5fe2c0];
 const WHITE: u32 = 0xffffff;
+// 只限制极端重叠时的绘制工作量，判定和计分仍包含全部物件。
+const MAX_VISIBLE: usize = 512;
 
 pub fn field(chart: Arc<Chart>, ms: f32, mods: Mods) -> impl IntoElement {
     scene(chart, ms, mods, None)
@@ -233,8 +235,7 @@ impl Painter<'_> {
             return false;
         };
         let center = self.point(pos);
-        skin.paint(self.win, frame, center, scale * self.scale, style);
-        true
+        skin.paint(self.win, frame, center, scale * self.scale, style)
     }
 
     fn digits(&mut self, face: Typeface, text: &str, pos: P, scale: f32, opacity: f32) -> bool {
@@ -265,6 +266,9 @@ impl Painter<'_> {
     }
 
     fn standard(&mut self, chart: &Chart) {
+        if let Some(skin) = self.skin {
+            skin.begin_objects();
+        }
         let approach = self.mods.approach(chart.ar);
         let r = self.mods.radius(chart.cs);
         if let Some(rec) = self.recording
@@ -274,14 +278,11 @@ impl Painter<'_> {
             self.combo_milestone(skin, &rec.judgement);
         }
         // 延迟命中的圆圈可能超过预览原有的 180 ms 可见区间。
-        // 保持查找上界不变，从可见切片还原物件下标，包含同一时间出现的叠打。
+        // 保持查找上界不变，包含同一时间出现的叠打。
         let extra = if self.recording.is_some() { 400. } else { 0. };
         let start = self.ms - extra;
         let window = approach + extra;
-        let notes = chart.visible(start, window);
-        let first = chart.notes.partition_point(|n| n.start <= start + window) - notes.len();
-        for (offset, n) in notes.iter().enumerate().rev() {
-            let index = first + offset;
+        for (index, n) in chart.visible(start, window).rev().take(MAX_VISIBLE) {
             let left = n.start - self.ms;
             let fade = ((1. - left / approach) * 3.).clamp(0., 1.);
             let hit = self
@@ -365,6 +366,7 @@ impl Painter<'_> {
         if let Some(rec) = self.recording {
             self.effects(chart, &rec.judgement, r);
             if let Some(skin) = self.skin {
+                skin.begin_hud();
                 if rec.hud && skin.has_hud() {
                     skin.paint_hud(
                         self.win,
@@ -919,6 +921,7 @@ impl Painter<'_> {
         if let Some(skin) = self.skin
             && let Some(frame) = skin.frame("cursor", self.ms)
         {
+            skin.begin_cursor();
             let cfg = &skin.settings;
             let scale = if pressed && cfg.cursor_expand {
                 0.75
@@ -984,7 +987,7 @@ impl Painter<'_> {
             0.,
             color(WHITE, 0.88),
         );
-        for n in chart.visible(self.ms, view) {
+        for (_, n) in chart.visible(self.ms, view).take(MAX_VISIBLE) {
             let col = ((n.pos.0 / 512. * keys as f32) as usize).min(keys - 1);
             let col = if self.mods.mirror {
                 keys - 1 - col
@@ -1030,7 +1033,7 @@ impl Painter<'_> {
         self.rect(P(-64., 123.), 640., 115., 8., color(0x090913, 0.82));
         self.ring(P(x(20.), 180.), 38., 3., WHITE, 0.62);
         self.ring(P(x(20.), 180.), 29., 1., WHITE, 0.52);
-        for n in chart.visible(self.ms, view).iter().rev() {
+        for (_, n) in chart.visible(self.ms, view).rev().take(MAX_VISIBLE) {
             let progress = (n.start - self.ms) / view;
             let p = x(20. + progress.max(0.) * 556.);
             let a = self.fade(progress) * (1. - (self.ms - n.end) / 135.).clamp(0., 1.);
@@ -1059,7 +1062,7 @@ impl Painter<'_> {
     fn catch(&mut self, chart: &Chart) {
         let view = self.mods.approach(chart.ar);
         let radius = self.mods.radius(chart.cs) * 0.58;
-        for n in chart.visible(self.ms, view) {
+        for (_, n) in chart.visible(self.ms, view).take(MAX_VISIBLE) {
             let count = if n.spinner {
                 0
             } else {
