@@ -1,4 +1,5 @@
 use super::*;
+mod replay;
 use crate::studio::{Playback, PreviewState};
 use crate::{
     playfield,
@@ -62,6 +63,9 @@ fn timeline(player: &Player, cx: &mut Context<Playback>) -> Stateful<Div> {
 
 impl Render for Playback {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !window.is_visible() {
+            self.scrub = None;
+        }
         // 子实体自己续订播放帧。隐藏时停止请求，恢复后 tick 按音频时钟校准。
         let p = &mut self.player;
         if window.is_visible() {
@@ -69,6 +73,9 @@ impl Render for Playback {
             if p.playing {
                 window.request_animation_frame();
             }
+        }
+        if p.replay.is_some() {
+            return self.replay_view(window, cx);
         }
         let bg = p
             .media
@@ -276,6 +283,9 @@ impl Studio {
     }
 
     pub(super) fn viewer(&self, pane: f32, cx: &mut Context<Self>) -> Div {
+        if self.preview.is_replay() {
+            return self.recording_page(cx);
+        }
         let Some(map) = self.inspector().selected.as_ref() else {
             return div();
         };
@@ -372,5 +382,73 @@ impl Studio {
             .items_stretch()
             .child(left)
             .child(right)
+    }
+
+    fn recording_page(&self, cx: &mut Context<Self>) -> Div {
+        let page = col().flex_1().min_w_0().min_h_0();
+        match self.preview.state() {
+            PreviewState::Ready(view) => page.child(view.clone()),
+            PreviewState::Closed => page,
+            state => {
+                let back = button("recording-cancel")
+                    .px(px(12.))
+                    .child(icon(I::ArrowLeft, 16., INK))
+                    .child("返回")
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.close_preview(cx);
+                        cx.notify();
+                    }))
+                    .test_support();
+                let page = page
+                    .child(
+                        row()
+                            .h(px(58.))
+                            .px(px(16.))
+                            .gap(px(12.))
+                            .child(back)
+                            .child(divider())
+                            .child(strong("录像回放", 16., INK)),
+                    )
+                    .child(rule());
+                match state {
+                    PreviewState::Loading(text) => page.child(loading(text.clone()).flex_1()),
+                    PreviewState::Failed(error) => page.child(
+                        empty(I::Film, "回放未能打开", error)
+                            .flex_1()
+                            .child(
+                                row()
+                                    .mt(px(12.))
+                                    .gap(px(10.))
+                                    .child(
+                                        action(
+                                            "recording-file",
+                                            I::FolderOpen,
+                                            "打开其他回放",
+                                            true,
+                                        )
+                                        .on_click(
+                                            cx.listener(|s, _, _, cx| s.pick_replay(false, cx)),
+                                        )
+                                        .test_support(),
+                                    )
+                                    .child(
+                                        action("recording-map", I::Disc3, "选择原始谱面包", false)
+                                            .on_click(
+                                                cx.listener(|s, _, _, cx| s.pick_replay(true, cx)),
+                                            )
+                                            .test_support(),
+                                    ),
+                            )
+                            .child(text(
+                                "也可以同时拖入一个 .osr 和对应的 .osz 文件",
+                                12.,
+                                MUTED,
+                            )),
+                    ),
+                    _ => unreachable!(),
+                }
+            }
+        }
     }
 }

@@ -91,7 +91,22 @@ fn open_studio(cx: &mut App, bounds: Bounds<Pixels>, startup: studio::Startup) {
             window.set_window_title("osu!fun  ·  谱面浏览器");
             // 外层 cx 是应用上下文，cx.new 的闭包拿到 Context<Studio>。
             // 返回的 Entity<Studio> 是可跨帧持有的句柄，GPUI Kit 会为它包一层 Root。
-            cx.new(|cx| studio::Studio::new(window, cx, startup))
+            cx.new(|cx| {
+                let mut studio = studio::Studio::new(window, cx, startup);
+                // 允许用文件管理器的「打开方式」直接查看 .osr，不修改系统文件关联。
+                let paths = std::env::args_os()
+                    .skip(1)
+                    .take(3)
+                    .map(std::path::PathBuf::from)
+                    .collect::<Vec<_>>();
+                if paths.iter().any(|p| {
+                    p.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("osr"))
+                }) {
+                    studio.open_replay_files(&paths, cx);
+                }
+                studio
+            })
         },
     )
     // 开窗是异步任务。这里不等待窗口句柄，但要让任务继续执行并记录失败。

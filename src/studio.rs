@@ -217,6 +217,15 @@ impl Studio {
         })
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
+            if !w.is_window_active()
+                && let Some(view) = s.preview.playback()
+                && view.read(cx).scrub.is_some()
+            {
+                view.update(cx, |playback, cx| {
+                    playback.scrub = None;
+                    cx.notify();
+                });
+            }
             if w.is_window_active()
                 && s.bulk.path.is_some()
                 && s.bulk.scan.is_none()
@@ -268,10 +277,20 @@ impl Studio {
         images.hidden = !window.is_visible();
         cx.observe_window_visibility(window, |s, visibility, _, cx| {
             s.images.hidden = !visibility.is_visible();
+            if s.preview.is_replay()
+                && let Some(view) = s.preview.playback()
+            {
+                view.update(cx, |v, cx| {
+                    v.player.replay_visibility(!s.images.hidden);
+                    v.scrub = None;
+                    cx.notify();
+                });
+            }
             if s.images.hidden {
                 s.music.animate(false);
             }
             if s.images.hidden && s.library.settings.trim_hidden {
+                s.preview.release_replay_images(cx);
                 s.images.clear(cx);
             }
             // 隐藏和恢复时都要通知视图，才能撤下旧动画或按当前播放进度重新绘制。
@@ -280,6 +299,7 @@ impl Studio {
         .detach();
         cx.on_release(|s, cx| {
             s.bulk.stop();
+            s.preview.release_replay_images(cx);
             s.images.clear(cx);
             // 此时不能再依赖定时器。交付尚未写入的修改，再等唯一的写入线程退出。
             if s.capture_music() {

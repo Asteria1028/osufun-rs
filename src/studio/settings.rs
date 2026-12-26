@@ -420,6 +420,7 @@ impl Studio {
                                 report.skipped
                             ));
                             if !report.art.is_empty() {
+                                s.preview.release_replay_images(cx);
                                 s.images.clear(cx);
                                 if s.dashboard
                                     .avatar

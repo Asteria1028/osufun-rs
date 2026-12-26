@@ -67,6 +67,9 @@ fn source_badge(p: &Play) -> (&'static str, u32) {
 impl Studio {
     fn profile_toolbar(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
         let d = &self.dashboard;
+        let can_open = !self.library.settings.shortcuts[..crate::preferences::NAV_KEYS]
+            .iter()
+            .any(|key| key == "o");
         row()
             .flex_shrink_0()
             .gap(px(if narrow { 5. } else { 8. }))
@@ -143,7 +146,7 @@ impl Studio {
                     .bg(rgb(CARD))
                     .px(px(10.))
                     .h(px(36.))
-                    .w(px(if narrow { 165. } else { 212. }))
+                    .w(px(if narrow { 146. } else { 184. }))
                     .gap(px(5.))
                     .child(icon(I::UserRound, 15., FAINT))
                     .child(
@@ -180,6 +183,27 @@ impl Studio {
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus, cx);
                         s.load_profile(cx)
+                    }))
+                    .test_support(),
+            )
+            .child(
+                button("import-replay")
+                    .bg(rgb(CARD))
+                    .px(px(if narrow { 8. } else { 10. }))
+                    .gap(px(5.))
+                    .when(!narrow, |b| b.child(icon(I::FolderOpen, 15., ACCENT)))
+                    .child(strong(".osr", 13., ACCENT))
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(if can_open {
+                            "打开回放文件 · Ctrl O，也可直接拖入 .osr"
+                        } else {
+                            "打开回放文件，也可直接拖入 .osr"
+                        })
+                        .build(w, cx)
+                    })
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.pick_replay(false, cx);
                     }))
                     .test_support(),
             )
@@ -1090,7 +1114,24 @@ impl Studio {
                 size,
             ))
             .child(divider().h(px(32.)))
-            .child(metric("连击 / 最大", combo, INK, size));
+            .child(metric("连击 / 最大", combo, INK, size))
+            .when(
+                p.ruleset_id == 0 && p.local.as_ref().is_some_and(|l| l.has_replay()),
+                |r| {
+                    r.child(
+                        action("watch-replay", I::Play, "观看回放", true)
+                            .px(px(if small { 9. } else { 14. }))
+                            .tooltip(|w, cx| {
+                                Tooltip::new("读取本机原始回放和对应版本的谱面").build(w, cx)
+                            })
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus, cx);
+                                s.watch_score(cx);
+                            }))
+                            .test_support(),
+                    )
+                },
+            );
         let main = col()
             .flex_shrink_0()
             .gap(px(12.))

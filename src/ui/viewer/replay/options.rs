@@ -1,0 +1,440 @@
+//! 右侧面板复用原有统计栏宽度，切换时不改变画布和时间轴尺寸。
+use super::*;
+use crate::preferences::{ReplayOptions, ReplaySkin};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Copy)]
+enum Switch {
+    SkinHud,
+    Sounds,
+    Story,
+    Video,
+}
+
+impl Playback {
+    fn update_options(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ReplayOptions)) {
+        let Some(track) = self.player.replay.as_mut() else {
+            return;
+        };
+        let had_video = track.options.video_visible();
+        let was_active = track.options.storyboard;
+        change(&mut track.options);
+        track.sync_effects();
+        if had_video
+            && !track.options.video_visible()
+            && let Some(video) = &track.video
+        {
+            video.release(cx);
+        }
+        let options = track.options.clone();
+        if was_active != options.storyboard {
+            self.refresh_storyboard(cx);
+        }
+        let _ = self.owner.update(cx, |owner, cx| {
+            owner.library.settings.replay = options;
+            owner.save(cx);
+        });
+        cx.notify();
+    }
+
+    // 视频和音效有自己的播放状态。只重新读取贴图，避免开关故事板时重启回放。
+    fn refresh_storyboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.story_loading.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        let Some(track) = self.player.replay.as_mut() else {
+            return;
+        };
+        let Some(story) = track.storyboard.as_ref().filter(|s| s.has_sprites()) else {
+            return;
+        };
+        let unloaded = story.without_images();
+        if !track.options.storyboard {
+            story.release(cx);
+            track.storyboard = Some(Arc::new(unloaded));
+            return;
+        }
+        track.story_warning = None;
+        let source = self.player.media.archive.clone();
+        let skin = track.skin.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.story_loading = Some(cancel.clone());
+        cx.spawn(async move |view, cx| {
+            let flag = cancel.clone();
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    if flag.load(Ordering::Acquire) {
+                        anyhow::bail!("已取消");
+                    }
+                    unloaded.load_images(&mut source.open()?, skin.as_deref(), &flag)
+                })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                // 即使旧任务恰好已解码完毕，也不能覆盖随后的开关操作。
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                s.story_loading = None;
+                let Some(track) = s.player.replay.as_mut() else {
+                    return;
+                };
+                match loaded {
+                    Ok(story) => {
+                        track.story_warning = story.warning();
+                        track.storyboard = Some(Arc::new(story));
+                    }
+                    Err(_) => {
+                        track.story_warning = Some("无法读取故事板贴图，请检查谱面文件".into())
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn options_panel(
+        &self,
+        track: &ReplayTrack,
+        pane: f32,
+        short: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let skin_name = track
+            .skin
+            .as_ref()
+            .map_or_else(|| "默认皮肤".to_owned(), |skin| skin.name.clone());
+        let detail = track.skin.as_ref().map_or_else(
+            || "使用内置图形与合成打击声".into(),
+            |skin| {
+                format!(
+                    "{}  ·  {:.1} MiB",
+                    skin.name,
+                    skin.bytes() as f32 / 1048576.
+                )
+            },
+        );
+        let presets = [
+            ("replay-native", "默认皮肤", I::Palette, ReplaySkin::Native),
+            (
+                "replay-lazer",
+                "跟随 osu!lazer",
+                I::Settings,
+                ReplaySkin::Lazer,
+            ),
+        ]
+        .into_iter()
+        .map(|(id, label, i, source)| {
+            let owner = self.owner.clone();
+            let selected = track.options.skin == source;
+            button(id)
+                .w_full()
+                .px(px(12.))
+                .h(px(if short { 31. } else { 35. }))
+                .bg(rgb(if selected { SOFT } else { RAISED }))
+                .child(icon(i, 16., if selected { ACCENT } else { MUTED }))
+                .child(label)
+                .child(space())
+                .when(selected, |b| b.child(icon(I::Check, 16., ACCENT)))
+                .on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |s, cx| s.apply_skin(source.clone(), cx));
+                })
+                .test_support()
+        });
+        let pickers = [
+            ("replay-osk", "打开 .osk", false),
+            ("replay-folder", "皮肤目录", true),
+        ]
+        .into_iter()
+        .map(|(id, label, folder)| {
+            let owner = self.owner.clone();
+            action(id, I::FolderOpen, label, false)
+                .px(px(6.))
+                .flex_1()
+                .min_w_0()
+                .h(px(if short { 31. } else { 35. }))
+                .on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |s, cx| s.pick_skin(folder, cx));
+                })
+                .test_support()
+        });
+
+        let has_hud = track.skin.as_ref().is_some_and(|s| s.has_hud());
+        let hud_caption = if !has_hud {
+            "无布局文件"
+        } else if track.options.skin_hud {
+            "使用皮肤布局"
+        } else {
+            "紧凑布局"
+        };
+        let story_caption = if self.story_loading.is_some() {
+            "正在读取贴图…"
+        } else if track
+            .storyboard
+            .as_ref()
+            .is_some_and(|s| s.has_sprites() || !s.samples().is_empty())
+        {
+            "含本机资源"
+        } else {
+            "此图无故事板"
+        };
+        let toggles = [
+            (
+                "replay-hud",
+                "皮肤 HUD",
+                track.options.skin_hud,
+                Switch::SkinHud,
+                hud_caption.into(),
+            ),
+            (
+                "replay-sounds",
+                "打击音效",
+                track.options.hits,
+                Switch::Sounds,
+                format!("{} 次采样", track.sound_count()),
+            ),
+            (
+                "replay-story",
+                "故事板",
+                track.options.storyboard,
+                Switch::Story,
+                story_caption.into(),
+            ),
+            (
+                "replay-video",
+                "背景视频",
+                track.options.video,
+                Switch::Video,
+                match &track.video {
+                    None => "此图无视频",
+                    Some(v) if v.error().is_some() => "静态背景",
+                    Some(_) => "本机视频",
+                }
+                .into(),
+            ),
+        ]
+        .into_iter()
+        .map(|(id, label, on, setting, caption)| {
+            button(id)
+                .px(px(10.))
+                .w_full()
+                .h(px(if short { 32. } else { 39. }))
+                .bg(rgb(RAISED))
+                .child(label)
+                .child(space())
+                .child(text(caption, 11., MUTED))
+                .child(
+                    div()
+                        .w(px(32.))
+                        .h(px(18.))
+                        .rounded_full()
+                        .p(px(3.))
+                        .flex()
+                        .when(on, |v| v.justify_end())
+                        .bg(rgb(if on { MINT } else { FAINT }))
+                        .child(div().rounded_full().size(px(12.)).bg(rgb(BG))),
+                )
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.update_options(cx, |opt| match setting {
+                        Switch::SkinHud => opt.skin_hud = !on,
+                        Switch::Sounds => opt.hits = !on,
+                        Switch::Story => opt.storyboard = !on,
+                        Switch::Video => opt.video = !on,
+                    });
+                }))
+                .test_support()
+        });
+        let dim = [
+            ("自动", None),
+            ("0%", Some(0)),
+            ("40%", Some(40)),
+            ("70%", Some(70)),
+            ("100%", Some(100)),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, value))| {
+            let selected = track.options.dim == value;
+            button(("replay-dim", i))
+                .flex_1()
+                .min_w_0()
+                .h(px(28.))
+                .child(motion::selection(selected, SOFT))
+                .child(strong(name, 12., if selected { ACCENT } else { MUTED }))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.update_options(cx, |o| o.dim = value)
+                }))
+                .test_support()
+        });
+        col()
+            .w(px(pane))
+            .flex_shrink_0()
+            .min_h_0()
+            .p(px(if short { 11. } else { 17. }))
+            .gap(px(if short { 5. } else { 11. }))
+            .bg(rgb(PANEL))
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .child(
+                row()
+                    .child(caption(I::SlidersHorizontal, "回放设置"))
+                    .child(space())
+                    .child(
+                        button("replay-stats-back")
+                            .px(px(8.))
+                            .child(icon(I::ChartLine, 15., ACCENT))
+                            .child(strong("查看统计", 12., ACCENT))
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus, cx);
+                                s.options_open = false;
+                                cx.notify()
+                            }))
+                            .test_support(),
+                    ),
+            )
+            .child(rule())
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(text("当前皮肤", 12., MUTED).flex_shrink_0())
+                    .child(strong(skin_name, 14., INK).truncate().min_w_0().flex_1())
+                    .id("skin-active")
+                    .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
+                    .test_support(),
+            )
+            .children(presets)
+            .child(row().gap(px(7.)).children(pickers))
+            .child(rule())
+            .children(toggles)
+            .child(
+                col()
+                    .gap(px(5.))
+                    .id("replay-dimming")
+                    .child(text("背景暗化", 12., MUTED))
+                    .child(row().rounded(px(9.)).bg(rgb(BG)).p(px(2.)).children(dim))
+                    .test_support(),
+            )
+            .when(!short, |el| {
+                el.child(text(
+                    "设置会自动保存。也可以直接拖入 .osk 更换皮肤。",
+                    12.,
+                    MUTED,
+                ))
+            })
+    }
+
+    pub(super) fn mistake_controls(
+        &self,
+        track: &ReplayTrack,
+        ms: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let judges = &track.judgements;
+        let jump = |forward: bool| {
+            let enabled = judges.next_mistake(ms, forward).is_some();
+            let btn = if forward {
+                tool("replay-mistake-next", I::ChevronRight, "下一处失误")
+            } else {
+                tool("replay-mistake-prev", I::ChevronLeft, "上一处失误")
+            };
+            btn.size(px(26.))
+                .when(!enabled, |b| b.opacity(0.4))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    w.focus(&s.focus, cx);
+                    if enabled {
+                        s.scrub = None;
+                        s.player.jump_mistake(forward);
+                        cx.notify();
+                    }
+                }))
+                .test_support()
+        };
+        let count = judges
+            .mistakes()
+            .partition_point(|&i| judges.events[i].ms <= ms);
+        let mut hint = "包含 Miss 和滑条漏点。点击箭头定位，点击金色标记循环回看".to_owned();
+        if self.replay_key_available("j", cx) && self.replay_key_available("k", cx) {
+            hint.push_str("  ·  J / K");
+        }
+        let mistake = count
+            .checked_sub(1)
+            .map(|index| (index, &judges.events[judges.mistakes()[index]]));
+        let idx = judges.events.partition_point(|e| e.ms <= ms);
+        let timing = idx
+            .checked_sub(1)
+            .and_then(|i| judges.events.get(i))
+            .and_then(|e| {
+                let offset = e.offset_ms?;
+                let diff = track.data.real_ms(e.ms) - track.data.real_ms(e.ms - offset);
+                Some(format!("{diff:+.0} ms"))
+            });
+        row()
+            .absolute()
+            .bottom(px(34.))
+            .left(px(13.))
+            .px(px(4.))
+            .gap(px(4.))
+            .rounded(px(8.))
+            .bg(rgba(0x090b18cd))
+            .id("replay-mistakes")
+            .child(jump(false))
+            .child(strong(
+                format!("失误  {count} / {}", judges.mistakes().len()),
+                12.,
+                GOLD,
+            ))
+            .child(jump(true))
+            .when_some(mistake, |r, (index, event)| {
+                use crate::preview::recording::judgement::Part;
+                let part = match event.part {
+                    Part::Circle => "圆圈",
+                    Part::Head => "滑条头",
+                    Part::Tick => "滑条刻度",
+                    Part::Repeat(_) => "折返",
+                    Part::Tail => "滑条尾",
+                    Part::Slider => "滑条",
+                    Part::Spinner => "转盘",
+                };
+                let label = format!(
+                    "{}  ·  第 {} 个物件  ·  {part}\n从失误前 3 秒开始循环，可在右栏清除",
+                    timestamp(event.ms),
+                    event.object + 1
+                );
+                let focused = ms == event.ms;
+                r.child(divider()).child(
+                    button("replay-review")
+                        .h(px(26.))
+                        .gap(px(5.))
+                        .px(px(6.))
+                        .child(icon(I::Repeat, 14., MINT))
+                        .child(strong(
+                            if focused {
+                                format!("回看 · {part}")
+                            } else {
+                                "回看".into()
+                            },
+                            12.,
+                            MINT,
+                        ))
+                        .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            w.focus(&s.focus, cx);
+                            s.scrub = None;
+                            s.player.review_mistake(index);
+                            cx.notify();
+                        }))
+                        .test_support(),
+                )
+            })
+            .when_some(timing, |r, delta| {
+                r.child(divider()).child(text(delta, 12., INK).pr(px(5.)))
+            })
+            .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+            .test_support()
+    }
+}

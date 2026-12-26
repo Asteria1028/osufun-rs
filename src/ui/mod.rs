@@ -740,6 +740,7 @@ impl Render for Studio {
             .line_height(px(20.))
             .text_color(rgb(INK))
             .track_focus(&self.focus)
+            .on_drop(cx.listener(Self::drop_replay))
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(Self::on_key_up))
             .child(self.header(viewport, cx))

@@ -1,6 +1,7 @@
 //! 一次只允许一个预览会话。加载、播放和失败互斥，切换难度时只替换当前会话。
 //! 播放画布和时间轴属于独立的 GPUI 实体，窗口只协调选曲、资源获取和星级计算。
 
+mod replay;
 use super::{Event, Studio, work::Latest};
 use crate::{
     download::{Job, Package, Status, cache_dir},
@@ -24,8 +25,20 @@ pub(super) enum PreviewEvent {
 /// 只弱引用父窗口，以免形成 Studio → Playback → Studio 的所有权环。
 pub(crate) struct Playback {
     pub player: Player,
+    pub(crate) story_loading: Option<Arc<AtomicBool>>,
+    pub(crate) options_open: bool,
+    /// 鼠标拖动中的回放预览时刻，松手或执行键盘命令时才提交到音频线程。
+    pub(crate) scrub: Option<f32>,
     pub owner: WeakEntity<Studio>,
     pub focus: FocusHandle,
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.story_loading.take() {
+            cancel.store(true, Ordering::Release);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -40,6 +53,7 @@ pub(crate) enum PreviewState {
 #[derive(Default)]
 pub(crate) struct Preview {
     state: PreviewState,
+    recording: Option<replay::Request>,
     token: u64,
     cancel: Arc<AtomicBool>,
     rating_cancel: Arc<AtomicBool>,
@@ -50,6 +64,9 @@ pub(crate) struct Preview {
 }
 
 impl Preview {
+    pub fn is_replay(&self) -> bool {
+        self.recording.is_some()
+    }
     pub fn is_open(&self) -> bool {
         !matches!(self.state, PreviewState::Closed)
     }
@@ -72,17 +89,40 @@ impl Preview {
         self.cancel.store(true, Ordering::Relaxed);
         self.rating_cancel.store(true, Ordering::Relaxed);
     }
-    fn stop(&mut self, cx: &App) {
+    pub(super) fn release_replay_images(&self, cx: &mut App) {
+        if let Some(track) = self
+            .playback()
+            .and_then(|view| view.read(cx).player.replay.as_ref())
+        {
+            let (skin, story, video) = (
+                track.skin.clone(),
+                track.storyboard.clone(),
+                track.video.clone(),
+            );
+            if let Some(video) = video {
+                video.release(cx);
+            }
+            if let Some(skin) = skin {
+                skin.release(cx);
+            }
+            if let Some(story) = story {
+                story.release(cx);
+            }
+        }
+    }
+    fn stop(&mut self, cx: &mut App) {
+        self.release_replay_images(cx);
         self.cancel();
         // 已发出的消息不会因为设置取消标记而消失，递增序号让这些消息失效。
         self.token += 1;
         if let Some(view) = self.playback() {
             self.muted = view.read(cx).player.muted;
         }
+        self.recording = None;
         self.state = PreviewState::Closed;
     }
 
-    fn begin(&mut self, cx: &App) {
+    fn begin(&mut self, cx: &mut App) {
         self.stop(cx);
         self.cancel = Default::default();
         self.state = PreviewState::Loading("正在读取谱面与音频…".into());
@@ -166,6 +206,9 @@ impl Studio {
         let focus = self.focus.clone();
         self.preview.state = PreviewState::Ready(cx.new(|_| Playback {
             player,
+            story_loading: None,
+            options_open: false,
+            scrub: None,
             owner,
             focus,
         }));
@@ -205,7 +248,7 @@ impl Studio {
         self.set_mods(mods, cx);
     }
     pub fn set_mods(&mut self, mods: Mods, cx: &mut Context<Self>) {
-        if self.preview.mods == mods {
+        if self.preview.is_replay() || self.preview.mods == mods {
             return;
         }
         self.preview.mods = mods;

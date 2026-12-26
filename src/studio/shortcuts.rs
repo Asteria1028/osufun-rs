@@ -29,7 +29,7 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
-        if self.tab == Tab::Welcome {
+        if self.tab == Tab::Welcome && !self.preview.is_open() {
             if !ev.is_held && matches!(key, "escape" | "enter") {
                 self.finish_guide(cx)
             }
@@ -68,7 +68,19 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
-        if self.tab == Tab::Speed && self.focus.is_focused(win) {
+        if (self.tab == Tab::Profile || self.preview.is_replay())
+            && mods.control
+            && !mods.shift
+            && !mods.alt
+            && key == "o"
+            && !ev.is_held
+        {
+            win.focus(&self.focus, cx);
+            self.pick_replay(false, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.tab == Tab::Speed && !self.preview.is_open() && self.focus.is_focused(win) {
             let mods = ev.keystroke.modifiers;
             if mods.control || mods.alt || mods.platform || ev.is_held {
                 return;
@@ -97,25 +109,42 @@ impl Studio {
             cx.stop_propagation();
         } else if self.preview.is_open() {
             if key == "escape" {
+                win.focus(&self.focus, cx);
                 self.close_preview(cx);
             } else if let Some(view) = self.preview.playback() {
-                let Some(key) = self.library.settings.shortcuts[crate::preferences::NAV_KEYS..]
-                    .iter()
-                    .position(|k| k == key)
-                else {
+                if mods.control || mods.alt || mods.platform || !self.focus.is_focused(win) {
                     return;
-                };
+                }
+                let action = self.library.settings.shortcuts[crate::preferences::NAV_KEYS..]
+                    .iter()
+                    .position(|k| k == key);
+                if action.is_none()
+                    && !(self.preview.is_replay()
+                        && matches!(key, "," | "." | "[" | "]" | "j" | "k"))
+                {
+                    return;
+                }
                 view.update(cx, |v, cx| {
+                    if let Some(ms) = v.scrub.take() {
+                        v.player.seek(ms);
+                    }
                     let p = &mut v.player;
-                    match key {
-                        0 => p.toggle_play(),
-                        1 => p.seek(p.position - 5000.),
-                        2 => p.seek(p.position + 5000.),
-                        3 => p.toggle_mute(),
+                    match action {
+                        Some(0) if !ev.is_held => p.toggle_play(),
+                        Some(1) => p.seek(p.position - 5000.),
+                        Some(2) => p.seek(p.position + 5000.),
+                        Some(3) if !ev.is_held => p.toggle_mute(),
+                        None if key == "j" || key == "k" => p.jump_mistake(key == "k"),
+                        None if key == "," => p.step_frame(false),
+                        None if key == "." => p.step_frame(true),
+                        None if key == "[" && !ev.is_held => p.mark_a(),
+                        None if key == "]" && !ev.is_held => p.mark_b(),
                         _ => return,
                     }
                     cx.notify();
                 });
+                cx.stop_propagation();
+                return;
             }
         } else if self.tab == Tab::Music
             && self.focus.is_focused(win)
