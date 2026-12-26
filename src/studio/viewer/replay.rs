@@ -305,13 +305,28 @@ impl Studio {
 #[test]
 #[ignore = "Reads the local lazer library and plays one recording at zero volume in an in-memory window"]
 fn local_replay_from_profile() -> Result<()> {
+    exercise_profile_replay(1)
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[test]
+#[ignore = "Repeatedly opens and closes a muted local replay in the same in-memory window"]
+fn local_replay_reopen() -> Result<()> {
+    exercise_profile_replay(12)
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+fn exercise_profile_replay(rounds: usize) -> Result<()> {
     use crate::{
         download::Library,
         lazer::scores,
         profile::{self, Source},
     };
     use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
-    use std::time::{Duration, Instant};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
     let cx = &mut TestAppContext::single();
     cx.update(gpui_kit::init);
     let root = Location::default().resolve()?;
@@ -344,45 +359,80 @@ fn local_replay_from_profile() -> Result<()> {
         Root::new(content, window, cx)
     });
     let view = view.unwrap();
-    cx.update_window(handle.into(), |_, w, cx| {
-        w.render_frame(cx);
-        let button = w.find("watch-replay");
-        assert!(button.visible() && button.bounds().right() < px(930.));
-        w.click("watch-replay", cx);
-    })
-    .unwrap();
-    let until = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < until {
-        cx.run_until_parked();
-        if !cx.update(|cx| matches!(view.read(cx).preview.state(), PreviewState::Loading(_))) {
-            break;
+    for round in 1..=rounds {
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let button = w.find("watch-replay");
+            assert!(button.visible() && button.bounds().right() < px(930.));
+            w.click("watch-replay", cx);
+        })
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < until {
+            cx.run_until_parked();
+            if !cx.update(|cx| matches!(view.read(cx).preview.state(), PreviewState::Loading(_))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(Duration::from_millis(10));
+        let released = cx
+            .update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                let page = &view.read(cx).preview;
+                let playback = page.playback().expect("本机回放未能打开").clone();
+                let p = &playback.read(cx).player;
+                assert!(p.muted && p.replay.as_ref().unwrap().data.frame_count() > 0);
+                let track = p.replay.as_ref().unwrap();
+                println!(
+                    "{} events / {} samples, skin={} storyboard={} matched={}",
+                    track.judgements.events.len(),
+                    track.sound_count(),
+                    track.skin.is_some(),
+                    track.storyboard.is_some(),
+                    track.judgements.aligned
+                );
+                assert!(!track.judgements.events.is_empty());
+                assert!(w.find("replay-field").visible());
+                let chart = Arc::downgrade(&p.media.chart);
+                let replay = Arc::downgrade(&track.data);
+                let judgements = Arc::downgrade(&track.judgements);
+                let skin = track.skin.as_ref().map(Arc::downgrade);
+                let story = track.storyboard.as_ref().map(Arc::downgrade);
+                let video = track.video.as_ref().map(Arc::downgrade);
+                for fraction in [0.2, 0.9, 0.4, 0.1] {
+                    playback.update(cx, |v, cx| {
+                        v.player.seek(v.player.media.chart.duration * fraction);
+                        cx.notify();
+                    });
+                    w.render_frame(cx);
+                }
+                w.click("replay-settings", cx);
+                w.render_frame(cx);
+                assert!(w.find("skin-active").visible());
+                w.click("replay-back", cx);
+                w.render_frame(cx);
+                assert!(w.find("watch-replay").visible());
+                w.render_frame(cx);
+                move || {
+                    chart.strong_count() == 0
+                        && replay.strong_count() == 0
+                        && judgements.strong_count() == 0
+                        && skin.as_ref().is_none_or(|s| s.strong_count() == 0)
+                        && story.as_ref().is_none_or(|s| s.strong_count() == 0)
+                        && video.as_ref().is_none_or(|s| s.strong_count() == 0)
+                }
+            })
+            .unwrap();
+        // 音频线程和已提交的绘制帧可暂时持有引用。保持主窗口打开，确保下一局不依赖关窗释放。
+        let until = Instant::now() + Duration::from_secs(4);
+        while !released() && Instant::now() < until {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ensure!(released(), "第 {round} 轮关闭后仍持有回放资源");
+        println!("released round {round}/{rounds}");
     }
-    cx.update_window(handle.into(), |_, w, cx| {
-        w.render_frame(cx);
-        let page = &view.read(cx).preview;
-        let p = &page.playback().expect("本机回放未能打开").read(cx).player;
-        assert!(p.muted && p.replay.as_ref().unwrap().data.frame_count() > 0);
-        let track = p.replay.as_ref().unwrap();
-        println!(
-            "{} events / {} samples, skin={} storyboard={} matched={}",
-            track.judgements.events.len(),
-            track.sound_count(),
-            track.skin.is_some(),
-            track.storyboard.is_some(),
-            track.judgements.aligned
-        );
-        assert!(!track.judgements.events.is_empty());
-        assert!(w.find("replay-field").visible());
-        w.click("replay-settings", cx);
-        w.render_frame(cx);
-        assert!(w.find("skin-active").visible());
-        w.click("replay-back", cx);
-        w.render_frame(cx);
-        assert!(w.find("watch-replay").visible());
-        w.remove_window();
-    })
-    .unwrap();
+    cx.update_window(handle.into(), |_, w, _| w.remove_window())
+        .unwrap();
     Ok(())
 }

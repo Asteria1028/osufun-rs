@@ -5,6 +5,7 @@ use crate::{
     studio::{Section, Studio, Tab},
 };
 use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
+mod replay;
 
 fn assert_round_hover(window: &gpui_kit::Window, id: &'static str) {
     let bounds = window.find(id).bounds().scale(window.scale_factor());
@@ -991,6 +992,7 @@ fn profile_fits_long_song_and_all_toolbar_actions(cx: &mut TestAppContext) {
                     "load-profile",
                     "local-profile",
                     "refresh-profile",
+                    "import-replay",
                     "score-title",
                     "go-score",
                     "judgment-total",
