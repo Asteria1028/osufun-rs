@@ -70,6 +70,7 @@ fn main() {
         })
         .detach();
     });
+    preview::video::shutdown();
     #[cfg(not(windows))]
     crate::platform::release_rules();
 }

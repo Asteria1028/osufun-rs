@@ -19,7 +19,9 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
+    time::{Duration, Instant},
 };
 use tempfile::TempPath;
 
@@ -191,6 +193,36 @@ fn decode(
     Ok(())
 }
 
+// 关闭回放无需在 UI 线程等待解码器。但程序退出时，Rust 不会等待分离线程，
+// 压缩包解出的视频可能在 TempPath 析构前就被遗留。这里只登记控制通道，
+// 不持有帧、源文件或解码器，已结束的任务在下次启动前移除。
+struct Pending {
+    cancel: Arc<AtomicBool>,
+    requests: Sender<u32>,
+    finished: mpsc::Receiver<()>,
+}
+
+static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
+
+pub(crate) fn shutdown() {
+    let pending = std::mem::take(&mut *PENDING.lock().unwrap());
+    for job in &pending {
+        job.cancel.store(true, Ordering::Release);
+        job.requests.close();
+    }
+    // 所有解码器共享一个退出期限，损坏的视频不能让整个程序一直等下去。
+    let until = Instant::now() + Duration::from_secs(2);
+    for job in pending {
+        if let Err(mpsc::RecvTimeoutError::Timeout) = job
+            .finished
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            eprintln!("退出时视频解码器未及时关闭");
+            break;
+        }
+    }
+}
+
 struct Worker {
     cancel: Arc<AtomicBool>,
     requests: Sender<u32>,
@@ -204,13 +236,24 @@ impl Worker {
         let flag = cancel.clone();
         let (requests, rx) = async_channel::bounded(1);
         let (tx, results) = async_channel::bounded(1);
+        let (done, finished) = mpsc::channel();
         std::thread::Builder::new()
             .name("replay-video".into())
             .spawn(move || {
                 if let Err(err) = decode(source, &name, &flag, rx, &tx) {
                     let _ = tx.force_send(Reply::Failed(err.to_string()));
                 }
+                // decode 返回后，解码器和视频临时文件都已释放。
+                drop(tx);
+                let _ = done.send(());
             })?;
+        let mut pending = PENDING.lock().unwrap();
+        pending.retain(|job| matches!(job.finished.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        pending.push(Pending {
+            cancel: cancel.clone(),
+            requests: requests.clone(),
+            finished,
+        });
         Ok(Self {
             cancel,
             requests,
@@ -559,6 +602,10 @@ mod tests {
         ensure!(request(151)?.is_none());
         let rewind = request(0)?.context("回退失败")?;
         ensure!(rewind.as_bytes(0) == first.as_bytes(0));
+        let results = worker.results.clone();
+        drop(worker);
+        shutdown();
+        ensure!(results.is_closed(), "退出后仍有视频工作线程");
         println!(
             "decoded, sought, advanced to EOF, rewound · {}×{}",
             320, 180
