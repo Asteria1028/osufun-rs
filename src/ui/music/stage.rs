@@ -349,6 +349,8 @@ impl Studio {
             .child(sleeve);
         let state = if m.current.is_none() {
             "准备播放"
+        } else if m.failed() {
+            "播放失败 · 按播放重试"
         } else if !m.ready {
             "正在加载"
         } else if m.paused {

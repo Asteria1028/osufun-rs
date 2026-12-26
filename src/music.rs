@@ -1,12 +1,15 @@
 //! 试听和本地歌曲的音频引擎。工作线程持有输出设备，界面通过 [`Handle`] 发送 [`Control`]，
 //! 通过 [`Signal`] 接收进度和播放结果。谱面预览有独立的播放器，见 [`crate::preview::Player`]。
+pub(crate) mod decoder;
+mod log;
+
 use crate::{api::Api, lazer::music::Track};
 use anyhow::{Context, Result, ensure};
-use rodio::{Decoder, OutputStreamBuilder, Sink, Source};
+use rodio::{OutputStreamBuilder, Sink, Source};
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{Cursor, Read},
+    io::Read,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -155,12 +158,7 @@ impl Source for Clip {
 }
 
 fn decode_sample(bytes: Arc<[u8]>) -> Result<Audio> {
-    let len = bytes.len() as u64;
-    let decoder = Decoder::builder()
-        .with_data(Cursor::new(bytes))
-        .with_byte_len(len)
-        .with_hint("mp3")
-        .build()?;
+    let decoder = decoder::bytes(bytes, Some("mp3"))?;
     Ok(Box::new(decoder.take_duration(Duration::from_secs(45))))
 }
 
@@ -169,10 +167,38 @@ pub enum Request {
     Local(PathBuf, Track, Duration),
 }
 
+// 用带类型的错误上下文区分曲目和设备错误，避免根据驱动返回的文案判断是否切歌。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Lookup,
+    Open,
+    Decode,
+    Output,
+    Sample,
+}
+
+impl Stage {
+    pub fn track_error(self) -> bool {
+        matches!(self, Self::Lookup | Self::Open | Self::Decode)
+    }
+}
+
+impl std::fmt::Display for Stage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Lookup => "无法读取曲库文件关联",
+            Self::Open => "本机音频文件不可用",
+            Self::Decode => "无法解码这首歌",
+            Self::Output => "无法打开音频输出设备",
+            Self::Sample => "试听失败",
+        })
+    }
+}
+
 pub enum Signal {
     Ready(Option<Duration>, Option<PathBuf>),
     Progress(Duration, f32),
-    Failed(String),
+    Failed(Stage, String),
     SeekFailed,
     Finished,
 }
@@ -220,7 +246,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(api: Api) -> Self {
+    pub fn new(api: Api, log_dir: Option<PathBuf>) -> Self {
         let cache = Arc::new(Mutex::new(Samples::default()));
         // 试听和本地播放各有一条队列，网络慢时不影响播放本地歌曲。
         // 快速切歌时，每条队列只保留最后一个尚未开始的请求。
@@ -228,13 +254,23 @@ impl Engine {
             let (tx, rx) = async_channel::bounded::<Job>(1);
             for _ in 0..count {
                 let (rx, api, cache) = (rx.clone(), api.clone(), cache.clone());
+                let log_dir = log_dir.clone();
                 std::thread::spawn(move || {
                     while let Ok(job) = rx.recv_blocking() {
                         let send = |event| !job.cancel.load(Ordering::Acquire) && (job.emit)(event);
                         if !job.cancel.load(Ordering::Acquire)
                             && let Err(e) = job.run(&api, &cache, send)
                         {
-                            send(Signal::Failed(format!("{e:#}")));
+                            let stage = e.downcast_ref::<Stage>().copied().unwrap_or(Stage::Sample);
+                            let message = format!("{e:#}");
+                            if let Request::Local(_, track, _) = &job.request
+                                && let Some(dir) = &log_dir
+                                && !job.cancel.load(Ordering::Acquire)
+                            {
+                                // 只有本机歌曲的单个工作线程写日志。写入失败不影响后续切歌。
+                                let _ = log::record(dir, track.sid, stage, &message);
+                            }
+                            send(Signal::Failed(stage, message));
                         }
                     }
                 });
@@ -283,7 +319,7 @@ impl Job {
                 if let Ok(local) = crate::preview::Resources::local(lookup, *sid, &self.cancel)
                     && let Ok((path, ms)) = local.sample(&self.cancel)
                     && let Ok(file) = File::open(path)
-                    && let Ok(decoder) = Decoder::try_from(file)
+                    && let Ok(decoder) = decoder::file(file)
                     && let Ok(clip) = Clip::new(Box::new(decoder), ms)
                 {
                     return Ok((Box::new(clip), None));
@@ -316,9 +352,9 @@ impl Job {
                 Ok((source, None))
             }
             Request::Local(root, track, _) => {
-                let files = track.files(root)?;
-                let file = File::open(files.audio).context("本机音频文件不可用")?;
-                let decoder = Decoder::try_from(file).context("不支持这首歌的音频格式")?;
+                let files = track.files(root).context(Stage::Lookup)?;
+                let file = File::open(files.audio).context(Stage::Open)?;
+                let decoder = decoder::file(file).context(Stage::Decode)?;
                 Ok((Box::new(decoder), files.background))
             }
         }
@@ -329,8 +365,7 @@ impl Job {
         if self.cancel.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut output =
-            OutputStreamBuilder::open_default_stream().context("无法打开音频输出设备")?;
+        let mut output = OutputStreamBuilder::open_default_stream().context(Stage::Output)?;
         output.log_on_drop(false);
         let sink = Sink::connect_new(output.mixer());
         let level = Arc::new(AtomicU32::new(0));
@@ -468,6 +503,28 @@ mod tests {
     }
 
     #[test]
+    fn local_open_failure_reports_stage_and_logs_before_notification() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let logs = dir.path().join("logs");
+        let engine = Engine::new(Api::new()?, Some(logs.clone()));
+        let (tx, rx) = mpsc::channel();
+        let mut track = Track::default();
+        track.sid = 123;
+        let _handle = engine.start(
+            Request::Local(dir.path().to_owned(), track, Duration::ZERO),
+            0,
+            move |signal| tx.send(signal).is_ok(),
+        );
+        let Signal::Failed(Stage::Lookup, error) = rx.recv_timeout(Duration::from_secs(5))? else {
+            anyhow::bail!("expected a library lookup failure");
+        };
+        let log = std::fs::read_to_string(logs.join("playback.log"))?;
+        assert!(log.contains("sid=123 stage=Lookup"));
+        assert!(log.contains(&error));
+        Ok(())
+    }
+
+    #[test]
     fn cache_is_lru_and_bounded_by_count_and_bytes() {
         let mut cache = Samples::default();
         for sid in 0..32 {
@@ -507,7 +564,7 @@ mod tests {
     fn local_music_output() -> Result<()> {
         let library = crate::lazer::music::scan(Default::default(), &AtomicBool::new(false))?;
         let (tx, rx) = mpsc::channel();
-        let engine = Engine::new(Api::new()?);
+        let engine = Engine::new(Api::new()?, None);
         let play = |n: usize, at: Duration| {
             let tx = tx.clone();
             engine.start(
@@ -526,7 +583,7 @@ mod tests {
                 if id != token {
                     continue;
                 }
-                if let Signal::Failed(e) = event {
+                if let Signal::Failed(_, e) = event {
                     anyhow::bail!(e)
                 }
                 if matches!(event, Signal::SeekFailed) {

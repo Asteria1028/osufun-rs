@@ -61,7 +61,7 @@ impl Collection {
             .iter()
             .position(|track| bookmark.matches(track))?;
         let files = self.tracks[index].files(&self.root).ok()?;
-        let decoder = rodio::Decoder::try_from(File::open(files.audio).ok()?).ok()?;
+        let decoder = crate::music::decoder::file(File::open(files.audio).ok()?).ok()?;
         let duration = decoder.total_duration();
         Some(Resume {
             index,

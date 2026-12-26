@@ -28,6 +28,11 @@ impl Fixture {
                 .collect::<Vec<_>>(),
         )
     }
+    fn list_branch(&mut self, values: &[i64]) -> i64 {
+        let offset = self.array(values);
+        self.0[offset as usize + 4] |= 0x80;
+        offset
+    }
     fn strings(&mut self, values: &[&str]) -> i64 {
         let mut content = vec![0; values.len() * 64];
         for (field, text) in content.chunks_mut(64).zip(values) {
@@ -111,7 +116,14 @@ fn music_uses_set_file_links_and_skips_pending_deletions() -> Result<()> {
     let sid = db.array(&[77, 78, -1]);
     let deleted = db.array(&[0, 1, 0]);
     let links = db.array(&[1, 0, 2]);
-    let lists = db.array(&[links, links, links]);
+    // 多层 Files 列表。末尾的奇数是元素总数的编码，不是子节点地址。
+    let art = db.array(&[1]);
+    let alt = db.array(&[0]);
+    let audio = db.array(&[2]);
+    let first = db.list_branch(&[3, art, alt, 5]);
+    let last = db.list_branch(&[3, audio, 3]);
+    let branch = db.list_branch(&[5, first, last, 7]);
+    let lists = db.array(&[branch, links, links]);
     let secs = db.array(&[i64::MIN, 1000, 2000, 3000]);
     let nanos = db.array(&[0; 3]);
     let dates = db.array(&[secs, nanos]);
@@ -179,7 +191,7 @@ fn music_uses_set_file_links_and_skips_pending_deletions() -> Result<()> {
         exe: None,
     };
     assert!(music::scan(location.clone(), &AtomicBool::new(true)).is_err());
-    let library = music::scan(location, &AtomicBool::new(false))?;
+    let library = music::scan(location.clone(), &AtomicBool::new(false))?;
     assert_eq!(library.tracks.len(), 3);
     assert_eq!(
         library.tracks.iter().map(|t| t.sid).collect::<Vec<_>>(),
@@ -193,6 +205,16 @@ fn music_uses_set_file_links_and_skips_pending_deletions() -> Result<()> {
     let assets = song.files(root)?;
     assert_eq!(assets.audio, path_for(root, &"a".repeat(64))?);
     assert_eq!(assets.background, Some(path_for(root, &"b".repeat(64))?));
+    assert_eq!(library.tracks[1].files(root)?.audio, assets.audio);
+    let lookup = music::Lookup {
+        location,
+        index: Default::default(),
+    };
+    let entries = lookup.files(77, &AtomicBool::new(false))?;
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries["track.mp3"], assets.audio);
+    assert_eq!(entries["alt.ogg"], path_for(root, &"c".repeat(64))?);
+    assert_eq!(entries["img/a.jpg"], assets.background.unwrap());
     assert_eq!(fs::read(path)?, db.0);
     Ok(())
 }

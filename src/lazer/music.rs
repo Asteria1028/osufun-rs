@@ -187,11 +187,15 @@ fn file_links(f: &mut File, node: Array, depth: u8, out: &mut Vec<i64>) -> Resul
         "谱面文件索引异常"
     );
     if node.flags & 0x80 != 0 {
-        for i in 3..node.count {
+        // Files 是 Realm 的列表树。首槽是偏移信息，末槽是编码后的元素总数，
+        // 中间才是子节点。这里与表的 cluster 节点布局不同。
+        ensure!(node.count >= 3, "谱面文件列表缺少子节点");
+        for i in 1..node.count - 1 {
             let child = node.child(f, i)?;
             file_links(f, child, depth + 1, out)?;
         }
     } else {
+        ensure!(out.len() + node.count <= 65536, "谱面文件索引过大");
         for i in 0..node.count {
             out.push(node.int(i)?.checked_add(1).context("曲库文件引用溢出")?);
         }
@@ -348,7 +352,7 @@ mod tests {
             let Ok((path, _)) = source.sample(&cancel) else {
                 continue;
             };
-            let mut audio = rodio::Decoder::try_from(File::open(path)?)?;
+            let mut audio = crate::music::decoder::file(File::open(path)?)?;
             ensure!(audio.next().is_some(), "empty local sample");
             let Resources::Library(entries) = &source else {
                 unreachable!()
@@ -380,7 +384,7 @@ mod tests {
     #[test]
     #[ignore = "Reads the configured local lazer library without writing it"]
     fn local_music_library() -> Result<()> {
-        use rodio::{Decoder, Source};
+        use rodio::Source;
         let start = std::time::Instant::now();
         let library = scan(Location::default(), &AtomicBool::new(false))?;
         println!(
@@ -394,25 +398,52 @@ mod tests {
             assert!(unique.insert((track.set, &track.audio)));
         }
         let mut backgrounds = 0;
-        for track in library
-            .tracks
-            .iter()
-            .step_by((library.tracks.len() / 12).max(1))
-            .take(12)
-        {
+        let mut resumed_count = 0;
+        let tracks: Vec<_> = if let Ok(ids) = std::env::var("OSUFUN_TEST_MUSIC_SIDS") {
+            let ids = ids
+                .split(',')
+                .map(|s| s.trim().parse())
+                .collect::<Result<HashSet<u32>, _>>()?;
+            let tracks: Vec<_> = library
+                .tracks
+                .iter()
+                .filter(|t| ids.contains(&t.sid))
+                .collect();
+            ensure!(
+                tracks.iter().map(|t| t.sid).collect::<HashSet<_>>() == ids,
+                "missing test tracks"
+            );
+            tracks
+        } else {
+            library
+                .tracks
+                .iter()
+                .step_by((library.tracks.len() / 12).max(1))
+                .take(12)
+                .collect()
+        };
+        for track in &tracks {
             let files = track.files(&library.root)?;
-            let mut source = Decoder::try_from(File::open(files.audio)?)?;
+            let mut source = crate::music::decoder::file(File::open(files.audio)?)?;
             ensure!(source.next().is_some(), "empty audio stream");
             if let Some(duration) = source.total_duration() {
                 source
                     .try_seek(duration / 2)
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 ensure!(source.next().is_some(), "seek failed");
+                let mark = track.bookmark(duration / 2);
+                let resumed = library.resume(&mark).context("resume failed")?;
+                assert_eq!(resumed.duration, Some(duration));
+                assert!(
+                    resumed.position.abs_diff(duration / 2) < std::time::Duration::from_millis(1)
+                );
+                resumed_count += 1;
             }
             backgrounds += usize::from(files.background.is_some_and(|p| p.is_file()));
         }
         println!(
-            "found {backgrounds} backgrounds after {:?}",
+            "checked {} tracks, verified {resumed_count} seeks and resumes, found {backgrounds} backgrounds after {:?}",
+            tracks.len(),
             start.elapsed()
         );
         Ok(())

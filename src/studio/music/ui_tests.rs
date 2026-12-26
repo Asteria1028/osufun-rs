@@ -1,6 +1,92 @@
 use super::{Collection, Duration, MusicPanel, Order, Studio, Tab, Track, music};
 use crate::download::Library;
+use crate::music::{Signal, Stage};
 use gpui_kit::{AppContext, TestAppContext, base::Root, point, px, size, test::TestWindowExt};
+
+#[gpui_kit::test]
+fn automatic_skip_respects_queue_bookmark_and_user_actions(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let handle = cx.open_window(size(px(1190.), px(765.)), |window, cx| {
+        let content = cx.new(|cx| {
+            let mut lib = Library::default();
+            lib.catalog.ignore_config = true;
+            let mut s = Studio::from_library(window, cx, Ok(lib), false);
+            s.tab = Tab::Music;
+            s.music.collection = Some(Collection::new(
+                temp.path().to_path_buf(),
+                vec![Track::default(); 3],
+            ));
+            s.music.rows = vec![1, 0, 2];
+            // 在同一次 UI 更新内模拟工作线程事件，无需音频设备或真实曲库。
+            let ready = || Signal::Ready(Some(Duration::from_secs(60)), None);
+            let failed = || Signal::Failed(Stage::Decode, "解码错误".into());
+            s.play_track(1, cx);
+            s.audio_event(s.music.token, ready(), cx);
+            s.audio_event(
+                s.music.token,
+                Signal::Progress(Duration::from_secs(35), 0.),
+                cx,
+            );
+            s.remember_music(cx);
+            let bookmark = s.library.settings.music_resume.clone();
+            assert!(bookmark.is_some());
+            s.music.rows = vec![1];
+            s.audio_event(s.music.token, Signal::Finished, cx);
+            assert_eq!(s.music.current, Some(0));
+            let stale = s.music.token;
+            s.audio_event(stale, failed(), cx);
+            assert_eq!(s.music.current, Some(2));
+            assert_eq!(s.music.queued(), [1, 0, 2]);
+            assert_eq!(s.library.settings.music_resume, bookmark);
+            s.audio_event(stale, failed(), cx);
+            assert_eq!(s.music.current, Some(2));
+            s.audio_event(s.music.token, ready(), cx);
+            assert!(s.music.ready && s.music.auto_skipped.is_none());
+            assert!(s.toast.as_deref().unwrap().contains("跳过 1 首"));
+
+            // 设备错误保留当前行和重试入口，不把整条队列判为坏歌。
+            s.audio_event(s.music.token, Signal::Finished, cx);
+            s.audio_event(
+                s.music.token,
+                Signal::Failed(Stage::Output, "设备错误".into()),
+                cx,
+            );
+            assert_eq!(s.music.current, Some(1));
+            assert!(s.music.failed() && s.music.paused);
+            assert_eq!(s.music.queued(), [1, 0, 2]);
+            s.toggle_music(cx);
+            assert!(s.music.handle.is_some() && !s.music.paused);
+            s.audio_event(s.music.token, ready(), cx);
+            s.audio_event(s.music.token, Signal::Finished, cx);
+            s.toggle_music(cx);
+            s.audio_event(s.music.token, failed(), cx);
+            assert_eq!(s.music.current, Some(0));
+            assert!(s.music.failed() && s.music.paused);
+
+            // 主动切歌不会继承自动跳过的次数。全部失败时走完一轮就停止。
+            s.skip_track(true, cx);
+            s.audio_event(s.music.token, failed(), cx);
+            assert_eq!(s.music.current, Some(2));
+            assert!(s.music.failed());
+            s.toggle_music(cx);
+            s.audio_event(s.music.token, ready(), cx);
+            s.audio_event(s.music.token, Signal::Finished, cx);
+            for i in [1, 0, 2] {
+                assert_eq!(s.music.current, Some(i));
+                s.audio_event(s.music.token, failed(), cx);
+            }
+            assert_eq!(s.music.current, Some(2));
+            assert!(s.music.failed() && s.music.paused);
+            assert!(!s.capture_music());
+            assert!(s.library.settings.music_resume.is_some());
+            s
+        });
+        Root::new(content, window, cx)
+    });
+    cx.update_window(handle.into(), |_, w, _| w.remove_window())
+        .unwrap();
+}
 
 #[gpui_kit::test]
 fn resumed_song_locates_in_both_lists_and_first_skip_advances(cx: &mut TestAppContext) {

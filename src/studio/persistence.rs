@@ -55,7 +55,7 @@ impl Writer {
 }
 
 pub(super) struct Persistence {
-    enabled: bool,
+    pub(super) enabled: bool,
     scheduled: bool,
     dirty: bool,
     revision: u64,

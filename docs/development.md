@@ -84,7 +84,8 @@ UI 测试使用 GPUI Kit 的内存窗口，覆盖两种尺寸的首次引导、�
 
 普通测试使用临时 Realm 验证歌曲去重、待删除过滤、文件关联和只读访问。以下集成测试需按条件单独执行。
 
-- `cargo test --locked local_music_library -- --ignored --nocapture` 只读扫描当前账号的默认 lazer 曲库，抽样解码音轨、定位并检查背景。
+- `cargo test --locked local_music_library -- --ignored --nocapture` 只读扫描当前账号的默认 lazer 曲库，抽样检查解码、跳转、续播和背景。可用环境变量 `OSUFUN_TEST_MUSIC_SIDS` 指定逗号分隔的谱面集 ID，逐首复查这些谱面集的音轨。
+- `cargo test --locked --features ui-tests automatic_skip` 在内存窗口模拟连续切歌失败、旧事件迟到、设备错误、用户暂停和手动重试。
 - `cargo test --locked local_music_output -- --ignored --nocapture` 需要可用的音频输出设备和至少三首本机歌曲。用临时配置保存和读取播放模式、歌曲及进度，以零音量测试续播、暂停、定位、快速切歌和自然结束。
 - `cargo test --locked --features ui-tests resumed_song` 在内存窗口验证恢复暂停状态、首次切歌、曲库和队列的定位动画以及系统减少动态效果设置。
 - `cargo test --locked live_music_sample -- --ignored --nocapture` 从 osu! 获取一首公开曲目的试听片段，检查解码与跳转，不打开音频设备。

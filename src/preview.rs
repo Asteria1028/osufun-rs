@@ -552,8 +552,8 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rodio::{Decoder, Source};
-    use std::{io::Cursor, time::Duration};
+    use rodio::Source;
+    use std::time::Duration;
     #[test]
     fn cancelled_preview_exits_before_reading_media() {
         let dir = tempfile::tempdir().unwrap();
@@ -640,7 +640,7 @@ SliderMultiplier:1
                 );
                 println!("muted audio stream is advancing");
             }
-            let mut decoder = Decoder::try_from(Cursor::new(audio)).unwrap();
+            let mut decoder = crate::music::decoder::bytes(audio, None).unwrap();
             decoder.try_seek(Duration::from_secs(5)).unwrap();
             assert!(decoder.next().is_some());
             let cases: &[_] = if mode == 0 {

@@ -4,9 +4,8 @@
 use super::{AudioData, Mods};
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
-use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
 use std::{
-    io::Cursor,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -131,7 +130,7 @@ impl Drop for SourceClock {
 
 fn prepare(stream: &OutputStream, data: &AudioData, seek: &Arc<Seek>) -> Result<Sink> {
     // 从共享的音频字节重建解码器，直接按音源时间定位。DT/HT 只在输出时变速。
-    let mut source = Decoder::try_from(Cursor::new(data.clone()))?.track_position();
+    let mut source = crate::music::decoder::bytes(data.clone(), None)?.track_position();
     if seek.ms > 0. {
         source
             .try_seek(Duration::from_secs_f32(seek.ms / 1000.))

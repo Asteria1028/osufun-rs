@@ -29,6 +29,8 @@ struct Queue {
     order: Order,
 }
 
+const MAX_AUTO_FAILURES: usize = 5;
+
 impl Queue {
     fn begin(&mut self, rows: &[usize], index: usize) {
         self.original = rows.to_vec();
@@ -52,6 +54,14 @@ impl Queue {
             self.cursor = (self.cursor + if next { 1 } else { n - 1 }) % n;
         }
         self.rows.get(self.cursor).copied()
+    }
+
+    fn after_failure(&mut self, failures: usize) -> Option<usize> {
+        // 按当前队列顺序跳过坏歌，不重新洗牌。最多尝试一轮，避免全坏时循环。
+        if failures >= self.rows.len().min(MAX_AUTO_FAILURES) || self.order == Order::One {
+            return None;
+        }
+        self.step(true, false)
     }
 }
 
@@ -133,6 +143,8 @@ pub struct Music {
     pub(crate) animated: bool,
     levels: [f32; 33],
     queue: Queue,
+    // 仅在自动切歌等待加载时有值，手动选歌失败时保留用户选中项。
+    auto_skipped: Option<usize>,
     cancel: Arc<AtomicBool>,
     engine: Option<Engine>,
     token: u64,
@@ -246,6 +258,7 @@ impl Music {
                 order: settings.music_order,
                 ..Default::default()
             },
+            auto_skipped: None,
             cancel: Default::default(),
             engine: None,
             token: 0,
@@ -279,6 +292,9 @@ impl Music {
     pub fn order(&self) -> Order {
         self.queue.order
     }
+    pub(crate) fn failed(&self) -> bool {
+        self.current.is_some() && !self.ready && self.handle.is_none()
+    }
     pub fn queued(&self) -> &[usize] {
         if self.current.is_some() {
             &self.queue.rows
@@ -287,6 +303,7 @@ impl Music {
         }
     }
     fn set_order(&mut self, order: Order) {
+        self.auto_skipped = None;
         self.queue.order = order;
         if let Some(index) = self.current {
             self.queue.reorder(index);
@@ -361,6 +378,7 @@ impl Music {
         self.center_row.set(None);
         self.token += 1;
         self.handle = None;
+        self.auto_skipped = None;
         self.clip = None;
         self.current = None;
         self.art = None;
@@ -374,7 +392,7 @@ impl Music {
         self.levels.fill(0.);
     }
     pub(super) fn interrupt(&mut self) {
-        if self.clip.is_some() || !self.ready {
+        if self.clip.is_some() || (!self.ready && !self.failed()) {
             self.stop()
         } else {
             self.pause(true)
@@ -494,7 +512,7 @@ impl Studio {
     pub fn play_queued(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(&index) = self.music.queued().get(row) {
             self.music.queue.cursor = row;
-            self.open_track(index, cx);
+            self.open_track(index, None, cx);
         }
     }
     pub fn scan_music(&mut self, cx: &mut Context<Self>) {
@@ -637,10 +655,13 @@ impl Studio {
         } else {
             self.library.settings.music_volume
         };
-        let engine = self
-            .music
-            .engine
-            .get_or_insert_with(|| Engine::new(self.dl.api.clone()));
+        let engine = self.music.engine.get_or_insert_with(|| {
+            let logs = self
+                .persistence
+                .enabled
+                .then(|| crate::download::cache_dir().with_file_name("logs"));
+            Engine::new(self.dl.api.clone(), logs)
+        });
         let tx = self.tx.clone();
         let token = self.music.token;
         let progress = super::work::Progress::new();
@@ -684,9 +705,9 @@ impl Studio {
             return;
         }
         self.music.queue.begin(&self.music.rows, index);
-        self.open_track(index, cx);
+        self.open_track(index, None, cx);
     }
-    fn open_track(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn open_track(&mut self, index: usize, auto_skipped: Option<usize>, cx: &mut Context<Self>) {
         if self.preview.is_open() {
             return;
         }
@@ -699,6 +720,7 @@ impl Studio {
         let request = Request::Local(collection.root.clone(), track.clone(), Duration::ZERO);
         self.music.stop();
         self.music.current = Some(index);
+        self.music.auto_skipped = auto_skipped;
         self.start_music(request, cx);
     }
 
@@ -739,7 +761,7 @@ impl Studio {
             self.music.queue.begin(&self.music.rows, index);
         }
         if let Some(index) = self.music.queue.step(next, false) {
-            self.open_track(index, cx);
+            self.open_track(index, None, cx);
         }
     }
     pub fn change_volume(&mut self, sample: bool, value: u8, cx: &mut Context<Self>) {
@@ -766,6 +788,9 @@ impl Studio {
         }
         match event {
             Signal::Ready(duration, art) => {
+                if let Some(skipped @ 1..) = self.music.auto_skipped.take() {
+                    self.message(format!("已跳过 {skipped} 首无法播放的歌曲"), cx);
+                }
                 self.music.ready = true;
                 if !self.music.paused {
                     self.music.clock.sync(self.music.position, Instant::now());
@@ -794,12 +819,36 @@ impl Studio {
                 }
             }
             Signal::SeekFailed => self.message("音频无法跳转到所选位置", cx),
-            Signal::Failed(error) => {
-                self.music.stop();
-                if self.tab != Tab::Music {
-                    self.music.clear_library();
+            Signal::Failed(stage, error) => {
+                if self.music.current.is_none() {
+                    self.music.stop();
+                    self.message(error, cx);
+                    return;
                 }
-                self.message(error, cx);
+                let failures = self.music.auto_skipped.take().map(|n| n + 1);
+                if stage.track_error()
+                    && !self.music.paused
+                    && !self.preview.is_open()
+                    && let Some(count) = failures
+                    && let Some(index) = self.music.queue.after_failure(count)
+                {
+                    return self.open_track(index, Some(count), cx);
+                }
+                // 手选曲目、设备故障或连续失败都停在当前行。保留队列和最后成功的
+                // 续播记录，按播放即可重试。旧任务的延迟事件不能影响重试。
+                self.music.token += 1;
+                self.music.handle = None;
+                self.music.paused = true;
+                self.music.ready = false;
+                self.music.animated = false;
+                self.music.clock.since = None;
+                let message = match failures {
+                    Some(n @ 2..) if stage.track_error() => {
+                        format!("连续 {n} 首播放失败，已暂停。{error}")
+                    }
+                    _ => error,
+                };
+                self.message(message, cx);
             }
             Signal::Finished => {
                 if self.music.current.is_some()
@@ -807,7 +856,7 @@ impl Studio {
                     && !self.music.paused
                     && let Some(index) = self.music.queue.step(true, true)
                 {
-                    return self.open_track(index, cx);
+                    return self.open_track(index, Some(0), cx);
                 }
                 self.music.stop();
             }
@@ -845,6 +894,30 @@ mod tests {
         assert_eq!(clock.at(now + ms(12_000)), ms(2917));
         clock.pause(false, now + ms(12_000));
         assert_eq!(clock.at(now + ms(12_010)), ms(2927));
+    }
+
+    #[test]
+    fn failed_tracks_follow_shuffle_once_and_respect_single_repeat_and_limit() {
+        let mut queue = Queue {
+            order: Order::Shuffle,
+            ..Default::default()
+        };
+        queue.begin(&[2, 8, 5], 8);
+        let order = queue.rows.clone();
+        assert_eq!(queue.after_failure(1), Some(order[1]));
+        assert_eq!(queue.after_failure(2), Some(order[2]));
+        assert_eq!(queue.after_failure(3), None);
+        assert_eq!(queue.rows, order);
+        queue.order = Order::One;
+        assert_eq!(queue.after_failure(1), None);
+        queue.order = Order::Loop;
+        queue.begin(&[1], 1);
+        assert_eq!(queue.after_failure(1), None);
+        queue.begin(&(0..20).collect::<Vec<_>>(), 0);
+        for i in 1..super::MAX_AUTO_FAILURES {
+            assert_eq!(queue.after_failure(i), Some(i));
+        }
+        assert_eq!(queue.after_failure(super::MAX_AUTO_FAILURES), None);
     }
 
     #[test]
