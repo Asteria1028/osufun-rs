@@ -451,23 +451,28 @@ impl Studio {
                             "请检查数据目录".into()
                         }
                     },
-                    |n| format!("Realm v24 · {n} 个谱面集"),
+                    |n| format!("{n} 个谱面集"),
                 ),
             ),
             (
                 I::Cpu,
-                ".NET 10 运行时",
+                "可选运行组件",
                 runtime.is_some(),
-                runtime.unwrap_or_else(|| "未找到 · 可选".into()),
+                if runtime.is_some() {
+                    "已安装"
+                } else {
+                    "未安装"
+                }
+                .into(),
             ),
             (
                 I::Activity,
-                "官方 PP 计算",
+                "PP 计算",
                 ready,
                 if ready {
-                    "规则集已就绪".into()
+                    "已就绪".into()
                 } else {
-                    "可使用 Rust 估算".into()
+                    "可使用预估值".into()
                 },
             ),
             (
@@ -774,12 +779,12 @@ impl Studio {
                 }))))
             .child(rule()).child(self.storage_settings(cx))
             .child(text("选择同时包含 client.realm 和 files 的文件夹。移动曲库后可重新检测，或手动指定新目录。",12.,FAINT)))
-        .child(block(I::Activity,"官方计算器")
+        .child(block(I::Activity,"游戏组件")
             .child(setting("测试 PP 计算",note,
                 action("pp-test",I::Play,if self.hub.testing{"计算中…"}else{"测试计算"},false)
                     .on_click(cx.listener(|s,_,_,cx|s.test_calculator(cx)))))
             .child(rule())
-            .child(setting(".NET 10 运行时","使用当前系统的 .NET 10 运行时。缺少组件时，自动模式会使用 Rust 估算。",
+            .child(setting("安装可选组件","使用游戏组件计算 PP、星级和回放分数需要 .NET 10。未安装时仍可使用自动模式。",
                 external("dotnet","微软下载页","https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0"))))
     }
 }
@@ -1149,7 +1154,7 @@ impl Studio {
             .child(setting("显示记录上限","官网最多保留 50 条",choices("recent-limit",&["20","50","100"],limits.iter().position(|v|*v==prefs.recent).unwrap_or(2),cx,move|s,i,_,_|{s.library.settings.recent=limits[i];s.invalidate_profile()})))
             .child(toggle("fail-filter","显示未通过成绩","未通过的成绩按已完成部分估算",!prefs.passed_only,cx,|s,on,_|{s.library.settings.passed_only = !on;s.invalidate_profile()})))
         .child(block(I::TrendingUp,"表现分")
-            .child(setting("PP 与星级计算引擎","也用于谱面预览。自动模式优先使用官方规则集，不可用时用 Rust 估算。",choices("engine",&["自动","仅官方","Rust"],engines.iter().position(|v|*v==prefs.engine).unwrap_or(0),cx,move|s,i,_,_|{s.library.settings.engine=engines[i];s.invalidate_profile()})))
+            .child(setting("PP 与星级计算方式","影响个人数据和谱面预览。自动模式在游戏组件不可用时仍会提供预估值。",choices("engine",&["自动","仅用游戏","仅用内置"],engines.iter().position(|v|*v==prefs.engine).unwrap_or(0),cx,move|s,i,_,_|{s.library.settings.engine=engines[i];s.invalidate_profile()})))
             .child(toggle("show-fc","显示 FC 预估","满连表现分与本局占比",prefs.fc,cx,|s,on,_|s.library.settings.fc=on))
             .child(toggle("show-ss","显示 SS 理论值","保留本局 Mods，按满分计算",prefs.ss,cx,|s,on,_|s.library.settings.ss=on)))
         .child(block(I::KeyRound,"osu! API v2")
@@ -1517,7 +1522,7 @@ impl Studio {
             env.and_then(|e| e.version.as_deref()).unwrap_or("未识别"),
             env.and_then(|e| e.runtime.as_deref()).unwrap_or("未识别"),
             if self.bulk.count().is_some() {
-                "Realm v24"
+                "已识别"
             } else {
                 "未就绪"
             },
@@ -1542,13 +1547,13 @@ impl Studio {
             .child(text("谱面数据默认使用 Sayobot，可接入 osu! 官方 API v2。文件由 Sayobot 或 osu.direct 提供，官方凭据仅用于官网授权。",13.,MUTED))
             .child(text(if cfg!(target_os="linux"){"设置与历史默认保存在 ~/.config/osuFun，缓存保存在 ~/.cache/osuFun/cache，可通过 XDG 目录更改。"}else{"设置与下载历史默认保存到 %APPDATA%\\osuFun，缓存保存在 %LOCALAPPDATA%\\osuFun\\cache。"},13.,MUTED)))
         .child(block(I::Info,"运行诊断")
-            .child(text(diagnostics.clone(),13.,MUTED))
+            .child(text("反馈问题时可复制版本和环境信息，帮助排查原因。",13.,MUTED))
             .child(setting("复制诊断信息","不包含用户名、路径、密钥或成绩",
                 action("copy-diag",I::Copy,"复制",false).on_click(cx.listener(move|s,_,_,cx|{
                     cx.write_to_clipboard(ClipboardItem::new_string(diagnostics.clone()));s.message("已复制诊断信息",cx)
                 })))))
         .child(block(I::BookOpen,"开源组件")
-            .child(text("界面使用 GPUI、GPUI Kit 和 Lucide。谱面解析与表现分估算使用 rosu-map 和 rosu-pp-gemini。",13.,MUTED))
+            .child(text("查看本项目使用的开源组件与许可。",13.,MUTED))
             .child(row().gap(px(8.))
                 .child(external("gpui-license","GPUI Kit","https://crates.io/crates/gpui-kit"))
                 .child(external("rosu-license","rosu-pp","https://crates.io/crates/rosu-pp-gemini"))

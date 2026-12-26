@@ -857,7 +857,19 @@ impl Studio {
             row()
                 .gap(px(6.))
                 .child(icon(I::Info, 13., FAINT))
-                .child(text(a.engine.clone(), 12., MUTED).truncate().flex_1())
+                .child(
+                    text(
+                        if p.passed {
+                            "实际 PP 以官网为准"
+                        } else {
+                            "本局按已完成部分估算"
+                        },
+                        12.,
+                        MUTED,
+                    )
+                    .truncate()
+                    .flex_1(),
+                )
                 .id("pp-source")
                 .tooltip(move |w, cx| Tooltip::new(note.clone()).build(w, cx)),
         )

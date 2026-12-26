@@ -206,7 +206,7 @@ pub fn self_test(exe: Option<&std::path::Path>) -> Result<String> {
         out.max_combo == 3 && (out.pp - out.perfect).abs() < 0.01,
         "测试成绩未通过校验"
     );
-    Ok(format!("{} · 样例计算通过", out.engine))
+    Ok("样例计算通过".into())
 }
 
 pub(crate) fn game_mods(mode: u8, mods: &[serde_json::Value]) -> Result<GameMods> {
@@ -242,8 +242,8 @@ fn calculate(
     let attributes = map.attributes().difficulty(&settings).build();
     let a = attributes.apply_clock_rate();
     let mut out = Analysis {
-        engine: "Rust 估算".into(),
-        note: "当前使用 Rust 移植版估算".into(),
+        engine: "Rust".into(),
+        note: "本局 PP、FC 和 SS 为预估值，实际 PP 以游戏结算为准。".into(),
         rate: attributes.clock_rate(),
         stats: [a.cs as f64, a.ar, a.od, a.hp as f64],
         density: density(&map),
@@ -252,23 +252,28 @@ fn calculate(
     // cfg 在编译时决定是否包含官方适配器，engine 是运行时的用户选择。
     // 自动模式允许回退到 Rust 估算，用户指定官方引擎时应明确返回失败。
     #[cfg(lazer_calculator)]
-    if engine != Engine::Rust && (play.passed || play.ruleset_id == 0) {
+    let diagnostic = if engine != Engine::Rust && (play.passed || play.ruleset_id == 0) {
         match official::calculate(bytes, play, _exe, &mut out, cancel) {
-            Ok(()) => {}
-            Err(reason) if engine == Engine::Official => return Err(reason),
-            Err(reason) => out.note = format!("{reason}，当前使用 Rust 移植版估算"),
+            Ok(()) => None,
+            Err(reason) => Some(crate::diagnostics::category(&reason)),
         }
-    }
+    } else if engine == Engine::Rust {
+        None
+    } else {
+        Some("此模式不支持未通过成绩的分段计算")
+    };
+    #[cfg(not(lazer_calculator))]
+    let diagnostic = (engine != Engine::Rust).then_some("此构建未包含官方规则集适配器");
     ensure!(!cancel.load(Ordering::Relaxed), "已取消");
     if out.max_combo == 0 {
-        ensure!(
-            engine != Engine::Official,
-            "官方计算器不可用或该成绩不支持官方分段计算，请在设置中选择自动"
-        );
+        if engine == Engine::Official {
+            crate::diagnostics::calculation("pp", "unavailable", diagnostic);
+            anyhow::bail!("无法计算这局 PP，请检查游戏安装位置，或在设置中选择自动计算")
+        }
         rust_estimate(&map, play, settings, &mut out)?;
     }
+    crate::diagnostics::calculation("pp", &out.engine, diagnostic);
     if !play.passed {
-        out.engine.push_str(" · 分段估算");
         out.note = "按已判定的物件计算本局 PP，FC 为按当前命中分布推算的整图表现。".into();
     }
     Ok(out)

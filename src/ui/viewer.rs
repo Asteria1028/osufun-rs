@@ -257,8 +257,7 @@ impl Studio {
                         self.star_badge(self.inspector().difficulty, diff, true)
                             .id("preview-stars")
                             .tooltip(|w, cx| {
-                                Tooltip::new("无 Mod 星级 → 当前星级，≈ 表示 Rust 估算")
-                                    .build(w, cx)
+                                Tooltip::new("无 Mod 星级 → 当前星级，≈ 表示预估值").build(w, cx)
                             })
                             .test_support(),
                     )

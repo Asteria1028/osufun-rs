@@ -117,6 +117,19 @@ pub fn calculate(
             }
         }
     }
+    let exact = ratings.iter().flatten().any(|r| !r.estimated);
+    let estimated = ratings.iter().flatten().any(|r| r.estimated);
+    let source = match (exact, estimated) {
+        (true, true) => "osu!lazer+Rust",
+        (true, false) => "osu!lazer",
+        (false, true) => "Rust",
+        (false, false) => "unavailable",
+    };
+    crate::diagnostics::calculation(
+        "stars",
+        source,
+        (estimated && engine == Engine::Auto).then_some("部分或全部难度无法使用本机规则集"),
+    );
     Ok(ratings)
 }
 

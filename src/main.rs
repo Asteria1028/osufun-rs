@@ -9,6 +9,7 @@
 mod api;
 mod batch;
 mod cache;
+mod diagnostics;
 mod download;
 mod lazer;
 mod lyrics;

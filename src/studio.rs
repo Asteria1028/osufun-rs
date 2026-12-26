@@ -156,6 +156,7 @@ pub(crate) struct Startup {
 
 impl Startup {
     pub fn load() -> Self {
+        crate::diagnostics::init();
         Self::prepare(Library::load(), true)
     }
 
