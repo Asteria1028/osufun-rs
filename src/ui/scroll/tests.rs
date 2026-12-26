@@ -13,7 +13,7 @@ fn wheel_preserves_distance_and_reverses_from_displayed_position() {
     let settings = Scrolling::default();
     let mut m = Motion::wheel(None, now, 0., -60., 500., settings);
     assert_eq!(m.target, -60.);
-    let half = now + Duration::from_millis(90);
+    let half = now + m.duration / 2;
     assert_eq!(m.sample(half), (-52.5, 0.));
     m.last = m.sample(half).0;
     let down = Motion::wheel(Some(m), half, m.last, -60., 500., settings);
@@ -126,7 +126,8 @@ fn frame_timing_virtual_list_and_native_input(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(page.offset().y, px(0.));
     assert_eq!(list.offset().y, px(0.));
-    tick(cx, 90);
+    let half_ms = u64::from(Scrolling::default().duration_ms) / 2;
+    tick(cx, half_ms);
     assert_eq!(page.offset().y, px(-52.5));
     assert_eq!(list.offset().y, px(-105.));
     h.update(cx, |s, w, cx| {
@@ -143,9 +144,9 @@ fn frame_timing_virtual_list_and_native_input(cx: &mut TestAppContext) {
     .unwrap();
     tick(cx, 0);
     assert_eq!(page.offset().y, px(-61.5));
-    tick(cx, 90);
+    tick(cx, half_ms);
     assert!(list.offset().y < px(0.) && list.offset().y > px(-105.));
-    tick(cx, 90);
+    tick(cx, half_ms);
     assert_eq!(list.offset().y, px(0.));
     assert_eq!(page.offset().y, px(-61.5));
     h.update(cx, |_, w, _| w.remove_window()).unwrap();

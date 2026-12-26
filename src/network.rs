@@ -62,133 +62,6 @@ impl Default for Settings {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rejects_oversized_json_even_without_a_content_length() {
-        let mut stream = std::io::repeat(b' ').take(32 * 1024 * 1024);
-        assert!(
-            read_json::<serde_json::Value>(&mut stream)
-                .unwrap_err()
-                .to_string()
-                .contains("16 MiB")
-        );
-        assert_eq!(stream.limit(), 16 * 1024 * 1024 - 1);
-    }
-    #[test]
-    fn domestic_first_without_credentials_and_after_provider_failure() {
-        let routes = Routes::new(&Settings::default()).unwrap();
-        let order = routes.pair(Service::Sayo, Service::Official, true, None);
-        let mut calls = vec![];
-        let result = routes
-            .try_sources(&order, |host| {
-                calls.push(host);
-                if host == Service::Sayo {
-                    return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
-                }
-                Ok(42)
-            })
-            .unwrap();
-        assert_eq!(result, 42);
-        assert_eq!(calls, [Service::Sayo, Service::Official]);
-        routes.record(Service::Sayo, None);
-        assert!(routes.cooling(Service::Sayo));
-        assert!(!routes.cooling(Service::Images));
-        routes
-            .try_sources(&order, |host| {
-                assert_eq!(host, Service::Official);
-                Ok(())
-            })
-            .unwrap();
-        routes.record(Service::Sayo, Some(Duration::from_millis(17)));
-        assert!(!routes.cooling(Service::Sayo));
-        let strict = Routes::new(&Settings {
-            preference: Preference::Official,
-            fallback: false,
-            ..Default::default()
-        })
-        .unwrap();
-        assert_eq!(
-            strict.pair(Service::Sayo, Service::Official, false, None),
-            [Service::Sayo]
-        );
-        assert_eq!(
-            strict.pair(Service::Sayo, Service::Official, true, None),
-            [Service::Official]
-        );
-    }
-
-    #[test]
-    #[ignore = "Probes the public endpoints without credentials or downloads"]
-    fn live_connections() {
-        let api = Api::new().unwrap();
-        let routes = api.routes();
-        std::thread::scope(|scope| {
-            for service in Service::ALL {
-                let routes = &routes;
-                scope.spawn(move || println!("{}  {}", service.label(), routes.probe(service)));
-            }
-        });
-        assert!(
-            routes.health(Service::Sayo).latency.is_some()
-                || routes.health(Service::Official).latency.is_some()
-        );
-    }
-
-    #[test]
-    fn automatic_prefers_fast_service_but_keeps_a_live_cursor() {
-        let r = Routes::new(&Settings {
-            preference: Preference::Auto,
-            ..Default::default()
-        })
-        .unwrap();
-        r.record(Service::Sayo, Some(Duration::from_millis(80)));
-        r.record(Service::Official, Some(Duration::from_millis(20)));
-        assert_eq!(
-            r.pair(Service::Sayo, Service::Official, true, None)[0],
-            Service::Official
-        );
-        assert_eq!(
-            r.pair(Service::Sayo, Service::Official, true, Some(Service::Sayo))[0],
-            Service::Sayo
-        );
-    }
-
-    #[test]
-    fn proxy_config_is_validated_before_replacing_active_client() {
-        let api = Api::new().unwrap();
-        let worker = api.clone();
-        let old = api.routes();
-        for bad in [
-            "file:///tmp/test",
-            "https://user:pass@localhost:8080",
-            "http://test/path",
-            "socks5://localhost",
-        ] {
-            let p = Settings {
-                proxy: ProxyMode::Custom,
-                address: bad.into(),
-                ..Default::default()
-            };
-            assert!(api.configure(&p).is_err());
-            assert!(Arc::ptr_eq(&old, &api.routes()));
-        }
-        for url in [
-            "http://127.0.0.1:7890",
-            "socks5://127.0.0.1:1080",
-            "socks5h://127.0.0.1:1080",
-        ] {
-            let p = Settings {
-                proxy: ProxyMode::Custom,
-                address: url.into(),
-                ..Default::default()
-            };
-            api.configure(&p).unwrap();
-            assert_eq!(worker.routes().settings, p);
-        }
-    }
-}
 impl Settings {
     pub const TIMEOUTS: [u64; 4] = [3, 5, 10, 15];
     pub fn validate(&mut self) {
@@ -516,5 +389,133 @@ impl Routes {
             retry = again;
         }
         Err(error.unwrap_or_else(|| anyhow::anyhow!("服务暂不可用，稍后将自动检测连接")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_oversized_json_even_without_a_content_length() {
+        let mut stream = std::io::repeat(b' ').take(32 * 1024 * 1024);
+        assert!(
+            read_json::<serde_json::Value>(&mut stream)
+                .unwrap_err()
+                .to_string()
+                .contains("16 MiB")
+        );
+        assert_eq!(stream.limit(), 16 * 1024 * 1024 - 1);
+    }
+    #[test]
+    fn domestic_first_without_credentials_and_after_provider_failure() {
+        let routes = Routes::new(&Settings::default()).unwrap();
+        let order = routes.pair(Service::Sayo, Service::Official, true, None);
+        let mut calls = vec![];
+        let result = routes
+            .try_sources(&order, |host| {
+                calls.push(host);
+                if host == Service::Sayo {
+                    return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+                }
+                Ok(42)
+            })
+            .unwrap();
+        assert_eq!(result, 42);
+        assert_eq!(calls, [Service::Sayo, Service::Official]);
+        routes.record(Service::Sayo, None);
+        assert!(routes.cooling(Service::Sayo));
+        assert!(!routes.cooling(Service::Images));
+        routes
+            .try_sources(&order, |host| {
+                assert_eq!(host, Service::Official);
+                Ok(())
+            })
+            .unwrap();
+        routes.record(Service::Sayo, Some(Duration::from_millis(17)));
+        assert!(!routes.cooling(Service::Sayo));
+        let strict = Routes::new(&Settings {
+            preference: Preference::Official,
+            fallback: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            strict.pair(Service::Sayo, Service::Official, false, None),
+            [Service::Sayo]
+        );
+        assert_eq!(
+            strict.pair(Service::Sayo, Service::Official, true, None),
+            [Service::Official]
+        );
+    }
+
+    #[test]
+    #[ignore = "Probes the public endpoints without credentials or downloads"]
+    fn live_connections() {
+        let api = Api::new().unwrap();
+        let routes = api.routes();
+        std::thread::scope(|scope| {
+            for service in Service::ALL {
+                let routes = &routes;
+                scope.spawn(move || println!("{}  {}", service.label(), routes.probe(service)));
+            }
+        });
+        assert!(
+            routes.health(Service::Sayo).latency.is_some()
+                || routes.health(Service::Official).latency.is_some()
+        );
+    }
+
+    #[test]
+    fn automatic_prefers_fast_service_but_keeps_a_live_cursor() {
+        let r = Routes::new(&Settings {
+            preference: Preference::Auto,
+            ..Default::default()
+        })
+        .unwrap();
+        r.record(Service::Sayo, Some(Duration::from_millis(80)));
+        r.record(Service::Official, Some(Duration::from_millis(20)));
+        assert_eq!(
+            r.pair(Service::Sayo, Service::Official, true, None)[0],
+            Service::Official
+        );
+        assert_eq!(
+            r.pair(Service::Sayo, Service::Official, true, Some(Service::Sayo))[0],
+            Service::Sayo
+        );
+    }
+
+    #[test]
+    fn proxy_config_is_validated_before_replacing_active_client() {
+        let api = Api::new().unwrap();
+        let worker = api.clone();
+        let old = api.routes();
+        for bad in [
+            "file:///tmp/test",
+            "https://user:pass@localhost:8080",
+            "http://test/path",
+            "socks5://localhost",
+        ] {
+            let p = Settings {
+                proxy: ProxyMode::Custom,
+                address: bad.into(),
+                ..Default::default()
+            };
+            assert!(api.configure(&p).is_err());
+            assert!(Arc::ptr_eq(&old, &api.routes()));
+        }
+        for url in [
+            "http://127.0.0.1:7890",
+            "socks5://127.0.0.1:1080",
+            "socks5h://127.0.0.1:1080",
+        ] {
+            let p = Settings {
+                proxy: ProxyMode::Custom,
+                address: url.into(),
+                ..Default::default()
+            };
+            api.configure(&p).unwrap();
+            assert_eq!(worker.routes().settings, p);
+        }
     }
 }

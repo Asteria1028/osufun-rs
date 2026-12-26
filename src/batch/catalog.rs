@@ -58,120 +58,6 @@ impl Credentials {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        io::{BufRead, BufReader, Read, Write},
-        net::TcpListener,
-    };
-
-    #[test]
-    fn accepts_oauth_configs_and_rejects_legacy_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("download_config.json");
-        for config in [
-            r#"{"client_id":5,"client_secret":"test!"}"#,
-            r#"{"clientId":"5","clientSecret":"test!"}"#,
-        ] {
-            fs::write(&path, config).unwrap();
-            let c = Credentials::from_file(&path).unwrap();
-            assert_eq!(c.id, 5);
-            assert_eq!(c.secret, "test!");
-        }
-        fs::write(&path, r#"{"api_key":"legacy-key"}"#).unwrap();
-        assert!(Credentials::from_file(&path).is_err());
-    }
-
-    #[test]
-    fn authenticates_refreshes_and_passes_opaque_cursor() {
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut api = Catalog::open(&Options {
-            vault: true,
-            supplied: Some(Credentials::new("14", "test-secret").unwrap()),
-            ..Default::default()
-        })
-        .unwrap();
-        api.base = format!("http://{}", server.local_addr().unwrap());
-        api.client = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .unwrap();
-        let worker = std::thread::spawn(move || {
-            for i in 0..5 {
-                let (mut socket, _) = server.accept().unwrap();
-                let mut reader = BufReader::new(&mut socket);
-                let mut request = String::new();
-                while !request.ends_with("\r\n\r\n") {
-                    assert!(reader.read_line(&mut request).unwrap() > 0);
-                }
-                let (status, body) = if i == 0 || i == 2 {
-                    assert!(request.starts_with("POST /oauth/token "));
-                    let size = request
-                        .to_lowercase()
-                        .lines()
-                        .find_map(|l| {
-                            l.strip_prefix("content-length: ")
-                                .and_then(|v| v.parse::<usize>().ok())
-                        })
-                        .unwrap();
-                    let mut payload = vec![0; size];
-                    reader.read_exact(&mut payload).unwrap();
-                    assert_eq!(&payload,b"client_id=14&client_secret=test-secret&grant_type=client_credentials&scope=public");
-                    (
-                        "200 OK",
-                        format!(r#"{{"access_token":"token-{i}","expires_in":3600}}"#),
-                    )
-                } else {
-                    assert!(request.starts_with("GET /api/v2/beatmapsets/search?m=2&"));
-                    assert!(!request.contains("test-secret"));
-                    assert!(request.to_lowercase().contains(if i == 1 {
-                        "authorization: bearer token-0"
-                    } else {
-                        "authorization: bearer token-2"
-                    }));
-                    if i == 1 {
-                        ("401 Unauthorized", "{}".into())
-                    } else if i == 3 {
-                        assert!(
-                            request.contains("s=leaderboard")
-                                && request.contains("q=ranked%3E%3D2024-02-29")
-                        );
-                        ("200 OK",r#"{"beatmapsets":[{"id":9,"ranked":4,"ranked_date":"2024-02-29T08:00:00+08:00","beatmaps":[{"mode_int":2}],"artist":"a","creator":"c","title":"t"}],"cursor_string":"a+/="}"#.into())
-                    } else {
-                        assert!(
-                            request.contains("s=qualified")
-                                && !request.contains("&q=")
-                                && request.contains("cursor_string=a%2B%2F%3D")
-                        );
-                        (
-                            "200 OK",
-                            r#"{"beatmapsets":[],"cursor_string":null}"#.into(),
-                        )
-                    }
-                };
-                write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-            }
-        });
-        let stop = AtomicBool::new(false);
-        let start = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
-        let page = api
-            .page(2, start, Filter::Leaderboard, None, &stop)
-            .unwrap();
-        assert_eq!(page.beatmapsets[0].ranked_date.unwrap().date_naive(), start);
-        api.page(
-            2,
-            start,
-            Filter::Qualified,
-            page.cursor_string.as_deref(),
-            &stop,
-        )
-        .unwrap();
-        worker.join().unwrap();
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Filter {
     Leaderboard,
@@ -379,5 +265,119 @@ impl Catalog {
             }
         }
         unreachable!()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn accepts_oauth_configs_and_rejects_legacy_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("download_config.json");
+        for config in [
+            r#"{"client_id":5,"client_secret":"test!"}"#,
+            r#"{"clientId":"5","clientSecret":"test!"}"#,
+        ] {
+            fs::write(&path, config).unwrap();
+            let c = Credentials::from_file(&path).unwrap();
+            assert_eq!(c.id, 5);
+            assert_eq!(c.secret, "test!");
+        }
+        fs::write(&path, r#"{"api_key":"legacy-key"}"#).unwrap();
+        assert!(Credentials::from_file(&path).is_err());
+    }
+
+    #[test]
+    fn authenticates_refreshes_and_passes_opaque_cursor() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut api = Catalog::open(&Options {
+            vault: true,
+            supplied: Some(Credentials::new("14", "test-secret").unwrap()),
+            ..Default::default()
+        })
+        .unwrap();
+        api.base = format!("http://{}", server.local_addr().unwrap());
+        api.client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let worker = std::thread::spawn(move || {
+            for i in 0..5 {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut request).unwrap() > 0);
+                }
+                let (status, body) = if i == 0 || i == 2 {
+                    assert!(request.starts_with("POST /oauth/token "));
+                    let size = request
+                        .to_lowercase()
+                        .lines()
+                        .find_map(|l| {
+                            l.strip_prefix("content-length: ")
+                                .and_then(|v| v.parse::<usize>().ok())
+                        })
+                        .unwrap();
+                    let mut payload = vec![0; size];
+                    reader.read_exact(&mut payload).unwrap();
+                    assert_eq!(&payload,b"client_id=14&client_secret=test-secret&grant_type=client_credentials&scope=public");
+                    (
+                        "200 OK",
+                        format!(r#"{{"access_token":"token-{i}","expires_in":3600}}"#),
+                    )
+                } else {
+                    assert!(request.starts_with("GET /api/v2/beatmapsets/search?m=2&"));
+                    assert!(!request.contains("test-secret"));
+                    assert!(request.to_lowercase().contains(if i == 1 {
+                        "authorization: bearer token-0"
+                    } else {
+                        "authorization: bearer token-2"
+                    }));
+                    if i == 1 {
+                        ("401 Unauthorized", "{}".into())
+                    } else if i == 3 {
+                        assert!(
+                            request.contains("s=leaderboard")
+                                && request.contains("q=ranked%3E%3D2024-02-29")
+                        );
+                        ("200 OK",r#"{"beatmapsets":[{"id":9,"ranked":4,"ranked_date":"2024-02-29T08:00:00+08:00","beatmaps":[{"mode_int":2}],"artist":"a","creator":"c","title":"t"}],"cursor_string":"a+/="}"#.into())
+                    } else {
+                        assert!(
+                            request.contains("s=qualified")
+                                && !request.contains("&q=")
+                                && request.contains("cursor_string=a%2B%2F%3D")
+                        );
+                        (
+                            "200 OK",
+                            r#"{"beatmapsets":[],"cursor_string":null}"#.into(),
+                        )
+                    }
+                };
+                write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let stop = AtomicBool::new(false);
+        let start = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+        let page = api
+            .page(2, start, Filter::Leaderboard, None, &stop)
+            .unwrap();
+        assert_eq!(page.beatmapsets[0].ranked_date.unwrap().date_naive(), start);
+        api.page(
+            2,
+            start,
+            Filter::Qualified,
+            page.cursor_string.as_deref(),
+            &stop,
+        )
+        .unwrap();
+        worker.join().unwrap();
     }
 }
