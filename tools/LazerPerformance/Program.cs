@@ -60,7 +60,7 @@ internal static class Program
         _ => throw new InvalidDataException()
     };
 
-    static Mod[] DecodeMods(Ruleset ruleset, JsonElement input) =>
+    internal static Mod[] DecodeMods(Ruleset ruleset, JsonElement input) =>
         Newtonsoft.Json.JsonConvert.DeserializeObject<APIMod[]>(input.GetRawText())!
             .Select(m => m.ToMod(ruleset)).ToArray();
 
@@ -93,6 +93,8 @@ internal static class Program
 
     static object Calculate(string directory, JsonElement input)
     {
+        if (input.TryGetProperty("timeline", out _))
+            return ReplayScore.Run(directory, input);
         if (input.TryGetProperty("modes", out var modes))
             return Stars(directory, modes, input.GetProperty("mods"));
         var ruleset = CreateRuleset(input.GetProperty("ruleset_id").GetInt32());
@@ -127,10 +129,14 @@ internal static class Program
             if (judged <= 0 || judged > timed.Count) throw new InvalidDataException("Invalid partial score");
             playedDifficulty = timed[judged - 1].Attributes;
         }
-        // Require the 2026.1223+ signature at build time, including for local builds.
-        PerformanceAttributes CalculatePerformance(IScoreInfo play, DifficultyAttributes attributes) =>
-            ruleset.CreatePerformanceCalculator()!.Calculate(play, attributes);
-        var actual = CalculatePerformance(score, playedDifficulty);
+        // 2026.1223 将首参从 ScoreInfo 改为 IScoreInfo。用具体类型查找可接受它的
+        // 公开重载，避免在旧客户端上静态绑定到不存在的方法，整次分析只解析一次。
+        var method = typeof(PerformanceCalculator).GetMethod(nameof(PerformanceCalculator.Calculate),
+            [typeof(ScoreInfo), typeof(DifficultyAttributes)]) ?? throw new NotSupportedException();
+        var calculate = method.CreateDelegate<Func<PerformanceCalculator, ScoreInfo, DifficultyAttributes, PerformanceAttributes>>();
+        PerformanceAttributes CalculatePerformance(DifficultyAttributes attributes) =>
+            calculate(ruleset.CreatePerformanceCalculator() ?? throw new NotSupportedException(), score, attributes);
+        var actual = CalculatePerformance(playedDifficulty);
         var processor = ruleset.CreateScoreProcessor();
         double BaseScore(Dictionary<HitResult,int> hits) =>
             hits.Where(pair => pair.Key.AffectsAccuracy()).Sum(pair => (double)processor.GetBaseScoreForResult(pair.Key) * pair.Value);
@@ -179,7 +185,7 @@ internal static class Program
             score.MaxCombo = difficulty.MaxCombo;
             score.Statistics = hits;
             score.LegacyTotalScore = null;
-            return CalculatePerformance(score, difficulty).Total;
+            return CalculatePerformance(difficulty).Total;
         }
         var osu = actual as OsuPerformanceAttributes;
         return new
