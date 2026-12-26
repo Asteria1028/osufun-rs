@@ -10,10 +10,10 @@ from zipfile import ZipFile
 
 
 # The game is only a build-time reference. Do not ship game assets.
-LAZER = "2026.1215.0-lazer"
+LAZER = "2026.1223.1-lazer"
 GAME = {
-    "linux": ("osu.AppImage", "2378bce478b69097fe7c9fdd0c9651a50945528f71fe49f578f31f59f9e6a78d"),
-    "windows": (f"osulazer-{LAZER}-full.nupkg", "64bac1770e2775cb888041fb3bd8b9983ea35d875e08ad45ca5a3ccad861ddfd"),
+    "linux": ("osu.AppImage", "b839857532eece00f74c80863b87fc927bb818312c6e0c89d975de0f83e8993d"),
+    "windows": (f"osulazer-{LAZER}-full.nupkg", "ebac3e41070d9387cef3ac55624cf4b03cabc9038e221b1fbae77a3988f6d818"),
 }
 
 

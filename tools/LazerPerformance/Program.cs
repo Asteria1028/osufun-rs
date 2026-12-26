@@ -5,6 +5,7 @@ using osu.Game.Beatmaps;
 using osu.Game.Online.API;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.Catch;
+using osu.Game.Rulesets.Difficulty;
 using osu.Game.Rulesets.Mania;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Osu;
@@ -126,7 +127,10 @@ internal static class Program
             if (judged <= 0 || judged > timed.Count) throw new InvalidDataException("Invalid partial score");
             playedDifficulty = timed[judged - 1].Attributes;
         }
-        var actual = ruleset.CreatePerformanceCalculator()!.Calculate(score, playedDifficulty);
+        // Require the 2026.1223+ signature at build time, including for local builds.
+        PerformanceAttributes CalculatePerformance(IScoreInfo play, DifficultyAttributes attributes) =>
+            ruleset.CreatePerformanceCalculator()!.Calculate(play, attributes);
+        var actual = CalculatePerformance(score, playedDifficulty);
         var processor = ruleset.CreateScoreProcessor();
         double BaseScore(Dictionary<HitResult,int> hits) =>
             hits.Where(pair => pair.Key.AffectsAccuracy()).Sum(pair => (double)processor.GetBaseScoreForResult(pair.Key) * pair.Value);
@@ -175,7 +179,7 @@ internal static class Program
             score.MaxCombo = difficulty.MaxCombo;
             score.Statistics = hits;
             score.LegacyTotalScore = null;
-            return ruleset.CreatePerformanceCalculator()!.Calculate(score, difficulty).Total;
+            return CalculatePerformance(score, difficulty).Total;
         }
         var osu = actual as OsuPerformanceAttributes;
         return new
