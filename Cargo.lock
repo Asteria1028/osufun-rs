@@ -4569,6 +4569,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rust2"
+version = "0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+
+[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5649,6 +5655,8 @@ dependencies = [
  "ksni",
  "kugou_sdk",
  "libc",
+ "libloading",
+ "lzma-rust2",
  "md-5 0.10.6",
  "raw-window-handle",
  "reqwest",
@@ -5662,6 +5670,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "winreg",
  "zip",

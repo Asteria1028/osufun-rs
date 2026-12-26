@@ -20,6 +20,7 @@ mod playfield;
 mod preferences;
 mod preview;
 mod profile;
+mod replay;
 mod studio;
 mod tapping;
 mod ui;

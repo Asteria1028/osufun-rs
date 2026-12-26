@@ -19,6 +19,7 @@ gpui-kit = "1"
 html-escape = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 kugou_sdk = { version = "0.2.9", default-features = false }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std"] }
 md-5 = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls", "gzip", "socks", "system-proxy"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
@@ -33,11 +34,17 @@ sha2 = "0.11"
 tempfile = "3"
 zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+[dev-dependencies]
+# 单元测试在内存中生成 .osr 样例。正式构建只需要解压器。
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "encoder"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+libloading = "0.8"
+windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Foundation"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation","Win32_System_LibraryLoader","Win32_System_Diagnostics_ToolHelp"] }
 raw-window-handle = "0.6"
 winreg = "0.56"
