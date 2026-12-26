@@ -43,7 +43,41 @@ fn automatic_order_and_cancelled_requests() -> Result<()> {
 }
 
 #[test]
-#[ignore = "Requests only published example metadata from the three lyric sites"]
+#[ignore = "Queries KuGou for public example lyrics with translations"]
+fn live_kugou_translations() -> Result<()> {
+    let api = Api::new()?;
+    let provider = Provider::default();
+    let cancel = AtomicBool::new(false);
+    let mut translated = 0;
+    for song in [
+        example("YOASOBI", "アイドル (TV Size)", 90),
+        example("ClariS", "コネクト", 272),
+        example("Adele", "Hello", 295),
+    ] {
+        if let Lookup::Found {
+            sheet: Sheet::Synced(lines),
+            source: Source::Kugou,
+            different_length: false,
+        } = provider.lookup(&api, &song, Source::Kugou, Request::Match, &cancel)?
+        {
+            let count = lines
+                .iter()
+                .filter(|(_, line)| line.translation.is_some())
+                .count();
+            println!(
+                "{}: {count}/{} lines with translations",
+                song.title,
+                lines.len()
+            );
+            translated += count;
+        }
+    }
+    ensure!(translated > 0, "no KuGou translations found");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requests metadata and lyrics for public examples from the three lyric sites"]
 fn live_lyrics() -> Result<()> {
     let api = Api::new()?;
     let cancel = AtomicBool::new(false);
@@ -71,11 +105,15 @@ fn live_lyrics() -> Result<()> {
                 different_length: false,
             }) if lines.len() > 5 => {
                 println!(
-                    "{} matched {} via {} ({} timestamps)",
+                    "{} matched {} via {} ({} timestamps, {} translations)",
                     source.label(),
                     song.title,
                     site.label(),
-                    lines.len()
+                    lines.len(),
+                    lines
+                        .iter()
+                        .filter(|(_, line)| line.translation.is_some())
+                        .count()
                 );
             }
             Ok(Lookup::Choices(rows)) => failures.push(format!(

@@ -254,8 +254,12 @@ mod tests {
         assert_eq!(base_title("Name -Anime Edit-"), "Name");
         assert_eq!(base_title("Name [dj Remix] TV Size"), "Name [dj Remix]");
         assert_eq!(main_artist("Artist Feat. Guest"), "Artist");
-        let timed = || Sheet::Synced(vec![(100, "test".into())]);
-        assert!(matches!(song.fit(timed(),272),Sheet::Plain(lines) if lines==["test"]));
+        let timed = || Sheet::parse("[00:00.10]test\n[00:00.10]测试").unwrap();
+        let Sheet::Plain(lines) = song.fit(timed(), 272) else {
+            panic!()
+        };
+        assert_eq!(lines[0].original, "test");
+        assert_eq!(lines[0].translation.as_deref(), Some("测试"));
         assert!(matches!(song.fit(timed(), 0), Sheet::Plain(_)));
         assert!(matches!(song.fit(timed(), 97), Sheet::Synced(_)));
     }

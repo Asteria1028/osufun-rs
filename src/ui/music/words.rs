@@ -1,5 +1,11 @@
 use super::*;
-use crate::lyrics::{Sheet, Source};
+use crate::lyrics::{LyricLine, Sheet, Source};
+
+fn lyric_width_em(text: &str) -> f32 {
+    text.chars()
+        .map(|c| if c.is_ascii() { 0.56 } else { 1. })
+        .sum()
+}
 
 impl Studio {
     pub(super) fn lyric_tools(&self, cx: &mut Context<Self>) -> Div {
@@ -42,7 +48,7 @@ impl Studio {
 
     fn synchronized(
         &self,
-        lines: &[(u64, String)],
+        lines: &[(u64, LyricLine)],
         width: f32,
         height: f32,
         cx: &mut Context<Self>,
@@ -55,7 +61,17 @@ impl Studio {
             .or(current)
             .unwrap_or_default()
             .min(lines.len() - 1);
-        let step = if height < 410. { 64. } else { 78. };
+        let bilingual = m.words.has_translation && self.library.settings.lyric_translation;
+        let mut step = if height < 410. { 64. } else { 78. };
+        if bilingual {
+            step += 22.;
+        }
+        let available = width - 68.;
+        let translation_size = if width < 480. || height < 410. {
+            14.
+        } else {
+            16.
+        };
         let radius = (height / step / 2.).ceil() as usize + 1;
         let count = lines.len();
         let mut body = div()
@@ -110,17 +126,53 @@ impl Studio {
             } else {
                 19.
             };
-            // Reserve space for a translated line and shrink long bilingual
-            // phrases before they would run into the next timestamp.
-            let ems = line
-                .chars()
-                .map(|c| if c.is_ascii() { 0.56 } else { 1. })
-                .sum::<f32>();
+            // 原文和译文各自最多换行一次。整首歌保持相同的行距，缺译时也不会跳动。
+            let translation = line.translation.as_deref().filter(|_| bilingual);
+            let rows = if translation
+                .is_some_and(|t| lyric_width_em(t) * translation_size > available * 0.9)
+            {
+                2
+            } else {
+                1
+            };
+            let reserved = if translation.is_some() {
+                translation_size * 1.28 * rows as f32 + 2.
+            } else {
+                0.
+            };
             let size = desired
-                .min(((width - 68.) * 1.85 / ems.max(1.)).max(14.))
-                .min((step - 3.) / 2.56);
+                .min((available * 1.85 / lyric_width_em(&line.original).max(1.)).max(14.))
+                .min((step - 3. - reserved) / 2.56);
             let y = height / 2. - step / 2. + (i as f32 - middle as f32) * step;
-            let tip = line.clone();
+            let mut tip = line.original.clone();
+            let mut phrase = col().flex_1().min_w_0().gap(px(2.)).child(motion::spring(
+                ("lyric-size", i),
+                strong(line.original.clone(), size, light)
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .when(focused, |s| s.font_weight(FontWeight::BOLD))
+                    .id(("lyric-original", i))
+                    .test_support(),
+                size,
+                None,
+                |s, v| s.text_size(px(v)).line_height(px(v * 1.28)),
+            ));
+            if let Some(translation) = translation {
+                tip.push('\n');
+                tip.push_str(translation);
+                phrase = phrase.child(
+                    text(
+                        translation.to_owned(),
+                        translation_size,
+                        if focused { 0xd6cfe0 } else { MUTED },
+                    )
+                    .line_height(px(translation_size * 1.28))
+                    .line_clamp(rows)
+                    .text_ellipsis()
+                    .id(("lyric-translation", i))
+                    .test_support(),
+                );
+            }
             let content = row()
                 .id(("lyric-line", i))
                 .size_full()
@@ -137,16 +189,7 @@ impl Studio {
                     None,
                     |bar, v| bar.h(px(23. * v.clamp(0., 1.))),
                 ))
-                .child(motion::spring(
-                    ("lyric-size", i),
-                    strong(line.clone(), size, light)
-                        .flex_1()
-                        .min_w_0()
-                        .when(focused, |s| s.font_weight(FontWeight::BOLD)),
-                    size,
-                    None,
-                    |s, v| s.text_size(px(v)).line_height(px(v * 1.28)),
-                ))
+                .child(phrase)
                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus, cx);
@@ -370,6 +413,7 @@ impl Studio {
         let online = self.library.settings.online_lyrics;
         let enabled = self.music.current.is_some() && self.music.ready;
         let source = words.source.map_or("本地歌词", Source::label);
+        let show_translation = self.library.settings.lyric_translation;
         let toolbar = row()
             .px(px(17.))
             .h(px(48.))
@@ -380,6 +424,28 @@ impl Studio {
                 r.child(
                     tool("clear-local-lyrics", I::X, "移除本次载入的歌词")
                         .on_click(cx.listener(|s, _, _, cx| s.rematch_lyrics(cx))),
+                )
+            })
+            .when(words.has_translation, |r| {
+                r.child(
+                    button("toggle-lyric-translation")
+                        .size(px(28.))
+                        .when(show_translation, |b| b.bg(rgb(SOFT)))
+                        .child(strong(
+                            "译",
+                            13.,
+                            if show_translation { ACCENT } else { MUTED },
+                        ))
+                        .tooltip(move |w, cx| {
+                            Tooltip::new(if show_translation {
+                                "隐藏译文"
+                            } else {
+                                "显示译文"
+                            })
+                            .build(w, cx)
+                        })
+                        .on_click(cx.listener(|s, _, _, cx| s.toggle_lyric_translation(cx)))
+                        .test_support(),
                 )
             })
             .child(space());
@@ -450,13 +516,25 @@ impl Studio {
                 let state = words.scroll.as_ref().expect("plain lyrics scroll state");
                 let sheet = words.sheet.clone();
                 let content = list(state.clone(), move |i, _, _| {
-                    let line = match sheet.as_deref() {
-                        Some(Sheet::Plain(lines)) => lines.get(i).cloned().unwrap_or_default(),
-                        _ => String::new(),
+                    let Some(Sheet::Plain(lines)) = sheet.as_deref() else {
+                        return div().into_any_element();
                     };
-                    strong(line, 18., INK)
+                    let line = &lines[i];
+                    col()
                         .px(px(26.))
                         .py(px(8.))
+                        .gap(px(3.))
+                        .child(strong(line.original.clone(), 18., INK))
+                        .when_some(
+                            line.translation.as_ref().filter(|_| show_translation),
+                            |d, t| {
+                                d.child(
+                                    text(t.clone(), 15., MUTED)
+                                        .id(("lyric-translation", i))
+                                        .test_support(),
+                                )
+                            },
+                        )
                         .into_any_element()
                 })
                 .size_full();

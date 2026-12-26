@@ -1,9 +1,10 @@
 //! 各站点只负责搜索元数据和按 ID 读取歌词。所有请求共用应用的代理和连接池。
 //! 歌词与酷狗返回的临时下载参数只留在内存，不写配置或日志。
 use super::{Candidate, Session, Source, TrackId};
-use crate::lyrics::{LIMIT, Sheet};
+use crate::lyrics::{LIMIT, LyricLine, MAX_LINES, Sheet};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use kugou_sdk::lyric::{LyricContent, LyricFormat};
 use reqwest::header::RETRY_AFTER;
 use serde_json::Value;
 use std::{
@@ -108,6 +109,41 @@ fn rows(source: Source, response: &Value) -> Result<Vec<Candidate>> {
         .collect())
 }
 
+fn instrumental(text: &str) -> bool {
+    text.contains("纯音乐，请欣赏") || text.contains("纯音乐，请您欣赏")
+}
+
+// 酷狗将译文和音译放在 KRC 的不同轨道中。SDK 按原始行号配对后才能去空行、排序。
+fn parse_krc(content: &str) -> Result<Sheet> {
+    ensure!(content.len() <= LIMIT as usize, "酷狗歌词过大");
+    let mut payload = LyricContent::default();
+    payload.fmt = Some("krc".into());
+    payload.content = Some(content.to_owned());
+    let doc = payload.parse().context("酷狗逐字歌词格式异常")?;
+    ensure!(doc.format == LyricFormat::Krc, "酷狗未返回逐字歌词");
+    ensure!(doc.lines.len() <= MAX_LINES, "歌词内容过长");
+    if doc.lines.len() <= 4 && doc.lines.iter().any(|line| instrumental(&line.text)) {
+        return Ok(Sheet::Instrumental);
+    }
+    let mut timed = Vec::with_capacity(doc.lines.len());
+    let mut bytes = 0;
+    for row in doc.lines {
+        let original = row.text.trim();
+        if original.is_empty() {
+            continue;
+        }
+        ensure!(row.start_ms < 1441 * 60_000, "酷狗歌词时间异常");
+        let translation = row.translation.as_deref().unwrap_or_default().trim();
+        bytes += original.len() + translation.len();
+        ensure!(bytes <= LIMIT as usize, "歌词内容过长");
+        let mut line = LyricLine::from(original);
+        line.add_translation(translation.to_owned());
+        timed.push((row.start_ms, line));
+    }
+    ensure!(!timed.is_empty(), "酷狗逐字歌词为空");
+    Ok(Sheet::synced(timed, doc.offset_ms.clamp(-600_000, 600_000)))
+}
+
 fn parse(source: Source, response: &Value) -> Result<Sheet> {
     let raw = match source {
         Source::Netease => {
@@ -119,9 +155,11 @@ fn parse(source: Source, response: &Value) -> Result<Sheet> {
         }
         Source::Kugou => {
             ensure!(response["status"] == 200, "酷狗歌词暂不可用");
-            let bytes = STANDARD
-                .decode(text(&response["content"]))
-                .context("酷狗歌词编码异常")?;
+            let content = text(&response["content"]);
+            if text(&response["fmt"]).eq_ignore_ascii_case("krc") {
+                return parse_krc(content);
+            }
+            let bytes = STANDARD.decode(content).context("酷狗歌词编码异常")?;
             String::from_utf8(bytes).context("酷狗歌词不是 UTF-8")?
         }
         Source::Lrclib => {
@@ -141,12 +179,26 @@ fn parse(source: Source, response: &Value) -> Result<Sheet> {
         return Ok(Sheet::Missing);
     }
     ensure!(raw.len() <= LIMIT as usize, "在线歌词超过 512 KiB");
-    if raw.lines().count() <= 4
-        && (raw.contains("纯音乐，请欣赏") || raw.contains("纯音乐，请您欣赏"))
-    {
+    if raw.lines().count() <= 4 && instrumental(&raw) {
         return Ok(Sheet::Instrumental);
     }
-    Sheet::parse(&raw)
+    let mut sheet = Sheet::parse(&raw)?;
+    if source == Source::Netease {
+        let translation = text(&response["tlyric"]["lyric"]);
+        if !translation.is_empty() && raw.len() + translation.len() <= LIMIT as usize {
+            sheet.attach_translation(translation);
+        }
+    }
+    Ok(sheet)
+}
+
+// 同一个 ID 通常只需请求一次。只有该版本的逐字歌词不可用时才尝试普通 LRC。
+fn kugou_lyrics(mut fetch: impl FnMut(&str) -> Result<Value>) -> Result<Sheet> {
+    let response = fetch("krc")?;
+    match parse(Source::Kugou, &response) {
+        Ok(Sheet::Missing) | Err(_) => parse(Source::Kugou, &fetch("lrc")?),
+        Ok(sheet) => Ok(sheet),
+    }
 }
 
 impl Session<'_> {
@@ -252,18 +304,22 @@ impl Session<'_> {
                     ("tv", "-1"),
                 ],
             )?,
-            TrackId::Kugou { id, key } => self.json(
-                row.source,
-                "https://lyrics.kugou.com/download",
-                &[
-                    ("ver", "1"),
-                    ("client", "pc"),
-                    ("id", id),
-                    ("accesskey", key),
-                    ("fmt", "lrc"),
-                    ("charset", "utf8"),
-                ],
-            )?,
+            TrackId::Kugou { id, key } => {
+                return kugou_lyrics(|fmt| {
+                    self.json(
+                        row.source,
+                        "https://lyrics.kugou.com/download",
+                        &[
+                            ("ver", "1"),
+                            ("client", "pc"),
+                            ("id", id),
+                            ("accesskey", key),
+                            ("fmt", fmt),
+                            ("charset", "utf8"),
+                        ],
+                    )
+                });
+            }
             TrackId::Lrclib(id) => {
                 self.json(row.source, &format!("https://lrclib.net/api/get/{id}"), &[])?
             }
@@ -308,8 +364,107 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn netease_translations_follow_the_original_timeline() -> Result<()> {
+        let response = json!({
+            "code": 200,
+            "lrc": {"lyric": "[00:01]One\n[00:02]Two\n[00:03]Three\n[00:04]Four\n[00:05]Five"},
+            "tlyric": {"lyric": "[offset:100]\n[00:03.1]三\n[00:01.100]一\n[00:02.6]多余行\n[00:04.1]Four\n[00:05.1]//\n[00:03.1]叁"}
+        });
+        let sheet = parse(Source::Netease, &response)?;
+        assert!(sheet.has_translation());
+        let Sheet::Synced(lines) = sheet else {
+            panic!()
+        };
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0].0, 1000);
+        assert_eq!(lines[0].1.original, "One");
+        assert_eq!(lines[0].1.translation.as_deref(), Some("一"));
+        assert!(lines[1].1.translation.is_none());
+        assert_eq!(Sheet::index(&lines, 2999), Some(1));
+        assert_eq!(lines[2].1.translation.as_deref(), Some("三  ·  叁"));
+        assert!(lines[3].1.translation.is_none());
+        assert!(lines[4].1.translation.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_translations_never_replace_or_break_the_original() -> Result<()> {
+        for translation in [
+            Value::Null,
+            json!(""),
+            json!("无时间轴"),
+            json!("[00:01]".repeat(129) + "超出时间标签上限"),
+            json!("[00:01]".to_owned() + &"x".repeat(LIMIT as usize)),
+        ] {
+            let response =
+                json!({"code":200,"lrc":{"lyric":"[00:01]One"},"tlyric":{"lyric":translation}});
+            let sheet = parse(Source::Netease, &response)?;
+            assert!(!sheet.has_translation());
+            assert!(matches!(sheet, Sheet::Synced(lines) if lines == [(1000, "One".into())]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn kugou_uses_translations_before_sorting_and_skipping_empty_lines() -> Result<()> {
+        let language = json!({"content":[
+            {"type":0, "lyricContent":[["san"], [], ["yi"], ["er"]]},
+            {"type":1, "lyricContent":[["第","三"], [], ["第一"], ["//"]]}
+        ]});
+        let layer = STANDARD.encode(language.to_string());
+        let krc = format!(
+            "[offset:50]\n[language:{layer}]\n\
+            [3000,800]<0,800,0>Three\n[1500,100]\n\
+            [1000,450]<0,150,0>O<150,300,0>ne\n[2000,800]<0,800,0>Two"
+        );
+        let sheet = kugou_lyrics(|fmt| {
+            assert_eq!(fmt, "krc");
+            Ok(json!({"status":200, "fmt":fmt, "content":STANDARD.encode(&krc)}))
+        })?;
+        let Sheet::Synced(lines) = sheet else {
+            panic!()
+        };
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].0, 1050);
+        assert_eq!(lines[0].1.original, "One");
+        assert_eq!(lines[0].1.translation.as_deref(), Some("第一"));
+        assert_eq!(lines[1], (2050, "Two".into()));
+        assert_eq!(lines[2].1.translation.as_deref(), Some("第三"));
+        Ok(())
+    }
+
+    #[test]
+    fn kugou_retries_lrc_only_when_the_richer_format_is_unusable() -> Result<()> {
+        for invalid in [
+            json!({"status":404}),
+            json!({"status":200, "fmt":"krc", "content":"?"}),
+            json!({"status":200, "fmt":"krc", "content":STANDARD.encode("[ar:Example]")}),
+            json!({"status":200, "fmt":"krc", "content":"A".repeat(LIMIT as usize + 1)}),
+        ] {
+            let mut requests = Vec::new();
+            let result = kugou_lyrics(|fmt| {
+                requests.push(fmt.to_owned());
+                Ok(if fmt == "krc" {
+                    invalid.clone()
+                } else {
+                    json!({"status":200, "fmt":fmt, "content":STANDARD.encode("[00:01]One")})
+                })
+            })?;
+            assert_eq!(requests, ["krc", "lrc"]);
+            assert!(matches!(result, Sheet::Synced(lines) if lines == [(1000, "One".into())]));
+        }
+        let one = kugou_lyrics(|fmt| {
+            assert_eq!(fmt, "krc");
+            Ok(json!({"status":200, "fmt":fmt, "content":STANDARD.encode("[1000,200]One")}))
+        })?;
+        assert!(!one.has_translation());
+        assert!(matches!(one, Sheet::Synced(_)));
+        Ok(())
+    }
+
+    #[test]
     fn all_sites_use_the_same_lrc_parser() -> Result<()> {
-        let lrc = "[00:00.40]一\n[00:02.000]二";
+        let lrc = "[00:00.40]One\n[00:00.40]一\n[00:02.000]Two";
         for (source, record) in [
             (Source::Netease, json!({"code":200,"lrc":{"lyric":lrc}})),
             (
@@ -321,9 +476,13 @@ mod tests {
                 json!({"syncedLyrics":lrc,"plainLyrics":"test"}),
             ),
         ] {
-            assert!(
-                matches!(parse(source,&record)?,Sheet::Synced(lines) if lines.len()==2 && lines[0].0==400)
-            );
+            let Sheet::Synced(lines) = parse(source, &record)? else {
+                panic!()
+            };
+            assert_eq!(lines.len(), 2);
+            assert_eq!(lines[0].0, 400);
+            assert_eq!(lines[0].1.translation.as_deref(), Some("一"));
+            assert!(lines[1].1.translation.is_none());
         }
         assert!(matches!(
             parse(Source::Netease, &json!({"code":200,"nolyric":true}))?,

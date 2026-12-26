@@ -14,6 +14,7 @@ struct Cached {
 #[derive(Default)]
 pub struct Words {
     pub sheet: Option<Arc<Sheet>>,
+    pub has_translation: bool,
     pub source: Option<Source>,
     pub different_length: bool,
     pub error: Option<String>,
@@ -41,6 +42,7 @@ impl Words {
     pub(super) fn reset(&mut self) {
         self.cancel();
         self.sheet = None;
+        self.has_translation = false;
         self.source = None;
         self.different_length = false;
         self.searching = false;
@@ -52,6 +54,7 @@ impl Words {
     }
     fn display(&mut self, entry: Cached) {
         self.reset();
+        self.has_translation = entry.sheet.has_translation();
         self.scroll = match entry.sheet.as_ref() {
             Sheet::Plain(lines) => Some(ListState::new(lines.len(), ListAlignment::Top, px(120.))),
             _ => None,
@@ -126,6 +129,16 @@ impl Music {
 }
 
 impl Studio {
+    pub fn toggle_lyric_translation(&mut self, cx: &mut Context<Self>) {
+        let prefs = &mut self.library.settings;
+        prefs.lyric_translation = !prefs.lyric_translation;
+        if let Some(scroll) = &self.music.words.scroll {
+            scroll.remeasure();
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
     pub fn enable_lyrics(&mut self, cx: &mut Context<Self>) {
         let prefs = &mut self.library.settings;
         prefs.lyric_source = Some(prefs.lyric_mode());

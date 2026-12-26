@@ -90,6 +90,7 @@ UI 测试使用 GPUI Kit 的内存窗口，覆盖两种尺寸的首次引导、�
 - `cargo test --locked --features ui-tests resumed_song` 在内存窗口验证恢复暂停状态、首次切歌、曲库和队列的定位动画以及系统减少动态效果设置。
 - `cargo test --locked live_music_sample -- --ignored --nocapture` 从 osu! 获取一首公开曲目的试听片段，检查解码与跳转，不打开音频设备。
 - `cargo test --locked live_lyrics -- --ignored --nocapture` 使用固定的公开示例曲目验证网易云音乐、酷狗和 [LRCLIB](https://lrclib.net/docs) 的搜索、同步歌词与手动选版，不读取玩家曲库。常规测试使用模拟响应和临时 LRC 文件。
+- `cargo test --locked live_kugou_translations -- --ignored --nocapture` 统计三首公开示例曲目从酷狗匹配到的译文行数。酷狗优先请求 KRC，使用 [kugou_sdk 的歌词模块](https://docs.rs/kugou_sdk/0.2.9/kugou_sdk/lyric/) 读取行时间与译文，忽略音译。逐字歌词为空或格式异常时，再按同一歌词 ID 请求 LRC。
 
 播放器的分栏布局和歌词交互参考了 [SPlayer](https://github.com/SPlayer-Dev/SPlayer) 和 [Apple Music-like Lyrics](https://github.com/Steve-xmh/applemusic-like-lyrics)，由 Rust 和 GPUI 原生实现。
 

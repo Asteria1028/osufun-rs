@@ -191,7 +191,12 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
         })
         .unwrap();
         let lrc = temp.path().join("test.lrc");
-        std::fs::write(&lrc, "[00:01]One\n[00:08]Two\n[00:12]Three").unwrap();
+        std::fs::write(
+            &lrc,
+            "[00:01]One\n[00:08]A long second line to check the layout of a bilingual lyric\n\
+             [00:08]第二行使用较长的译文，检查双语歌词换行后是否仍然完整地显示在同一个可点击区域内\n[00:12]Three",
+        )
+        .unwrap();
         assert!(cx.did_prompt_for_paths());
         cx.simulate_path_prompt_response(move |options| {
             assert!(options.files && !options.multiple && !options.directories);
@@ -200,10 +205,26 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find(("lyric-line", 1usize)).visible());
+            let line = window.find(("lyric-line", 1usize));
+            let original = window.find(("lyric-original", 1usize));
+            let translation = window.find(("lyric-translation", 1usize));
+            assert!(line.visible() && original.visible() && translation.visible());
+            assert!(line.bounds().top() <= original.bounds().top());
+            assert!(original.bounds().bottom() <= translation.bounds().top());
+            assert!(translation.bounds().bottom() <= line.bounds().bottom());
+            assert!(window.try_find(("lyric-translation", 0usize)).is_none());
             assert!(view.read(cx).music.words.local());
             window.click("lyric-earlier", cx);
             assert_eq!(view.read(cx).music.words.offset, 500);
+            window.click("toggle-lyric-translation", cx);
+            assert!(!view.read(cx).library.settings.lyric_translation);
+            assert!(window.try_find(("lyric-translation", 1usize)).is_none());
+            assert!(window.find(("lyric-original", 1usize)).visible());
+            window.click("toggle-lyric-translation", cx);
+            assert!(view.read(cx).library.settings.lyric_translation);
+            assert_eq!(view.read(cx).music.words.offset, 500);
+            window.click(("lyric-translation", 1usize), cx);
+            assert!((view.read(cx).music.position.as_secs_f32() - 7.5).abs() < 0.001);
             window.click("lyric-reset", cx);
             assert_eq!(view.read(cx).music.words.offset, 0);
             window.click("game-mode", cx);
@@ -233,6 +254,7 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
             window.render_frame(cx);
             assert!(matches!(view.read(cx).music.words.sheet.as_deref(),Some(crate::lyrics::Sheet::Plain(lines)) if lines.len()==3000));
             assert!(view.read(cx).music.words.scroll.is_some());
+            assert!(window.try_find("toggle-lyric-translation").is_none());
             window.click("music-stop", cx);
             assert!(view.read(cx).music.words.scroll.is_none());
             assert_eq!(view.read(cx).music.current, None);

@@ -18,6 +18,7 @@ fastrand = "2"
 gpui-kit = "1"
 html-escape = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+kugou_sdk = { version = "0.2.9", default-features = false }
 md-5 = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls", "gzip", "socks", "system-proxy"] }
 rusqlite = { version = "0.37", features = ["bundled"] }

@@ -18,10 +18,48 @@ pub struct Song {
     pub native: Option<Arc<(String, String)>>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct LyricLine {
+    pub original: String,
+    pub translation: Option<String>,
+}
+
+impl From<&str> for LyricLine {
+    fn from(text: &str) -> Self {
+        Self {
+            original: text.to_owned(),
+            translation: None,
+        }
+    }
+}
+
+impl LyricLine {
+    fn add_translation(&mut self, text: String) {
+        if text.is_empty() || text == self.original || text == "//" {
+            return;
+        }
+        match &mut self.translation {
+            None => self.translation = Some(text),
+            Some(previous) if *previous != text => {
+                previous.push_str("  ·  ");
+                previous.push_str(&text);
+            }
+            _ => {}
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.add_translation(other.original);
+        if let Some(extra) = other.translation {
+            self.add_translation(extra);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Sheet {
-    Synced(Vec<(u64, String)>),
-    Plain(Vec<String>),
+    Synced(Vec<(u64, LyricLine)>),
+    Plain(Vec<LyricLine>),
     Instrumental,
     Missing,
 }
@@ -85,9 +123,9 @@ impl Sheet {
                 "歌词内容过长"
             );
             if times.is_empty() {
-                plain.push(line.to_owned());
+                plain.push(line.into());
             } else {
-                timed.extend(times.into_iter().map(|ms| (ms, line.to_owned())));
+                timed.extend(times.into_iter().map(|ms| (ms, LyricLine::from(line))));
             }
         }
         if timed.is_empty() {
@@ -95,22 +133,44 @@ impl Sheet {
             return Ok(Self::Plain(plain));
         }
         // A positive LRC offset advances the words relative to the audio.
+        Ok(Self::synced(timed, -offset))
+    }
+
+    fn synced(mut timed: Vec<(u64, LyricLine)>, shift_ms: i64) -> Self {
         for (ms, _) in &mut timed {
-            *ms = ms.saturating_add_signed(-offset);
+            *ms = ms.saturating_add_signed(shift_ms);
         }
         timed.sort_by_key(|l| l.0);
-        let mut lines: Vec<(u64, String)> = Vec::new();
-        for (ms, text) in timed {
+        let mut lines: Vec<(u64, LyricLine)> = Vec::new();
+        for (ms, line) in timed {
             if let Some((_, prev)) = lines.last_mut().filter(|l| l.0 == ms) {
-                if *prev != text {
-                    prev.push_str("  ·  ");
-                    prev.push_str(&text);
-                }
+                prev.merge(line);
             } else {
-                lines.push((ms, text));
+                lines.push((ms, line));
             }
         }
-        Ok(Self::Synced(lines))
+        Self::Synced(lines)
+    }
+
+    // 译文可能缺行或带有独立的 offset。只补到原文已有的时间点，保持跳转和高亮不变。
+    fn attach_translation(&mut self, data: &str) {
+        let Self::Synced(lines) = self else { return };
+        let Ok(Self::Synced(translations)) = Self::parse(data) else {
+            return;
+        };
+        for (ms, translated) in translations {
+            if let Ok(i) = lines.binary_search_by_key(&ms, |line| line.0) {
+                lines[i].1.merge(translated);
+            }
+        }
+    }
+
+    pub fn has_translation(&self) -> bool {
+        match self {
+            Self::Synced(lines) => lines.iter().any(|(_, l)| l.translation.is_some()),
+            Self::Plain(lines) => lines.iter().any(|l| l.translation.is_some()),
+            Self::Instrumental | Self::Missing => false,
+        }
     }
 
     pub fn local(path: &Path) -> Result<Self> {
@@ -124,7 +184,7 @@ impl Sheet {
         Self::parse(&data)
     }
 
-    pub fn index(lines: &[(u64, String)], at_ms: u64) -> Option<usize> {
+    pub fn index(lines: &[(u64, LyricLine)], at_ms: u64) -> Option<usize> {
         lines.partition_point(|line| line.0 <= at_ms).checked_sub(1)
     }
 }
@@ -138,7 +198,13 @@ mod tests {
         assert_eq!(
             lines,
             [
-                (1100, "two  ·  同一行".into()),
+                (
+                    1100,
+                    LyricLine {
+                        original: "two".into(),
+                        translation: Some("同一行".into())
+                    }
+                ),
                 (3900, "four".into()),
                 (25350, "two".into())
             ]

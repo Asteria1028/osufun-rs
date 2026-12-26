@@ -114,6 +114,7 @@ pub struct Preferences {
     pub music_order: Order,
     pub music_resume: Option<crate::lazer::music::Bookmark>,
     pub online_lyrics: bool,
+    pub lyric_translation: bool,
     #[serde(default)]
     pub lyric_source: Option<crate::lyrics::Source>,
     pub live: bool,
@@ -149,6 +150,7 @@ impl Default for Preferences {
             music_order: Order::Loop,
             music_resume: None,
             online_lyrics: false,
+            lyric_translation: true,
             lyric_source: Some(crate::lyrics::Source::Auto),
             retention: Retention {
                 automatic: false,
@@ -255,13 +257,16 @@ mod tests {
         use crate::lyrics::Source;
         let mut old: Preferences = serde_json::from_str(r#"{"online_lyrics":true}"#).unwrap();
         assert_eq!(old.lyric_mode(), Source::Lrclib);
+        assert!(old.lyric_translation);
         let fresh: Preferences = serde_json::from_str("{}").unwrap();
         assert!(!fresh.online_lyrics);
         assert_eq!(fresh.lyric_mode(), Source::Auto);
         old.lyric_source = Some(Source::Kugou);
+        old.lyric_translation = false;
         let saved: Preferences =
             serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
         assert_eq!(saved.lyric_mode(), Source::Kugou);
+        assert!(!saved.lyric_translation);
     }
     #[test]
     fn onboarding_is_only_automatic_for_new_installs() {
