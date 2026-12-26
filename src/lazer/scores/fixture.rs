@@ -4,7 +4,10 @@ use crate::{
     performance,
     profile::{self, Source},
 };
+use sha2::{Digest, Sha256};
 use std::fs;
+
+const CHART: &[u8] = b"osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Offline\nVersion:Test\nBeatmapID:55\nBeatmapSetID:56\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n64,192,1000,1,0\n400,192,1180,1,0\n64,192,1360,1,0\n";
 
 struct Fixture(Vec<u8>);
 
@@ -51,6 +54,9 @@ impl Fixture {
         self.array(&[spec, 0, root, 0, 0, 0, version])
     }
     fn commit(&mut self, hash: &str, version: i64) {
+        self.commit_scores(hash, version, None);
+    }
+    fn commit_scores(&mut self, hash: &str, version: i64, replay: Option<&str>) {
         let zero = self.array(&[0]);
         let mode = self.table(1, &[("OnlineID", 0, zero)], 1);
         let usernames = self.strings(&["Me", "Other"]);
@@ -73,29 +79,41 @@ impl Fixture {
         let points = self.array(&[1_000_000; 4]);
         let acc = self.node(0x0c, 4, &1.0f64.to_le_bytes().repeat(4));
         let online = self.array(&[41, if version > 2 { 42 } else { 0 }, 0, 0]);
-        let scores = self.table(
-            4,
-            &[
-                ("User", 12, users_col),
-                ("Ruleset", 12, rules),
-                ("Date", 8, dates),
-                ("DeletePending", 1, deleted),
-                ("IsLegacyScore", 1, zero),
-                ("Rank", 0, grade),
-                ("BeatmapHash", 2, hashes),
-                ("Mods", 2, mods),
-                ("Accuracy", 10, acc),
-                ("TotalScore", 0, points),
-                ("MaxCombo", 0, combo),
-                ("OnlineID", 0, online),
-                ("LegacyOnlineID", 0, zero),
-                ("Statistics", 2, stats),
-                ("MaximumStatistics", 2, stats),
-            ],
-            version,
-        );
-        let classes = self.strings(&["class_Ruleset", "class_RealmUser", "class_Score"]);
-        let tables = self.array(&[mode, users, scores]);
+        let mut fields = vec![
+            ("User", 12, users_col),
+            ("Ruleset", 12, rules),
+            ("Date", 8, dates),
+            ("DeletePending", 1, deleted),
+            ("IsLegacyScore", 1, zero),
+            ("Rank", 0, grade),
+            ("BeatmapHash", 2, hashes),
+            ("Mods", 2, mods),
+            ("Accuracy", 10, acc),
+            ("TotalScore", 0, points),
+            ("MaxCombo", 0, combo),
+            ("OnlineID", 0, online),
+            ("LegacyOnlineID", 0, zero),
+            ("Statistics", 2, stats),
+            ("MaximumStatistics", 2, stats),
+        ];
+        let mut names = vec!["class_Ruleset", "class_RealmUser"];
+        let mut tables = vec![mode, users];
+        if let Some(replay) = replay {
+            let extra = self.array(&[0]);
+            let osr = self.array(&[1]);
+            let list = self.list_branch(&[3, extra, osr, 5]);
+            fields.push(("Files", 12, self.array(&[0, list, 0, 0])));
+            let links = self.array(&[1, 2]);
+            let filenames = self.strings(&["extra.txt", "score.OSR"]);
+            let hashes = self.strings(&[hash, replay]);
+            names.extend(["class_RealmNamedFileUsage", "class_File"]);
+            tables.push(self.table(2, &[("File", 12, links), ("Filename", 2, filenames)], 1));
+            tables.push(self.table(2, &[("Hash", 2, hashes)], 1));
+        }
+        names.push("class_Score");
+        tables.push(self.table(4, &fields, version));
+        let classes = self.strings(&names);
+        let tables = self.array(&tables);
         let top = self.array(&[classes, tables]);
         let slot = (version % 2) as usize;
         self.0[slot * 8..slot * 8 + 8].copy_from_slice(&top.to_le_bytes());
@@ -224,20 +242,15 @@ fn offline_save_refresh_upload_and_merge() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let db = root.join("client.realm");
-    let chart=b"osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Offline\nVersion:Test\nBeatmapID:55\nBeatmapSetID:56\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n64,192,1000,1,0\n400,192,1180,1,0\n64,192,1360,1,0\n";
-    let hash = Sha256::digest(chart)
-        .iter()
-        .map(|n| format!("{n:02x}"))
-        .collect::<String>();
+    let hash = store(root, CHART)?;
     let path = path_for(root, &hash)?;
-    fs::create_dir_all(path.parent().unwrap())?;
-    fs::write(&path, chart)?;
     let mut realm = Fixture(vec![0; 24]);
     realm.commit(&hash, 1);
     fs::write(&db, &realm.0)?;
     let (first, old) = recent(root, "Me", 0, None)?.unwrap();
     assert_eq!(old.len(), 1);
     assert_eq!(old[0].id, 41);
+    assert!(!old[0].local.as_ref().unwrap().has_replay());
     assert!(recent(root, "Me", 0, Some(&first))?.is_none());
     assert!(recent(root, "Me", 3, None)?.unwrap().1.is_empty());
 
@@ -287,5 +300,130 @@ fn offline_save_refresh_upload_and_merge() -> Result<()> {
         performance::analyse_local(&synced[0], None, crate::preferences::Engine::Auto).is_err()
     );
     assert_eq!(fs::read(db)?, realm.0);
+    Ok(())
+}
+
+fn store(root: &Path, data: &[u8]) -> Result<String> {
+    let hash = Sha256::digest(data)
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect::<String>();
+    let path = path_for(root, &hash)?;
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(path, data)?;
+    Ok(hash)
+}
+
+#[test]
+fn replay_link_is_lazy_survives_web_merge_and_rejects_stale_or_corrupt_files() -> Result<()> {
+    use crate::replay::{Replay, test_osr};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let db = root.join("client.realm");
+    use md5::{Digest as _, Md5};
+    let chart_hash = store(root, CHART)?;
+    let md5 = format!("{:x}", Md5::digest(CHART));
+    let osr = test_osr(&md5);
+    let hash = store(root, &osr)?;
+    let path = path_for(root, &hash)?;
+    let mut realm = Fixture(vec![0; 24]);
+    realm.commit_scores(&chart_hash, 2, Some(&hash));
+    fs::write(&db, &realm.0)?;
+    let (_, plays) = recent(root, "Me", 0, None)?.unwrap();
+    assert!(!plays[1].local.as_ref().unwrap().has_replay());
+    let mut web = profile::compose("Me", Source::Web, None, &[]);
+    let mut uploaded = plays[0].clone();
+    uploaded.local = None;
+    uploaded.id = 42;
+    web.plays.push(uploaded);
+    let merged = profile::compose("Me", Source::Combined, Some(&web), &plays);
+    let local = merged.plays[0].local.as_ref().unwrap();
+    assert_eq!(merged.plays[0].id, 42);
+    assert!(local.has_replay());
+    let cancel = AtomicBool::new(false);
+    assert!(local.replay_bytes(&AtomicBool::new(true)).is_err());
+    assert_eq!(
+        Replay::parse(&local.replay_bytes(&cancel)?)?.beatmap_md5,
+        md5
+    );
+    // 不缓存回放内容。文件损坏或对应成绩被删除时，旧页面也不能读到错误回放。
+    fs::write(&path, b"changed")?;
+    assert!(local.replay_bytes(&cancel).is_err());
+    fs::write(&path, &osr)?;
+    realm.commit_scores(&chart_hash, 1, Some(&hash));
+    fs::write(&db, &realm.0)?;
+    assert!(local.replay_bytes(&cancel).is_err());
+    assert_eq!(fs::read(db)?, realm.0);
+    Ok(())
+}
+
+#[test]
+fn replay_resolves_exact_installed_revision_and_prefers_complete_copy() -> Result<()> {
+    use crate::lazer::{Location, replays::resolve};
+    use md5::{Digest as _, Md5};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let chart = b"osu file format v14\n[General]\nAudioFilename: audio\\track.mp3\nMode:0\n[Events]\n0,0,\"pic/bg.png\",0,0\n";
+    let hash = store(root, chart)?;
+    let md5 = format!("{:x}", Md5::digest(chart));
+    let audio = store(root, b"audio")?;
+    let art = store(root, b"image")?;
+    let deleted_audio = store(root, b"deleted")?;
+    let mut db = Fixture(vec![0; 24]);
+    // 三份相同文件。第一份待删除，第二份只有音频，第三份资源完整。
+    let deleted = db.array(&[1, 0, 0]);
+    let gone = db.array(&[2, 1]);
+    let partial = db.array(&[0]);
+    let full = db.array(&[0, 1]);
+    let lists = db.array(&[gone, partial, full]);
+    let sets = db.table(3, &[("DeletePending", 1, deleted), ("Files", 12, lists)], 1);
+    let owners = db.array(&[1, 2, 3]);
+    let hashes = db.strings(&[hash.as_str(); 3]);
+    let checksums = db.strings(&[md5.to_ascii_uppercase().as_str(); 3]);
+    let maps = db.table(
+        3,
+        &[
+            ("BeatmapSet", 12, owners),
+            ("Hash", 2, hashes),
+            ("MD5Hash", 2, checksums),
+        ],
+        1,
+    );
+    let names = db.strings(&["Audio/Track.MP3", r"pic\bg.png", "audio/track.mp3"]);
+    let usage = db.table(3, &[("File", 12, owners), ("Filename", 2, names)], 1);
+    let hashes = db.strings(&[&audio, &art, &deleted_audio]);
+    let files = db.table(3, &[("Hash", 2, hashes)], 1);
+    let classes = db.strings(&[
+        "class_BeatmapSet",
+        "class_Beatmap",
+        "class_RealmNamedFileUsage",
+        "class_File",
+    ]);
+    let tables = db.array(&[sets, maps, usage, files]);
+    let top = db.array(&[classes, tables]);
+    db.0[..8].copy_from_slice(&top.to_le_bytes());
+    db.0[16..20].copy_from_slice(b"T-DB");
+    db.0[20] = 24;
+    let database = root.join("client.realm");
+    fs::write(&database, &db.0)?;
+    let location = Location {
+        manual: Some(root.to_owned()),
+        exe: None,
+    };
+    let cancel = AtomicBool::new(false);
+    assert!(resolve(location.clone(), &md5, &AtomicBool::new(true)).is_err());
+    assert!(resolve(location.clone(), &"f".repeat(32), &cancel).is_err());
+    let assets = resolve(location.clone(), &md5, &cancel)?;
+    assert_eq!(assets.chart, chart);
+    assert_eq!(assets.chart_path, path_for(root, &hash)?);
+    assert_eq!(assets.audio, Some(path_for(root, &audio)?));
+    assert_eq!(assets.background, Some(path_for(root, &art)?));
+    fs::remove_file(path_for(root, &audio)?)?;
+    let silent = resolve(location.clone(), &md5, &cancel)?;
+    assert!(silent.audio.is_none());
+    assert_eq!(silent.background, assets.background);
+    fs::write(path_for(root, &hash)?, b"another version")?;
+    assert!(resolve(location, &md5, &cancel).is_err());
+    assert_eq!(fs::read(database)?, db.0);
     Ok(())
 }

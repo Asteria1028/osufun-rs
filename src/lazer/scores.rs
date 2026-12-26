@@ -2,22 +2,21 @@
 //! 关联字段保存的是 `ObjKey + 1`，解析后要按对象键查找，不能直接当成行号或模式编号。
 use super::{
     File, Header, header,
-    realm::{Table, catalog, path_for},
+    realm::{NamedFiles, Table, catalog, check_cancel, path_for, read_stored, snapshot},
 };
 use crate::profile::{Judgments, Map, Play, Song};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 const LIMIT: usize = 100;
 
-const MAX_CHART: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_CHART: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default)]
 pub struct Local {
@@ -27,25 +26,64 @@ pub struct Local {
     pub legacy: bool,
     root: PathBuf,
     beatmap: i64,
+    replay_score: Option<i64>,
 }
 
 impl Local {
     pub fn bytes(&self) -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        let file = File::open(path_for(&self.root, &self.hash)?)
-            .context("本机已找不到该局对应版本的谱面")?;
-        file.take(MAX_CHART + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            !bytes.is_empty() && bytes.len() as u64 <= MAX_CHART,
-            "本机谱面文件大小异常"
-        );
-        use std::fmt::Write;
-        let mut actual = String::with_capacity(64);
-        for b in Sha256::digest(&bytes) {
-            write!(actual, "{b:02x}")?
-        }
-        ensure!(actual == self.hash, "本机谱面与成绩记录的版本不符");
-        Ok(bytes)
+        read_stored(
+            &self.root,
+            &self.hash,
+            "谱面",
+            MAX_CHART,
+            &AtomicBool::new(false),
+        )
+    }
+
+    /// 只检查当前成绩是否有关联文件。文件是否仍在磁盘上，要在点开回放时确认。
+    pub fn has_replay(&self) -> bool {
+        self.replay_score.is_some()
+    }
+
+    pub fn replay_bytes(&self, cancel: &AtomicBool) -> Result<Vec<u8>> {
+        check_cancel(cancel)?;
+        let score_key = self.replay_score.context("这局成绩没有保存本机回放")?;
+        let hash = snapshot(&self.root, |f, version| {
+            check_cancel(cancel)?;
+            let (names, tables) = catalog(f, version)?;
+            let scores = Table::new(f, &names, &tables, "class_Score")?;
+            let (score, row) = scores
+                .lookup(f, score_key)
+                .context("本机成绩已变化，请刷新")?;
+            // 游戏可能在加载成绩列表之后写入或删除数据。除了对象键，还需核对成绩的时间和谱面版本。
+            let date = scores.column(f, &score, "Date", 8)?;
+            ensure!(
+                scores.column(f, &score, "DeletePending", 1)?.int(row)? == 0
+                    && date.child(f, 0)?.int(row + 1)? == self.time.timestamp()
+                    && date.child(f, 1)?.int(row)? == i64::from(self.time.timestamp_subsec_nanos())
+                    && scores
+                        .column(f, &score, "BeatmapHash", 2)?
+                        .text(f, row)?
+                        .eq_ignore_ascii_case(&self.hash),
+                "本机成绩已变化，请刷新"
+            );
+            let files = NamedFiles::new(f, &names, &tables)?;
+            for key in scores.file_links(f, &score, row, cancel)? {
+                check_cancel(cancel)?;
+                let entry = files.entry(f, key)?;
+                if entry.name.to_ascii_lowercase().ends_with(".osr") {
+                    return entry.hash(f);
+                }
+            }
+            bail!("这局成绩没有保存本机回放")
+        })?;
+        read_stored(
+            &self.root,
+            &hash,
+            "回放",
+            crate::replay::MAX_REPLAY_BYTES,
+            cancel,
+        )
     }
 
     // Resolve a background only for the selected play. The filename in an
@@ -70,27 +108,13 @@ impl Local {
         let sets = get(f, "class_BeatmapSet")?;
         let set_key = maps.column(f, &map, "BeatmapSet", 12)?.int(idx)?;
         let (set, idx) = sets.lookup(f, set_key)?;
-        let list = sets.column(f, &set, "Files", 12)?.child(f, idx)?;
-        let usages = get(f, "class_RealmNamedFileUsage")?;
-        ensure!(
-            list.flags & 0x80 == 0 && list.count <= 1024,
-            "背景文件索引过大"
-        );
-        for i in 0..list.count {
-            // Unlike a singular link, an entry in a link list holds a raw ObjKey.
-            let key = list.int(i)?.checked_add(1).context("背景文件索引异常")?;
-            let (entry, idx) = usages.lookup(f, key)?;
-            let filename = usages.column(f, &entry, "Filename", 2)?.text(f, idx)?;
-            if !filename.replace('\\', "/").eq_ignore_ascii_case(&name) {
+        let files = NamedFiles::new(f, &names, &tables)?;
+        for key in sets.file_links(f, &set, idx, &AtomicBool::new(false))? {
+            let entry = files.entry(f, key)?;
+            if !entry.name.replace('\\', "/").eq_ignore_ascii_case(&name) {
                 continue;
             }
-            let files = get(f, "class_File")?;
-            let key = usages.column(f, &entry, "File", 12)?.int(idx)?;
-            let (record, i) = files.lookup(f, key)?;
-            let hash = files
-                .column(f, &record, "Hash", 2)?
-                .text(f, i)?
-                .to_ascii_lowercase();
+            let hash = entry.hash(f)?;
             ensure!(header(f)? == before, "文件索引已更新");
             let path = path_for(&self.root, &hash)?;
             let mut file = File::open(&path)?;
@@ -128,6 +152,7 @@ fn judgements(s: &str) -> Result<Judgments> {
 }
 
 struct Candidate {
+    score_key: i64,
     time: DateTime<Utc>,
     leaf: usize,
     row: usize,
@@ -177,7 +202,7 @@ fn chart_info(local: &Local) -> Result<(Map, Song)> {
     ))
 }
 
-fn load(
+fn load<const ROWS: usize>(
     file: &mut File,
     header: &Header,
     root: &Path,
@@ -204,20 +229,21 @@ fn load(
     let rules = get(file, "class_Ruleset")?;
     let mut modes = HashMap::new();
     let mut rows = Vec::new();
-    let leaves = scores.leaves(file)?;
-    for (leaf, node) in leaves.iter().enumerate() {
-        let dates = scores.column(file, node, "Date", 8)?;
+    let mut leaves = Vec::new();
+    scores.visit(file, |file, node, keys| {
+        let leaf = leaves.len();
+        let dates = scores.column(file, &node, "Date", 8)?;
         let seconds = dates.child(file, 0)?;
         let nanos = dates.child(file, 1)?;
-        let pending = scores.column(file, node, "DeletePending", 1)?;
-        let ruleset = scores.column(file, node, "Ruleset", 12)?;
-        let links = scores.column(file, node, "User", 12)?;
-        let legacy = scores.column(file, node, "IsLegacyScore", 1)?;
+        let pending = scores.column(file, &node, "DeletePending", 1)?;
+        let ruleset = scores.column(file, &node, "Ruleset", 12)?;
+        let links = scores.column(file, &node, "User", 12)?;
+        let legacy = scores.column(file, &node, "IsLegacyScore", 1)?;
         ensure!(
-            seconds.count == pending.count + 1 && nanos.count == pending.count,
+            seconds.count == keys.len() + 1 && nanos.count == keys.len(),
             "成绩时间格式异常"
         );
-        for row in 0..pending.count {
+        for (row, &score_key) in keys.iter().enumerate() {
             if pending.int(row)? != 0 {
                 continue;
             }
@@ -243,6 +269,7 @@ fn load(
             }
             if let Some(time) = DateTime::<Utc>::from_timestamp(sec, nanos.int(row)? as u32) {
                 rows.push(Candidate {
+                    score_key,
                     time,
                     leaf,
                     row,
@@ -251,7 +278,9 @@ fn load(
                 })
             }
         }
-    }
+        leaves.push(node);
+        Ok(())
+    })?;
     rows.sort_unstable_by_key(|r| std::cmp::Reverse((r.time, r.leaf, r.row)));
     let mut plays = Vec::new();
     // Avoid reading large strings for scores outside the visible history.
@@ -288,6 +317,11 @@ fn load(
             beatmap: col(file, "BeatmapInfo", 12)
                 .and_then(|v| v.int(row))
                 .unwrap_or_default(),
+            // 仅为可见成绩检查文件列表入口。旧库可能缺少此列，不影响其余成绩与 PP。
+            replay_score: col(file, "Files", 12)
+                .and_then(|v| v.child(file, row))
+                .is_ok_and(|v| v.count != 0)
+                .then_some(c.score_key),
             hash,
             owner,
             legacy: c.legacy,
@@ -327,11 +361,21 @@ fn load(
             ..Default::default()
         };
         plays.push(play);
-        if plays.len() == LIMIT {
+        if plays.len() == ROWS {
             break;
         }
     }
     Ok(Some((stamp, plays)))
+}
+
+/// 离线回归只读成绩关联，不额外加载数百张谱面的展示元数据。正常界面仍只取最近 100 条。
+#[cfg(test)]
+pub(crate) fn regression_candidates<const ROWS: usize>(root: &Path) -> Result<Vec<Play>> {
+    snapshot(root, |file, header| {
+        let (_, scores) =
+            load::<ROWS>(file, header, root, "", 0, None)?.context("没有可复核的成绩")?;
+        Ok(scores)
+    })
 }
 
 pub fn recent(
@@ -343,7 +387,7 @@ pub fn recent(
     let mut file = File::open(root.join("client.realm"))?;
     for _ in 0..3 {
         let before = header(&mut file)?;
-        let result = load(&mut file, &before, root, name, mode, previous);
+        let result = load::<LIMIT>(&mut file, &before, root, name, mode, previous);
         if header(&mut file)? != before {
             continue;
         }

@@ -2,10 +2,10 @@
 //! 谱面中的文件名只用于匹配，实际磁盘路径由曲库中的文件标识确定。
 mod resume;
 use super::{
-    Array, File, Header, Location, header,
-    realm::{Table, catalog, path_for},
+    Location,
+    realm::{NamedFiles, Table, catalog, path_for, snapshot},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 pub use resume::{Bookmark, Resume};
 use std::{
     collections::{HashMap, HashSet},
@@ -66,18 +66,6 @@ fn alternate<'a>(original: &'a str, display: &str) -> &'a str {
     if original == display { "" } else { original }
 }
 
-fn snapshot<T>(root: &Path, read: impl Fn(&mut File, &Header) -> Result<T>) -> Result<T> {
-    let mut f = File::open(root.join("client.realm")).context("无法打开本机曲库")?;
-    for _ in 0..3 {
-        let version = header(&mut f)?;
-        let result = read(&mut f, &version);
-        if version == header(&mut f)? {
-            return result;
-        }
-    }
-    bail!("osu!lazer 正在更新曲库，请稍后重试")
-}
-
 pub fn scan(location: Location, cancel: &AtomicBool) -> Result<Collection> {
     let root = location.resolve()?;
     let tracks = snapshot(&root, |f, version| {
@@ -92,9 +80,9 @@ pub fn scan(location: Location, cancel: &AtomicBool) -> Result<Collection> {
         let mut installed = HashMap::new();
         sets.visit(f, |f, node, keys| {
             check()?;
-            let deleted = sets.column(f, node, "DeletePending", 1)?;
-            let ids = sets.column(f, node, "OnlineID", 0)?;
-            let dates = sets.column(f, node, "DateAdded", 8)?.child(f, 0)?;
+            let deleted = sets.column(f, &node, "DeletePending", 1)?;
+            let ids = sets.column(f, &node, "OnlineID", 0)?;
+            let dates = sets.column(f, &node, "DateAdded", 8)?.child(f, 0)?;
             for (i, &key) in keys.iter().enumerate() {
                 if deleted.int(i)? == 0 {
                     installed.insert(
@@ -124,7 +112,7 @@ pub fn scan(location: Location, cancel: &AtomicBool) -> Result<Collection> {
         let mut tracks = Vec::with_capacity(installed.len());
         meta.visit(f, |f, node, keys| {
             check()?;
-            let mut read = |name| meta.column(f, node, name, 2)?.strings(f, keys.len());
+            let mut read = |name| meta.column(f, &node, name, 2)?.strings(f, keys.len());
             let audio = read("AudioFile")?;
             let mut rows = Vec::new();
             for (i, key) in keys.iter().enumerate() {
@@ -180,29 +168,6 @@ pub fn scan(location: Location, cancel: &AtomicBool) -> Result<Collection> {
     Ok(Collection::new(root, tracks))
 }
 
-// A list of links stores raw object keys, and large sets can have multiple leaves.
-fn file_links(f: &mut File, node: Array, depth: u8, out: &mut Vec<i64>) -> Result<()> {
-    ensure!(
-        depth < 8 && node.count <= 65536 && out.len() < 65536,
-        "谱面文件索引异常"
-    );
-    if node.flags & 0x80 != 0 {
-        // Files 是 Realm 的列表树。首槽是偏移信息，末槽是编码后的元素总数，
-        // 中间才是子节点。这里与表的 cluster 节点布局不同。
-        ensure!(node.count >= 3, "谱面文件列表缺少子节点");
-        for i in 1..node.count - 1 {
-            let child = node.child(f, i)?;
-            file_links(f, child, depth + 1, out)?;
-        }
-    } else {
-        ensure!(out.len() + node.count <= 65536, "谱面文件索引过大");
-        for i in 0..node.count {
-            out.push(node.int(i)?.checked_add(1).context("曲库文件引用溢出")?);
-        }
-    }
-    Ok(())
-}
-
 /// Resolve a single installed set on a worker. Only hashes stored by lazer
 /// become disk paths. Names from the chart are case-insensitive lookup keys.
 #[derive(Clone)]
@@ -228,8 +193,7 @@ impl Lookup {
                     if ids.int(i)? == i64::from(sid)
                         && sets.column(f, &leaf, "DeletePending", 1)?.int(i)? == 0
                     {
-                        let list = sets.column(f, &leaf, "Files", 12)?.child(f, i)?;
-                        file_links(f, list, 0, &mut links)?;
+                        links = sets.file_links(f, &leaf, i, cancel)?;
                         break;
                     }
                 }
@@ -237,20 +201,12 @@ impl Lookup {
                     break;
                 }
             }
-            let usages = Table::new(f, &names, &tables, "class_RealmNamedFileUsage")?;
-            let files = Table::new(f, &names, &tables, "class_File")?;
+            let files = NamedFiles::new(f, &names, &tables)?;
             let mut paths = HashMap::new();
             for key in links {
                 ensure!(!cancel.load(Ordering::Relaxed), "已取消");
-                let (entry, row) = usages.lookup(f, key)?;
-                let name = normalized(&usages.column(f, &entry, "Filename", 2)?.text(f, row)?);
-                let key = usages.column(f, &entry, "File", 12)?.int(row)?;
-                let (record, row) = files.lookup(f, key)?;
-                let hash = files
-                    .column(f, &record, "Hash", 2)?
-                    .text(f, row)?
-                    .to_ascii_lowercase();
-                paths.insert(name, path_for(&root, &hash)?);
+                let entry = files.entry(f, key)?;
+                paths.insert(normalized(&entry.name), path_for(&root, &entry.hash(f)?)?);
             }
             ensure!(!paths.is_empty(), "本机谱面文件缺失");
             Ok(paths)
@@ -275,8 +231,7 @@ impl Track {
         snapshot(root, |f, version| {
             let (names, tables) = catalog(f, version)?;
             let sets = Table::new(f, &names, &tables, "class_BeatmapSet")?;
-            let usages = Table::new(f, &names, &tables, "class_RealmNamedFileUsage")?;
-            let files = Table::new(f, &names, &tables, "class_File")?;
+            let files = NamedFiles::new(f, &names, &tables)?;
             let (set, i) = sets.lookup(f, self.set)?;
             ensure!(
                 sets.column(f, &set, "DeletePending", 1)?.int(i)? == 0
@@ -285,24 +240,16 @@ impl Track {
                         == self.sid,
                 "谱面已变更，请刷新音乐库"
             );
-            let list = sets.column(f, &set, "Files", 12)?.child(f, i)?;
-            let mut links = Vec::new();
-            file_links(f, list, 0, &mut links)?;
+            let links = sets.file_links(f, &set, i, &AtomicBool::new(false))?;
             let mut audio = None;
             let mut background = None;
             for key in links {
-                let (entry, row) = usages.lookup(f, key)?;
-                let name = normalized(&usages.column(f, &entry, "Filename", 2)?.text(f, row)?);
+                let entry = files.entry(f, key)?;
+                let name = normalized(&entry.name);
                 if name != self.audio && name != self.background {
                     continue;
                 }
-                let key = usages.column(f, &entry, "File", 12)?.int(row)?;
-                let (record, row) = files.lookup(f, key)?;
-                let hash = files
-                    .column(f, &record, "Hash", 2)?
-                    .text(f, row)?
-                    .to_ascii_lowercase();
-                let path = path_for(root, &hash)?;
+                let path = path_for(root, &entry.hash(f)?)?;
                 if name == self.audio {
                     audio = Some(path)
                 } else {
@@ -323,6 +270,8 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::bail;
+    use std::fs::File;
 
     #[test]
     fn compares_names_without_building_paths_from_them() {

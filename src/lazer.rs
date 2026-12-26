@@ -3,6 +3,7 @@
 pub mod cleanup;
 pub mod music;
 mod realm;
+pub mod replays;
 pub mod scores;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
