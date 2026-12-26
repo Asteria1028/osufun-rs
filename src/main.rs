@@ -22,6 +22,8 @@ mod preferences;
 mod preview;
 mod profile;
 mod replay;
+mod skin;
+mod storyboard;
 mod studio;
 mod tapping;
 mod ui;

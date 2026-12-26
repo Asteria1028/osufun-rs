@@ -92,6 +92,48 @@ impl Scrolling {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplaySkin {
+    #[default]
+    Native,
+    Lazer,
+    File(std::path::PathBuf),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplayOptions {
+    pub skin: ReplaySkin,
+    pub hits: bool,
+    pub storyboard: bool,
+    pub video: bool,
+    pub skin_hud: bool,
+    pub dim: Option<u8>,
+}
+
+impl ReplayOptions {
+    pub fn background_visible(&self) -> bool {
+        self.dim.is_none_or(|dim| dim < 100)
+    }
+
+    pub fn video_visible(&self) -> bool {
+        self.video && self.background_visible()
+    }
+}
+
+impl Default for ReplayOptions {
+    fn default() -> Self {
+        Self {
+            skin: ReplaySkin::Native,
+            hits: true,
+            storyboard: true,
+            video: true,
+            skin_hud: true,
+            dim: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -101,6 +143,7 @@ pub struct Preferences {
     pub palette: usize,
     pub animations: bool,
     pub scroll: Scrolling,
+    pub replay: ReplayOptions,
     pub network: crate::network::Settings,
     pub tray: bool,
     pub shortcuts: [String; DEFAULT_KEYS.len()],
@@ -140,6 +183,7 @@ impl Default for Preferences {
             palette: 0,
             animations: true,
             scroll: Scrolling::default(),
+            replay: Default::default(),
             network: Default::default(),
             tray: false,
             shortcuts: DEFAULT_KEYS.map(String::from),

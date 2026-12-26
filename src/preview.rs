@@ -3,6 +3,9 @@
 
 mod audio;
 pub mod ratings;
+pub mod recording;
+mod sounds;
+pub mod video;
 use crate::api::Difficulty;
 use anyhow::{Context, Result, bail, ensure};
 use audio::{Audio, Position};
@@ -130,6 +133,8 @@ pub struct Note {
     pub spinner: bool,
     pub path: Vec<Point2>,
     pub spans: i32,
+    // 纵向 MR 会在叠打阶段改变路径，原始相对坐标仍须同步翻转。
+    reflected_y: bool,
     pub number: u32,
     pub combo: usize,
     pub rim: bool,
@@ -164,13 +169,22 @@ pub struct Chart {
 }
 
 impl Chart {
-    fn new(mut map: Beatmap) -> Result<Self> {
+    fn new(map: &mut Beatmap, replay_end: Option<f32>, cancel: &AtomicBool) -> Result<Self> {
         ensure!(!map.hit_objects.is_empty(), "该难度没有可播放的物件");
+        ensure!(map.hit_objects.len() <= 250_000, "谱面物件过多，无法预览");
+        // 长图按滑条数摊分采样预算，路径点本身最多约占 32 MiB。
+        let sliders = map
+            .hit_objects
+            .iter()
+            .filter(|o| matches!(o.kind, HitObjectKind::Slider(_)))
+            .count();
+        let sample_cap = ((4 * 1024 * 1024) / sliders.max(1) - 1).clamp(1, 512);
         let mut combo = 0;
         let mut number = 0;
         let mut last = 0f32;
         let mut notes = Vec::with_capacity(map.hit_objects.len());
         for obj in &mut map.hit_objects {
+            ensure!(!cancel.load(Ordering::Relaxed), "已取消");
             let start = obj.start_time as f32;
             let end = obj.end_time() as f32;
             ensure!(
@@ -192,7 +206,7 @@ impl Chart {
                     spans = s.span_count();
                     let curve = s.path.curve();
                     // Sample the decoded curve at equal distances for constant ball velocity.
-                    let n = ((curve.dist() / 5.).ceil() as usize).clamp(1, 512);
+                    let n = ((curve.dist() / 5.).ceil() as usize).clamp(1, sample_cap);
                     path = (0..=n)
                         .map(|i| {
                             let p = curve.position_at(i as f64 / n as f64);
@@ -210,6 +224,7 @@ impl Chart {
                 pos,
                 path,
                 spans,
+                reflected_y: false,
                 spinner: matches!(obj.kind, HitObjectKind::Spinner(_)),
                 number,
                 combo,
@@ -218,7 +233,8 @@ impl Chart {
                 latest_end: last,
             });
         }
-        let duration = last + 1000.;
+        // 失败、提前结束的录像只播放到最后一帧。密度图也要按同一时长分桶。
+        let duration = replay_end.unwrap_or(last + 1000.);
         let mut density = vec![0f32; 160];
         for n in &notes {
             let i = (n.start / duration * density.len() as f32) as usize;
@@ -294,7 +310,7 @@ pub enum Resources {
     Archive(PathBuf),
     Library(Arc<std::collections::HashMap<String, PathBuf>>),
 }
-enum Reader<'a> {
+pub(crate) enum Reader<'a> {
     Archive(ZipArchive<File>),
     Library(&'a std::collections::HashMap<String, PathBuf>),
 }
@@ -306,9 +322,17 @@ impl Resources {
     ) -> Result<Self> {
         Ok(Self::Library(Arc::new(lookup.files(sid, cancel)?)))
     }
-    fn open(&self) -> Result<Reader<'_>> {
+    pub(crate) fn open(&self) -> Result<Reader<'_>> {
         match self {
-            Self::Archive(path) => Ok(Reader::Archive(ZipArchive::new(File::open(path)?)?)),
+            Self::Archive(path) => {
+                let zip = ZipArchive::new(File::open(path)?)?;
+                ensure!(
+                    zip.len() <= 32768
+                        && zip.file_names().map(str::len).sum::<usize>() <= 8 * 1024 * 1024,
+                    "压缩包文件目录过大"
+                );
+                Ok(Reader::Archive(zip))
+            }
             Self::Library(paths) => Ok(Reader::Library(paths)),
         }
     }
@@ -329,6 +353,12 @@ impl Resources {
     }
 }
 impl Reader<'_> {
+    pub(crate) fn names(&self) -> Vec<String> {
+        match self {
+            Self::Archive(zip) => zip.file_names().map(str::to_owned).collect(),
+            Self::Library(paths) => paths.keys().cloned().collect(),
+        }
+    }
     fn charts(&self) -> Result<Vec<String>> {
         match self {
             Self::Archive(zip) => chart_names(zip),
@@ -343,7 +373,7 @@ impl Reader<'_> {
             }
         }
     }
-    fn read(&mut self, name: &str, limit: u64, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    pub(crate) fn read(&mut self, name: &str, limit: u64, cancel: &AtomicBool) -> Result<Vec<u8>> {
         match self {
             Self::Archive(zip) => read_entry(zip, name, limit, cancel),
             Self::Library(paths) => {
@@ -390,8 +420,11 @@ fn read_entry(
     ensure!(!cancel.load(Ordering::Relaxed), "已取消");
     let key = name.replace('\\', "/");
     let idx = zip
-        .file_names()
-        .position(|s| s.replace('\\', "/").eq_ignore_ascii_case(&key))
+        .index_for_name(name)
+        .or_else(|| {
+            zip.file_names()
+                .position(|s| s.replace('\\', "/").eq_ignore_ascii_case(&key))
+        })
         .context("压缩包内找不到资源")?;
     let mut file = zip.by_index(idx)?;
     ensure!(file.size() <= limit, "资源过大");
@@ -446,29 +479,55 @@ impl Media {
                 break;
             }
         }
-        if let Some(map) = matched {
-            let audio = reader
-                .read(&map.audio_file, 128 * 1024 * 1024, cancel)
-                .ok()
-                .map(|data| AudioData(Arc::new(data)));
-            let background = reader
-                .read(&map.background_file, 24 * 1024 * 1024, cancel)
-                .ok()
-                .and_then(Background::new);
-            ensure!(!cancel.load(Ordering::Relaxed), "已取消");
-            return Ok(Self {
-                archive: source,
-                chart: Arc::new(Chart::new(map)?),
-                audio,
-                background,
-            });
-        }
-        bail!("压缩包内没有匹配的难度 #{}，可能是谱面版本已变更", diff.bid)
+        let mut map = matched.with_context(|| {
+            format!("压缩包内没有匹配的难度 #{}，可能是谱面版本已变更", diff.bid)
+        })?;
+        let chart = Chart::new(&mut map, None, cancel)?;
+        Self::assemble(
+            &mut reader,
+            source.clone(),
+            chart,
+            &map.audio_file,
+            &map.background_file,
+            cancel,
+        )
+    }
+
+    fn assemble(
+        reader: &mut Reader<'_>,
+        source: Resources,
+        chart: Chart,
+        audio_file: &str,
+        background_file: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        let audio = reader
+            .read(audio_file, 128 * 1024 * 1024, cancel)
+            .ok()
+            .map(|data| AudioData(Arc::new(data)));
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        let background = reader
+            .read(background_file, 24 * 1024 * 1024, cancel)
+            .ok()
+            .and_then(Background::new);
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        Ok(Self {
+            archive: source,
+            chart: Arc::new(chart),
+            audio,
+            background,
+        })
     }
 }
 
 pub struct Player {
     pub media: Media,
+    pub replay: Option<recording::ReplayTrack>,
+    /// 观看速度独立于原局的实际倍率，不能改变原始 KPS 和按键间隔。
+    pub watch_rate: f32,
+    pub loop_start: Option<f32>,
+    pub loop_end: Option<f32>,
+    resume_on_show: bool,
     pub mods: Mods,
     pub playing: bool,
     pub muted: bool,
@@ -479,16 +538,47 @@ pub struct Player {
 
 impl Player {
     pub fn new(media: Media, mods: Mods, muted: bool) -> Self {
+        Self::start(media, mods, muted, None, false)
+    }
+
+    fn start(
+        media: Media,
+        mods: Mods,
+        muted: bool,
+        replay: Option<recording::ReplayTrack>,
+        hidden: bool,
+    ) -> Self {
         let mut p = Self {
             media,
+            replay,
+            watch_rate: 1.,
+            loop_start: None,
+            loop_end: None,
             mods,
             muted,
-            playing: true,
+            playing: !hidden,
+            resume_on_show: hidden,
             position: 0.,
             last: Instant::now(),
             audio: None,
         };
-        p.seek(p.media.chart.start);
+        p.position = p.media.chart.start;
+        // 每个会话只打开一次音频设备。失败时保持静音时钟，短区间循环也不会反复启动线程。
+        let tracks = audio::Tracks {
+            music: p.media.audio.take(),
+            replay: p
+                .replay
+                .as_ref()
+                .map(|r| (r.sounds.clone(), r.data.clone())),
+        };
+        if tracks.music.is_some()
+            || tracks
+                .replay
+                .as_ref()
+                .is_some_and(|(bank, _)| !bank.is_empty())
+        {
+            p.audio = Audio::start(tracks, p.position, p.sink_speed(), p.muted, p.playing).ok();
+        }
         p
     }
 
@@ -503,11 +593,30 @@ impl Player {
         // 再用音轨纠正较大的偏差。没有可用音频时，画面仍能按相同规则前进。
         let elapsed = self.last.elapsed().as_secs_f32() * 1000.;
         self.last = Instant::now();
-        let predicted = self.position + elapsed * self.mods.speed();
-        self.position = match self.audio.as_ref().map(Audio::position) {
+        let rate = self.playback_rate();
+        let predicted = self
+            .replay
+            .as_ref()
+            .map_or(self.position + elapsed * rate, |track| {
+                track.data.advance(self.position, elapsed * self.watch_rate)
+            });
+        let position = match self.audio.as_ref().map(Audio::position) {
             Some(Position::Preparing) => return,
             Some(Position::Playing(clock)) if (clock - predicted).abs() > 40. => clock,
             _ => predicted,
+        };
+        self.advance_to(position);
+    }
+    fn advance_to(&mut self, position: f32) {
+        self.position = if let (Some(a), Some(b)) = (self.loop_start, self.loop_end) {
+            if position >= b {
+                self.seek(a);
+                return;
+            }
+            // 解码器可能先回报 A 点之前的音频包。等待时钟追上，避免不停重建音源。
+            position.max(a)
+        } else {
+            position
         };
         if self.position >= self.media.chart.duration {
             self.position = self.media.chart.duration;
@@ -515,24 +624,39 @@ impl Player {
             self.sync_audio(None);
         }
     }
+    fn sink_speed(&self) -> f32 {
+        if self.replay.is_some() {
+            self.watch_rate
+        } else {
+            self.mods.speed()
+        }
+    }
     fn sync_audio(&mut self, seek: Option<f32>) {
+        let rate = self.sink_speed();
         if let Some(audio) = &mut self.audio {
-            audio.update(seek, self.playing, self.muted, self.mods);
+            audio.update(seek, self.playing, self.muted, rate);
         }
     }
     pub fn seek(&mut self, ms: f32) {
-        self.position = ms.clamp(0., self.media.chart.duration);
-        if self.has_audio() {
-            self.sync_audio(Some(self.position));
-        } else {
-            self.audio = self.media.audio.clone().and_then(|data| {
-                Audio::open(data, self.position, self.mods, self.muted, self.playing).ok()
-            });
+        if !ms.is_finite() {
+            return;
         }
+        self.position = ms.clamp(0., self.media.chart.duration);
+        if let (Some(a), Some(b)) = (self.loop_start, self.loop_end)
+            && !(a..=b).contains(&self.position)
+        {
+            self.clear_loop();
+        }
+        self.sync_audio(Some(self.position));
         self.last = Instant::now();
     }
     pub fn toggle_play(&mut self) {
-        if !self.playing && self.position >= self.media.chart.duration {
+        if !self.playing
+            && let (Some(a), Some(b)) = (self.loop_start, self.loop_end)
+            && !(a..b).contains(&self.position)
+        {
+            self.seek(a)
+        } else if !self.playing && self.position >= self.media.chart.duration {
             self.seek(0.)
         }
         self.playing = !self.playing;
@@ -540,6 +664,9 @@ impl Player {
         self.sync_audio(None);
     }
     pub fn set_mods(&mut self, mods: Mods) {
+        if self.replay.is_some() {
+            return;
+        }
         self.mods = mods;
         self.sync_audio(None);
     }
@@ -585,7 +712,7 @@ mod tests {
 
     #[test]
     fn slider_reverses_and_stays_visible() {
-        let map: Beatmap = "osu file format v14
+        let mut map: Beatmap = "osu file format v14
 [Difficulty]
 SliderMultiplier:1
 [TimingPoints]
@@ -596,7 +723,7 @@ SliderMultiplier:1
 "
         .parse()
         .unwrap();
-        let c = Chart::new(map).unwrap();
+        let c = Chart::new(&mut map, None, &AtomicBool::new(false)).unwrap();
         assert_eq!(c.notes[0].end, 3000.);
         assert_eq!(c.notes[0].at(2000.), Point2(300., 100.));
         assert_eq!(c.notes[0].at(3000.), Point2(100., 100.));
@@ -627,7 +754,7 @@ SliderMultiplier:1
             assert!(media.chart.duration > 10000. && media.background.is_some());
             let audio = media.audio.unwrap();
             if mode == 0 && std::env::var_os("OSUFUN_TEST_AUDIO").is_some() {
-                let stream = Audio::open(audio.clone(), 0., Mods::default(), true, true).unwrap();
+                let stream = Audio::open(audio.clone(), 0., 1., true, true).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(4);
                 while !matches!(stream.position(), Position::Playing(ms) if ms > 0.)
                     && Instant::now() < deadline

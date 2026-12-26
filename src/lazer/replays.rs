@@ -231,6 +231,21 @@ mod tests {
     use anyhow::Context;
 
     #[test]
+    #[ignore = "Reads local game.ini and the selected custom skin in client.realm"]
+    fn local_selected_skin() -> Result<()> {
+        let paths = selected_skin(&Location::default(), &AtomicBool::new(false))?;
+        ensure!(paths.values().any(|p| p.is_file()));
+        let skin = crate::skin::Skin::from_library(&paths, &AtomicBool::new(false))?;
+        ensure!(skin.bytes() > 0);
+        println!(
+            "selected skin files: {}, decoded bytes: {}",
+            paths.len(),
+            skin.bytes()
+        );
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "Reads only the local lazer score, replay and beatmap files. Does not open an output device."]
     fn local_lazer_replays() -> Result<()> {
         let location = Location::default();

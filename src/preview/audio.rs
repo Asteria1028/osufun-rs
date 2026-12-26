@@ -1,7 +1,13 @@
 //! 预览音频的设备和解码器始终留在同一条工作线程。
 //! UI 只提交目标状态、读取音源位置，不等待驱动、解码器或音频回调。
 
-use super::{AudioData, Mods};
+mod original;
+mod stretch;
+
+use super::{
+    AudioData,
+    sounds::{Mix, Sounds, stereo},
+};
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
 use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
@@ -45,13 +51,32 @@ struct Target {
     speed: f32,
 }
 
+pub(super) struct Tracks {
+    pub music: Option<AudioData>,
+    pub replay: Option<(Arc<Sounds>, Arc<crate::replay::Replay>)>,
+}
+
 pub(super) struct Audio {
     tx: Sender<Target>,
     target: Target,
 }
 
 impl Audio {
-    pub fn open(data: AudioData, ms: f32, mods: Mods, muted: bool, playing: bool) -> Result<Self> {
+    #[cfg(test)]
+    pub fn open(data: AudioData, ms: f32, speed: f32, muted: bool, playing: bool) -> Result<Self> {
+        Self::start(
+            Tracks {
+                music: Some(data),
+                replay: None,
+            },
+            ms,
+            speed,
+            muted,
+            playing,
+        )
+    }
+
+    pub fn start(data: Tracks, ms: f32, speed: f32, muted: bool, playing: bool) -> Result<Self> {
         let (tx, rx) = async_channel::bounded(1);
         let audio = Self {
             tx,
@@ -59,7 +84,7 @@ impl Audio {
                 seek: Seek::new(ms),
                 playing,
                 muted,
-                speed: mods.speed(),
+                speed,
             },
         };
         audio.send();
@@ -87,14 +112,14 @@ impl Audio {
         }
     }
 
-    pub fn update(&mut self, seek: Option<f32>, playing: bool, muted: bool, mods: Mods) {
+    pub fn update(&mut self, seek: Option<f32>, playing: bool, muted: bool, speed: f32) {
         if let Some(ms) = seek {
             // 每次跳转都有独立的时钟。旧解码器即使还在回调，也写不到新的时间轴上。
             self.target.seek = Seek::new(ms);
         }
         self.target.playing = playing;
         self.target.muted = muted;
-        self.target.speed = mods.speed();
+        self.target.speed = speed;
         self.send();
     }
 
@@ -128,7 +153,31 @@ impl Drop for SourceClock {
     }
 }
 
-fn prepare(stream: &OutputStream, data: &AudioData, seek: &Arc<Seek>) -> Result<Sink> {
+fn prepare(stream: &OutputStream, tracks: &Tracks, seek: &Arc<Seek>) -> Result<Sink> {
+    if let Some((bank, replay)) = &tracks.replay {
+        // 音轨与打击音共用原局时钟。无音乐或音乐提前结束时仍可继续播放判定音。
+        let offset = Duration::from_secs_f32(seek.ms / 1000.);
+        let music = tracks.music.as_ref().and_then(|data| {
+            let mut source = crate::music::decoder::bytes(data.clone(), None).ok()?;
+            if seek.ms > 0. {
+                source.try_seek(offset).ok()?;
+            }
+            Some(Box::new(stereo(source)) as Box<dyn Iterator<Item = f32> + Send>)
+        });
+        let mix = original::Original::new(replay.clone(), bank.clone(), seek.ms, music);
+        let sink = Sink::connect_new(stream.mixer());
+        sink.pause();
+        let clock = SourceClock(seek.clone());
+        clock.report(offset);
+        sink.append(mix.periodic_access(Duration::from_millis(5), move |s| {
+            clock.report(s.map_position())
+        }));
+        return Ok(sink);
+    }
+    let data = tracks
+        .music
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("无音频"))?;
     // 从共享的音频字节重建解码器，直接按音源时间定位。DT/HT 只在输出时变速。
     let mut source = crate::music::decoder::bytes(data.clone(), None)?.track_position();
     if seek.ms > 0. {
@@ -146,7 +195,7 @@ fn prepare(stream: &OutputStream, data: &AudioData, seek: &Arc<Seek>) -> Result<
     Ok(sink)
 }
 
-fn play(data: AudioData, rx: Receiver<Target>) -> Result<()> {
+fn play(data: Tracks, rx: Receiver<Target>) -> Result<()> {
     if rx.is_closed() {
         return Ok(());
     }
@@ -206,13 +255,9 @@ mod tests {
         old.report(Duration::from_millis(15));
         assert!(matches!(audio.position(), Position::Playing(15.)));
         for ms in 100..=300 {
-            audio.update(Some(ms as f32), true, false, Mods::default());
+            audio.update(Some(ms as f32), true, false, 1.);
         }
-        let dt = Mods {
-            dt: true,
-            ..Default::default()
-        };
-        audio.update(None, false, true, dt);
+        audio.update(None, false, true, 1.5);
         assert_eq!(rx.len(), 1);
         let last = rx.try_recv().unwrap();
         assert_eq!(
@@ -250,7 +295,7 @@ mod tests {
         wav.extend(b"data");
         wav.extend(len.to_le_bytes());
         wav.resize(44 + len as usize, 0);
-        let mut audio = Audio::open(AudioData(Arc::new(wav)), 0., Mods::default(), true, true)?;
+        let mut audio = Audio::open(AudioData(Arc::new(wav)), 0., 1., true, true)?;
         let wait = |audio: &Audio, low: f32, high: f32| -> Result<f32> {
             let deadline = Instant::now() + Duration::from_secs(4);
             while Instant::now() < deadline && audio.available() {
@@ -265,27 +310,15 @@ mod tests {
         };
         wait(&audio, 30., 1500.)?;
         for i in 0..50 {
-            audio.update(Some(1200. + i as f32 * 20.), true, true, Mods::default());
+            audio.update(Some(1200. + i as f32 * 20.), true, true, 1.);
         }
-        let dt = Mods {
-            dt: true,
-            ..Default::default()
-        };
-        audio.update(Some(4000.), false, true, dt);
+        audio.update(Some(4000.), false, true, 1.5);
         let paused = wait(&audio, 3900., 4100.)?;
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(wait(&audio, 3900., 4100.)?, paused);
-        audio.update(None, true, true, dt);
+        audio.update(None, true, true, 1.5);
         wait(&audio, 4050., 5500.)?;
-        audio.update(
-            Some(250.),
-            true,
-            true,
-            Mods {
-                ht: true,
-                ..Default::default()
-            },
-        );
+        audio.update(Some(250.), true, true, 0.75);
         wait(&audio, 300., 1200.)?;
         Ok(())
     }
