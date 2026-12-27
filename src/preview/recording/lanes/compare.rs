@@ -55,6 +55,7 @@ pub(crate) struct Stats {
     /// 沿用 Inputs::progress 的档位次序。只读这一局独立核对过的判定。
     pub counts: Option<[u32; 6]>,
     pub drum_bonus: Option<[u32; 2]>,
+    pub bananas: Option<u32>,
     pub releases: Option<u32>,
 }
 
@@ -179,6 +180,7 @@ impl Pair {
                 } else {
                     None
                 },
+                bananas: input.bananas_between(from, last).map(|v| v.len() as u32),
                 // 断按按实际松键时刻统计，长按尾判的时刻和档位不能用来替代。
                 releases: if breaks {
                     input.releases_between(from, last)

@@ -291,6 +291,13 @@ impl Playback {
                     ));
                 }
             }
+            if a.bananas.is_some() || b.bananas.is_some() {
+                body = body.child(
+                    line("接住香蕉", number(a.bananas), number(b.bananas))
+                        .id("compare-bananas")
+                        .test_support(),
+                );
+            }
             if a.releases.is_some() || b.releases.is_some() {
                 body = body.child(
                     line("长按断按", number(a.releases), number(b.releases))

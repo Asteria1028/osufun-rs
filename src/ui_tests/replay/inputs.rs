@@ -291,6 +291,83 @@ fn mania_rounded_releases_can_be_reviewed_without_claiming_exact_grades(cx: &mut
 }
 
 #[gpui_kit::test]
+fn native_catch_bananas_seek_loop_and_compare_without_changing_accuracy(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.background_executor.allow_parking();
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = b"osu file format v14\n[General]\nMode:2\n[Metadata]\nTitle:Shower\nArtist:Fixture\nVersion:Test\n[Difficulty]\nCircleSize:5\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n106,192,500,1,0\n256,192,1000,8,0,1300\n256,192,2400,1,0\n";
+    let hash = format!("{:x}", Md5::digest(raw));
+    let map = tmp.path().join("bonus.osu");
+    std::fs::write(&map, raw).unwrap();
+    let [a, b] = [(106, 2), (256, 0)].map(|(x, n)| {
+        let frames = format!("0|{x}|0|0,3000|{x}|0|0,");
+        let extra =
+            format!(r#"{{"mods":[],"statistics":{{"great":1,"miss":1,"large_bonus":{n}}}}}"#);
+        let mut bytes = crate::replay::test_modded_frames(&hash, &frames, &extra);
+        bytes[0] = 2;
+        let path = tmp.path().join(format!("catch-{n}.osr"));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    });
+    for paired in [false, true] {
+        let (handle, view) = profile(cx, 930., 600.);
+        let files = if paired {
+            vec![a.clone(), b.clone(), map.clone()]
+        } else {
+            vec![a.clone(), map.clone()]
+        };
+        drop_files(cx, handle, files);
+        wait_for_load(cx, &view);
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let child = view.read(cx).preview.playback().unwrap().clone();
+            let v = child.read(cx);
+            let input = v.player.replay.as_ref().unwrap().lanes.as_ref().unwrap();
+            assert_eq!(input.bananas_between(0., 999.).unwrap().len(), 0);
+            assert_eq!(input.bananas_between(0., 1000.).unwrap().len(), 1);
+            assert_eq!(input.bananas_between(0., 1300.).unwrap().len(), 2);
+            assert_eq!(input.progress(999.), input.progress(1300.));
+            if paired {
+                let pair = v.comparison.as_ref().unwrap().lanes().unwrap();
+                assert_eq!(
+                    pair.progress(input, 1300.).unwrap().map(|s| s.bananas),
+                    [Some(2), Some(0)]
+                );
+                for (start, end) in [(900., 1300.), (1300., 2000.)] {
+                    let section = pair.range(input, start, end).unwrap();
+                    assert_eq!(section.map(|s| s.bananas), [Some(1), Some(0)]);
+                    assert_eq!(pair.accuracies(input, section), [None, None]);
+                }
+                assert!(w.find("compare-bananas").visible());
+                child.update(cx, |v, cx| {
+                    v.player.loop_start = Some(900.);
+                    v.player.loop_end = Some(1300.);
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                assert!(w.find("compare-bananas").visible());
+            } else {
+                w.click("input-progress", cx);
+                for at in [1000., 1300., 1000.] {
+                    w.render_frame(cx);
+                    let marker = w.find("input-banana");
+                    assert!(marker.visible() && marker.bounds().right() <= px(930.));
+                    w.click("input-banana", cx);
+                    let player = &child.read(cx).player;
+                    assert!(!player.playing);
+                    assert_eq!(player.position(), at);
+                }
+            }
+            w.click("replay-back", cx);
+            w.remove_window();
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
 fn paired_mania_verified_regrabs_distinguish_segment_and_current_scores(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.background_executor.allow_parking();

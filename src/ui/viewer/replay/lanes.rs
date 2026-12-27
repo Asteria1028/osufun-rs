@@ -152,6 +152,26 @@ fn intervals(
                     }
                 }
                 if input.mode == 2 && !input.input_only {
+                    // 只标记核对过的香蕉。限制每帧绘制量，避免重叠的香蕉雨拖慢回放。
+                    for &(at, pos) in input
+                        .bananas_between(start, end)
+                        .unwrap_or_default()
+                        .iter()
+                        .take(256)
+                    {
+                        let dot = Bounds::new(
+                            point(x(at) - px(3.), top + h * (pos / 512.) - px(3.)),
+                            size(px(6.), px(6.)),
+                        );
+                        w.paint_quad(quad(
+                            dot,
+                            px(3.),
+                            rgb(GOLD),
+                            px(1.),
+                            rgb(BG),
+                            BorderStyle::default(),
+                        ));
+                    }
                     let first = input.targets.partition_point(|n| n.at < start);
                     for target in input.targets[first..]
                         .iter()
@@ -339,6 +359,7 @@ fn summary(
         [s.perfect, s.great, s.good, s.ok, s.meh, s.miss],
         |(counts, _)| counts,
     );
+    let mut catch_marks;
     let marks: &[(&str, u32, u32)] = match input.mode {
         0 => &[
             ("300", great, BLUE),
@@ -361,25 +382,45 @@ fn summary(
             ("150", ok, MINT),
             ("Miss", miss, ACCENT),
         ],
-        2 if current && input.tiny_verified() => &[
-            ("水果", great, BLUE),
-            ("水滴", ok, MINT),
-            ("小水滴", meh, GOLD),
-            ("漏接", miss, ACCENT),
-            ("小水滴漏接", good, MUTED),
-        ],
-        2 if current => &[
-            ("水果", great, BLUE),
-            ("水滴", ok, MINT),
-            ("漏接", miss, ACCENT),
-        ],
-        2 => &[
-            ("水果", catch.fruits, BLUE),
-            ("水滴", catch.droplets, MINT),
-            ("小水滴", catch.tiny, GOLD),
-            ("Miss", catch.missed, ACCENT),
-            ("小水滴漏接", catch.tiny_missed, MUTED),
-        ],
+        2 => {
+            let (fruits, droplets, tiny, missed, tiny_missed) = if current {
+                (great, ok, meh, miss, good)
+            } else {
+                (
+                    catch.fruits,
+                    catch.droplets,
+                    catch.tiny,
+                    catch.missed,
+                    catch.tiny_missed,
+                )
+            };
+            catch_marks = [
+                ("水果", fruits, BLUE),
+                ("水滴", droplets, MINT),
+                ("漏接", missed, ACCENT),
+                ("小水滴", tiny, GOLD),
+                ("小水滴漏接", tiny_missed, MUTED),
+                ("", 0, GOLD),
+            ];
+            let mut len = if !current || input.tiny_verified() {
+                5
+            } else {
+                3
+            };
+            // 原局可直接读总数。「截至此处」只使用能核对的落点，缺失时不显示零。
+            let bananas = if current {
+                input
+                    .bananas_between(f32::NEG_INFINITY, ms)
+                    .map(|v| v.len() as u32)
+            } else {
+                (r.is_lazer && r.has_statistics && s.large_bonus > 0).then_some(s.large_bonus)
+            };
+            if let Some(n) = bananas {
+                catch_marks[len] = ("香蕉", n, GOLD);
+                len += 1;
+            }
+            &catch_marks[..len]
+        }
         _ => &[
             ("MAX", perfect, LILAC),
             ("300", great, BLUE),
@@ -767,6 +808,17 @@ impl Playback {
                         INK,
                     ))
                     .when(input.estimated_rate,|r|r.child(text("AS 倍速估算",12.,GOLD).flex_shrink_0()))
+                    .when_some(input.next_banana(ms), |r, at| r.child(
+                        button("input-banana")
+                            .h(px(22.)).px(px(7.)).bg(rgb(CARD))
+                            .child(icon(I::Crosshair, 13., GOLD))
+                            .child(text("下一颗香蕉",12.,GOLD))
+                            .tooltip(|w,cx| Tooltip::new("暂停并定位下一颗接住的香蕉。金点只计入奖励分。").build(w,cx))
+                            .on_click(cx.listener(move |s,_,w,cx|{
+                                w.focus(&s.focus,cx);
+                                s.inspect_ms(at,cx);
+                            })).test_support()
+                    ))
                     .when_some(input.next_border(ms), |r, at| r.child(
                         button("input-border")
                             .h(px(22.)).px(px(7.)).bg(rgb(CARD))
@@ -893,8 +945,13 @@ impl Playback {
         } else if map_clock {
             "原局变速未知，按谱面时间回放。仅展示原始操作和结算。".into()
         } else if input.mode == 2 && input.checked {
-            let mut info =
-                String::from("水果与水滴计数吻合，绿点表示接住。\n小水滴与香蕉不参与定位。");
+            let mut info = String::from("绿点表示接住的水果和水滴。");
+            if input
+                .bananas_between(f32::NEG_INFINITY, f32::INFINITY)
+                .is_some_and(|v| !v.is_empty())
+            {
+                info.push_str("\n金点表示接住的香蕉，只加分，不影响连击和准确率。");
+            }
             if !input.missed.is_empty() {
                 info.push_str("\n粉点为推算的 Miss，J / K 跳转。");
             }

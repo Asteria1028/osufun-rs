@@ -148,6 +148,8 @@ pub(crate) struct Inputs {
     #[cfg(test)]
     pub mania_counts: Option<[u32; 6]>,
     pub targets: Vec<catch::Target>,
+    // None 表示没有可核对的香蕉雨。空切片表示雨中确实没接到香蕉。
+    bananas: Option<Box<[(f32, f32)]>>,
     pub drums: taiko::Drums,
     pub reference: Option<Reference>,
     pub mode: u8,
@@ -401,6 +403,26 @@ impl Inputs {
         (self.checked && self.partial).then_some(self.until)
     }
 
+    /// 返回闭区间内已核对的香蕉落点。累计、A/B 片段和可见区间共用同一份索引。
+    pub fn bananas_between(&self, start: f32, last: f32) -> Option<&[(f32, f32)]> {
+        let hits = self.bananas.as_deref()?;
+        if !self.checked || start.is_nan() || last.is_nan() || start > last {
+            return None;
+        }
+        let start = hits.partition_point(|&(at, _)| at < start);
+        let hits = &hits[start..];
+        Some(&hits[..hits.partition_point(|&(at, _)| at <= last)])
+    }
+
+    pub fn next_banana(&self, ms: f32) -> Option<f32> {
+        let hits = self.bananas.as_deref()?;
+        if !self.checked || !ms.is_finite() {
+            return None;
+        }
+        let next = hits.partition_point(|&(at, _)| at <= ms);
+        hits.get(next).or_else(|| hits.first()).map(|p| p.0)
+    }
+
     pub fn early_releases(&self) -> &[(f32, u8)] {
         self.timeline
             .as_ref()
@@ -598,6 +620,7 @@ impl Inputs {
                         data.times.add(grade, n.at);
                     }
                     data.targets = result.targets;
+                    data.bananas = result.bananas;
                 }
                 None
             }
@@ -721,6 +744,7 @@ impl Inputs {
             #[cfg(test)]
             mania_counts: None,
             targets: Vec::new(),
+            bananas: None,
             drums: Default::default(),
             reference: None,
             mode,

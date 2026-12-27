@@ -44,6 +44,7 @@ fn half_width(cs: f32) -> f32 {
 
 pub(super) struct Verified {
     pub targets: Vec<Target>,
+    pub bananas: Option<Box<[(f32, f32)]>>,
     pub tiny: [Vec<f32>; 2],
     pub tiny_complete: bool,
     pub score_events: Option<Trace>,
@@ -229,6 +230,7 @@ fn scan(
     let check_bananas = current && can_score && replay.has_statistics;
     let include_suffix = can_score && failure.is_some();
     let mut bananas = Vec::new();
+    let mut saw_shower = false;
     let frames = replay.frames();
     let frames = &frames[..frames.partition_point(|f| f.ms <= until)];
     let check_tiny =
@@ -276,10 +278,19 @@ fn scan(
         // MR 作用于最终落点，录像中的移动路径已经是玩家实际位置。
         let x = if layout.mirror { 512. - x } else { x }.clamp(0., 512.);
         if kind == Kind::Banana {
+            saw_shower = true;
             can_score &= check_bananas;
             if can_score {
                 match missed_at(frames, at, x, layout.radius, replay) {
-                    Some(false) => bananas.push(at),
+                    Some(false) => {
+                        // 提前超过可核对的总数就停止保留落点，继续推进后续随机序列。
+                        if bananas.len() < (r.large_bonus as usize).min(super::scoring::MAX_STEPS) {
+                            bananas.push((at, x));
+                        } else {
+                            bananas = Vec::new();
+                            can_score = false;
+                        }
+                    }
                     Some(true) => {}
                     None => can_score = false,
                 }
@@ -370,8 +381,16 @@ fn scan(
     } else {
         None
     };
+    // 只记录接住的香蕉。漏接不影响连击或准确率，不能混到主物件和 Miss 列表里。
+    // 每个落点保留时间和横坐标。重叠香蕉雨按时间排好，回拖时直接二分取可见区间。
+    let bananas = (check_bananas && saw_shower && score_events.is_some()).then(|| {
+        bananas.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        bananas.into_boxed_slice()
+    });
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消接取核对");
     Ok(Some(Verified {
         targets,
+        bananas,
         tiny,
         // walk 在漏掉小水滴生成时会返回不完整。只有确实没有小水滴或
         // 命中与漏接都能核对时，才能把主物件和小水滴放在同一个分母里。
@@ -384,7 +403,7 @@ fn scan(
 fn score_trace(
     targets: &[Target],
     tiny: &[Vec<f32>; 2],
-    bananas: &[f32],
+    bananas: &[(f32, f32)],
     totals: CatchTotals,
     cancel: &AtomicBool,
 ) -> Result<Option<Trace>> {
@@ -417,17 +436,16 @@ fn score_trace(
         };
         trace.add(target.at, target.at, kind);
     }
-    for (times, kind) in [
-        (tiny[0].as_slice(), ScoreKind::Tiny),
-        (tiny[1].as_slice(), ScoreKind::TinyMiss),
-        (bananas, ScoreKind::Banana),
-    ] {
-        for (i, &at) in times.iter().enumerate() {
-            if i.is_multiple_of(1024) {
-                ensure!(!cancel.load(Ordering::Relaxed), "已取消接取核对");
-            }
-            trace.add(at, at, kind);
+    let extras = tiny[0]
+        .iter()
+        .map(|&at| (at, ScoreKind::Tiny))
+        .chain(tiny[1].iter().map(|&at| (at, ScoreKind::TinyMiss)))
+        .chain(bananas.iter().map(|&(at, _)| (at, ScoreKind::Banana)));
+    for (i, (at, kind)) in extras.enumerate() {
+        if i.is_multiple_of(1024) {
+            ensure!(!cancel.load(Ordering::Relaxed), "已取消接取核对");
         }
+        trace.add(at, at, kind);
     }
     // 分数事件由公共计分器按时间归并，此处无需再次排序或复制。
     Ok((trace.events.len() == events).then_some(trace))
@@ -667,11 +685,16 @@ mod tests {
         r.mods = vec![json!({"acronym":"HR"}), json!({"acronym":"MR"})];
         let v = verify(&map, &r);
         assert_eq!(v.targets.len(), 1);
+        let hits = v.bananas.as_deref().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, 1000.);
+        assert!((hits[0].1 - 446.449).abs() < 0.01);
         let events = v.score_events.unwrap().events;
         assert_eq!(events.len(), 2);
         assert_eq!((events[1].at, events[1].kind), (1000., ScoreKind::Banana));
         r.recorded.large_bonus = 0;
-        assert!(verify(&map, &r).score_events.is_none());
+        let wrong = verify(&map, &r);
+        assert!(wrong.score_events.is_none() && wrong.bananas.is_none());
         // 不知道是否记录了香蕉时，即便推算恰好为零也不能把旧头部当作核对证据。
         let mut r = replay(
             "0|256|0|0,3000|256|0|0,",
@@ -680,9 +703,12 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(verify(&map, &r).score_events.unwrap().events.len(), 1);
+        let empty = verify(&map, &r);
+        assert_eq!(empty.score_events.unwrap().events.len(), 1);
+        assert!(empty.bananas.unwrap().is_empty());
         r.has_statistics = false;
-        assert!(verify(&map, &r).score_events.is_none());
+        let unknown = verify(&map, &r);
+        assert!(unknown.score_events.is_none() && unknown.bananas.is_none());
         let r = replay(
             "0|100|0|0,999|100|0|0,10|150|0|0,1991|150|0|0,",
             Judgments {
@@ -692,6 +718,96 @@ mod tests {
             },
         );
         assert!(verify(&map, &r).score_events.is_none());
+    }
+
+    #[test]
+    fn overlapping_showers_keep_their_time_order_and_do_not_add_misses() {
+        let map = chart(
+            2,
+            "150,192,500,1,0\n256,192,1000,8,0,1300\n256,192,1010,8,0,1310",
+        );
+        let r = replay(
+            "0|150|0|0,3000|150|0|0,",
+            Judgments {
+                great: 1,
+                large_bonus: 3,
+                ..Default::default()
+            },
+        );
+        let cancel = AtomicBool::new(false);
+        let input = super::super::Inputs::new(&map, &[], &r, &cancel).unwrap();
+        assert_eq!(input.next_banana(0.), Some(1010.));
+        assert_eq!(input.next_banana(1010.), Some(1150.));
+        assert_eq!(input.next_banana(1150.), Some(1300.));
+        assert_eq!(input.next_banana(1300.), Some(1010.));
+        assert_eq!(input.bananas_between(1010., 1150.).unwrap().len(), 2);
+        assert!(input.bananas_between(1300., 1010.).is_none());
+        assert!(input.bananas_between(f32::NAN, 1010.).is_none());
+        assert!(input.missed.is_empty());
+        assert_eq!(input.progress(1500.), Some(([0, 1, 0, 0, 0, 0], 1)));
+    }
+
+    #[test]
+    #[ignore = "合成约十万颗香蕉，连续回拖和反向区间查询，核对索引和释放"]
+    fn local_banana_pressure() {
+        use std::{fmt::Write as _, sync::Arc, time::Instant};
+        let mut raw = String::from("100,192,500,1,0\n");
+        for i in 0..96 {
+            let start = 1000 + i * 66000;
+            writeln!(raw, "256,192,{start},8,0,{}", start + 65536).unwrap();
+        }
+        let map = chart(2, &raw);
+        let cancel = AtomicBool::new(false);
+        let mut frames = String::from("0|100|0|0,500|100|0|0,");
+        let mut previous = 500;
+        let mut count = 0;
+        objects::walk(
+            &map,
+            false,
+            false,
+            true,
+            f32::INFINITY,
+            &cancel,
+            |at, x, kind| {
+                if kind == Kind::Banana {
+                    write!(frames, "{}|{x:.2}|0|0,", at as u32 - previous).unwrap();
+                    previous = at as u32;
+                    count += 1;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(count, 96 * 1025);
+        frames.push_str("500|100|0|0,");
+        let r = replay(
+            &frames,
+            Judgments {
+                great: 1,
+                large_bonus: count,
+                ..Default::default()
+            },
+        );
+        let start = Instant::now();
+        let input = Arc::new(super::super::Inputs::new(&map, &[], &r, &cancel).unwrap());
+        let build = start.elapsed();
+        let hits = input.bananas_between(0., r.last_ms).unwrap();
+        assert_eq!(hits.len(), count as usize);
+        let bytes = std::mem::size_of_val(hits);
+        assert_eq!(bytes, 8 * count as usize);
+        let start = Instant::now();
+        for (i, &(at, _)) in hits.iter().enumerate().rev() {
+            assert_eq!(input.bananas_between(0., at).unwrap().len(), i + 1);
+            assert_eq!(input.next_banana(at), Some(hits[(i + 1) % hits.len()].0));
+            assert!(input.bananas_between(at - 2000., at + 2000.).unwrap().len() <= 63);
+        }
+        println!(
+            "{count} 处，建表 {build:?}，落点 {bytes} B，倒序查询 {:?}",
+            start.elapsed()
+        );
+        let weak = Arc::downgrade(&input);
+        drop(input);
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]
@@ -774,7 +890,11 @@ mod tests {
         );
         r.test_failure(1100.);
         // 首尾两颗均在接取范围内，最后一颗落在失败动画内。
-        let trace = verify(&map, &r).score_events.unwrap();
+        let verified = verify(&map, &r);
+        let hits = verified.bananas.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, 1000.);
+        let trace = verified.score_events.unwrap();
         assert_eq!(trace.catch_totals.unwrap().main, 3);
         assert_eq!(trace.events.len(), 3);
         assert!(
