@@ -2,7 +2,7 @@
 
 use super::{
     Component, Kind, V,
-    geometry::{Placement, Viewport},
+    geometry::{Placement, Viewport, key_digit_scale},
 };
 use crate::{
     preview::recording::judgement::{Grade, Judgements},
@@ -329,7 +329,7 @@ impl Panel<'_> {
             if count > 0
                 && let Some((width, height)) = font.measure(&label)
             {
-                let k = scale * (42. / width).min(34. / height).min(1.);
+                let k = scale * key_digit_scale(width, height, p.scale.1);
                 let mut x = center.0 - width * k * 0.5;
                 for ch in label.chars() {
                     let digit = font.glyph(ch).unwrap();

@@ -1,6 +1,17 @@
 use super::{Component, V};
 use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 
+/// 小窗里部分 scoreentry 数字缩小后只剩几像素。只放大数字，按键位置、留白和按下缩放保持不变。
+pub(super) fn key_digit_scale(width: f32, height: f32, viewport_scale: f32) -> f32 {
+    let fit = (42. / width).min(34. / height);
+    // 透明占位图或刻意隐藏的小字保持原样，不用系统字体替换皮肤资源。
+    if height < 5. {
+        return fit.min(1.);
+    }
+    let readable = (12. / (height * viewport_scale)).clamp(1., 2.);
+    fit.min(readable)
+}
+
 /// 将 1024×768 的基准布局按短边等比缩放。额外宽度归入实际的锚点间距，
 /// 不能把 HUD 固定在中间的 4:3 游戏区，否则宽屏右侧计数器会贴到物件上。
 #[derive(Clone, Copy)]

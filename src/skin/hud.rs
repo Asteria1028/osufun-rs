@@ -300,6 +300,22 @@ mod tests {
     }
 
     #[test]
+    fn key_digits_stay_inside_the_skin_and_gain_size_only_when_small() {
+        use geometry::key_digit_scale;
+        assert_eq!(key_digit_scale(16., 14., 1.), 1.);
+        assert_eq!(key_digit_scale(1., 1., 0.25), 1.);
+        assert_eq!(key_digit_scale(16., 14., 0.25), 2.);
+        let k = key_digit_scale(20., 14., 0.5);
+        assert!((14. * k * 0.5 - 12.).abs() < 0.001);
+        for (w, h) in [(16., 14.), (75., 15.), (60., 56.), (100., 1.)] {
+            for viewport in [0.2, 0.6, 1., 2.] {
+                let scale = key_digit_scale(w, h, viewport);
+                assert!(w * scale <= 42.001 && h * scale <= 34.001);
+            }
+        }
+    }
+
+    #[test]
     fn reserved_edges_and_rotation_use_the_component_origin() {
         let bounds = Bounds::new(point(px(10.), px(20.)), size(px(1036.), px(875.)));
         let vp = geometry::Viewport::new(bounds).unwrap();
