@@ -176,27 +176,44 @@ impl Studio {
         let link = map.link();
         let job = self.library.current_job(map.sid);
         let done = job.is_some_and(|j| j.status == Status::Done);
-        let label = if job.is_some_and(|j| j.import == ImportState::InLibrary) {
-            "查看记录"
+        let installed = self.bulk.is_installed(map.sid);
+        let can_preview = self.diff().is_some();
+        let primary_preview = can_preview && (installed || done);
+        let (label, show_queue) = if job.is_some_and(|j| j.import == ImportState::InLibrary) {
+            ("记录", true)
         } else if done {
-            "已下载"
+            ("已下载", true)
         } else if job.is_some_and(|j| j.active()) {
-            "队列中"
+            ("队列中", true)
+        } else if installed {
+            ("下载包", false)
         } else {
-            "下载"
+            ("下载", false)
         };
+        let foreground = if primary_preview { INK } else { 0x280f1e };
+        let hover = if primary_preview { HOVER } else { ACCENT };
         let dl = button_base("download")
             .flex_1()
             .h(px(42.))
             .rounded_r_none()
-            .bg(rgb(PINK))
-            .text_color(rgb(0x280f1e))
-            .hover(|s| s.bg(rgb(ACCENT)))
+            .bg(rgb(if primary_preview { RAISED } else { PINK }))
+            .text_color(rgb(foreground))
+            .hover(move |s| s.bg(rgb(hover)))
             .child(Icon::new(if done { I::Check } else { I::Download }).size(px(16.)))
+            .tooltip(move |w, cx| {
+                Tooltip::new(if show_queue {
+                    "查看下载记录"
+                } else if installed {
+                    "曲库已有此图，另存一份谱面包到下载目录"
+                } else {
+                    "下载当前规格的谱面包"
+                })
+                .build(w, cx)
+            })
             .child(label)
             .on_click(cx.listener(move |s, _, w, cx| {
                 w.focus(&s.focus, cx);
-                if label == "下载" {
+                if !show_queue {
                     s.enqueue(vec![m.clone()], cx)
                 } else {
                     s.navigate(Tab::Downloads, cx)
@@ -206,9 +223,13 @@ impl Studio {
             .h(px(42.))
             .w(px(31.))
             .rounded_l_none()
-            .bg(rgb(0xf05891))
-            .child(icon(I::ChevronDown, 15., 0x280f1e))
-            .hover(|s| s.bg(rgb(ACCENT)))
+            .bg(if primary_preview {
+                rgb(CARD)
+            } else {
+                rgb(PINK).opacity(0.91)
+            })
+            .child(icon(I::ChevronDown, 15., foreground))
+            .hover(move |s| s.bg(rgb(hover)))
             .tooltip(|w, cx| Tooltip::new("选择下载版本").build(w, cx))
             .on_click(cx.listener(|s, _, _, cx| {
                 s.show_options = !s.show_options;
@@ -221,13 +242,14 @@ impl Studio {
                 row()
                     .gap(px(8.))
                     .child(
-                        action("preview", I::Play, "预览", false)
+                        action("preview", I::Play, "预览", primary_preview)
                             .h(px(42.))
                             .flex_1()
                             .px(px(6.))
-                            .bg(rgb(SOFT))
-                            .text_color(rgb(ACCENT))
-                            .when(self.diff().is_none(), |b| b.opacity(0.48))
+                            .when(!primary_preview, |b| {
+                                b.bg(rgb(SOFT)).text_color(rgb(ACCENT))
+                            })
+                            .when(!can_preview, |b| b.opacity(0.48).cursor_default())
                             .on_click(cx.listener(|s, _, w, cx| {
                                 w.focus(&s.focus, cx);
                                 s.open_preview(cx)
