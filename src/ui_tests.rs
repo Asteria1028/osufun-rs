@@ -600,6 +600,8 @@ fn preview_da_adjustments_at_minimum_width(cx: &mut TestAppContext) {
             window.render_frame(cx);
             window.click("DA", cx);
             window.render_frame(cx);
+            let da_badge = ("preview-active-mod", Mods::OPTIONS.len());
+            assert!(window.try_find(da_badge).is_none());
             // 合成接口没有难度参数，而原谱含 CS 4、AR 9。连续微调从原谱值开始。
             for _ in 0..7 {
                 window.click("da-plus-one", cx);
@@ -613,6 +615,9 @@ fn preview_da_adjustments_at_minimum_width(cx: &mut TestAppContext) {
             window.render_frame(cx);
             let mods = view.read(cx).preview.mods();
             assert!(mods.active("DA") && !mods.hard && !mods.easy);
+            assert!(window.find(da_badge).visible());
+            let ar = window.find("preview-ar").bounds();
+            assert!(ar.right() <= window.find("DA").bounds().left());
             assert_eq!(mods.da.get(Parameter::Cs), Some(11.));
             assert_eq!(mods.da.get(Parameter::Ar), Some(-10.));
             assert_eq!(
@@ -687,6 +692,12 @@ fn preview_da_adjustments_at_minimum_width(cx: &mut TestAppContext) {
         let p = &view.read(cx).preview;
         assert_eq!(p.mods(), Mods::default());
         assert!(p.da_edit.is_none());
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(("preview-active-mod", Mods::OPTIONS.len()))
+                .is_none()
+        );
         window.remove_window();
     })
     .unwrap();

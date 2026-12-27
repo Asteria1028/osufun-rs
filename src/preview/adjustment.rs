@@ -105,11 +105,39 @@ impl Mods {
             .get(field)
             .unwrap_or_else(|| self.adjust(base, field == Parameter::Cs))
     }
+
+    /// 只用于展示。先求物件在屏幕上出现多久，再按 AR 5 两侧的不同斜率反推。
+    /// 编辑器和播放器继续使用谱面时间，不能在这里把倍率应用第二遍。
+    pub(crate) fn effective_ar(self, base: f32) -> f32 {
+        if self.speed() == 1. {
+            return self.parameter(Parameter::Ar, base);
+        }
+        let ms = self.approach(base) / self.speed();
+        5. + (1200. - ms) / if ms > 1200. { 120. } else { 150. }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_ar_follows_real_time_without_changing_the_da_input() {
+        let mut mods = Mods::default();
+        assert_eq!(mods.effective_ar(9.6), 9.6);
+        mods.toggle("DT");
+        assert!((mods.effective_ar(9.) - 10.333333).abs() < 0.001);
+        assert_eq!(mods.effective_ar(10.), 11.);
+        // 原来的 AR < 5，变速后落在另一段斜率上。
+        assert_eq!(mods.effective_ar(0.), 5.);
+        mods.toggle("HT");
+        assert!((mods.effective_ar(5.) - 5. / 3.).abs() < 0.001);
+        mods.change_da(Parameter::Ar, Some(110));
+        assert!((mods.effective_ar(5.) - 10.333333).abs() < 0.001);
+        assert_eq!(mods.da.get(Parameter::Ar), Some(11.));
+        mods.toggle("HT");
+        assert_eq!(mods.effective_ar(5.), 11.);
+    }
 
     #[test]
     fn overrides_keep_zero_distinct_from_unset_and_preserve_extended_values() {

@@ -2,7 +2,62 @@
 use super::*;
 
 impl Studio {
-    pub(super) fn da_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn preview_parameters(
+        &self,
+        diff: &api::Difficulty,
+        bpm: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mods = self.preview.mods();
+        let rate = mods.speed();
+        let bpm = bpm * rate;
+        let base = self
+            .preview
+            .playback()
+            .and_then(|p| p.read(cx).player.media.preview_difficulty)
+            .unwrap_or([diff.cs, diff.ar, diff.od, diff.hp]);
+        let edit = self.preview.da_edit.filter(|_| diff.mode == 0);
+        col()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(
+                row()
+                    .justify_between()
+                    .child(strong(format!("{rate}×"), 14., ACCENT))
+                    .child(text(format!("{bpm:.0} BPM"), 13., INK))
+                    .when(matches!(diff.mode, 0 | 2), |row| {
+                        let cs = mods.parameter(Parameter::Cs, base[0]);
+                        let ar = mods.effective_ar(base[1]);
+                        row.child(text(format!("CS {cs:.1}"), 13., MUTED)).child(
+                            text(format!("AR {ar:.1}"), 13., MUTED)
+                                .id("preview-ar")
+                                .tooltip(move |w, cx| {
+                                    let raw = mods.parameter(Parameter::Ar, base[1]);
+                                    let ms = mods.approach(base[1]) / rate;
+                                    let hint = if rate == 1. {
+                                        format!("物件提前 {ms:.0} ms 出现")
+                                    } else {
+                                        format!("变速前 AR {raw:.1}，当前提前 {ms:.0} ms 出现")
+                                    };
+                                    Tooltip::new(hint).build(w, cx)
+                                })
+                                .test_support(),
+                        )
+                    })
+                    .when(diff.mode == 3, |row| {
+                        row.child(text(format!("{:.0}K", base[0]), 13., MUTED))
+                    })
+                    .when(matches!(diff.mode, 1 | 3) && diff.length > 0, |row| {
+                        row.child(text(format!("谱长 {}", timer(diff.length)), 13., MUTED))
+                    })
+                    .when(diff.mode == 0, |row| row.child(self.da_button(cx))),
+            )
+            .when_some(edit, |panel, field| {
+                panel.child(self.da_controls(field, base, cx))
+            })
+    }
+
+    fn da_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let expanded = self.preview.da_edit.is_some();
         let active = self.preview.mods().da.active();
         button("DA")
@@ -10,7 +65,7 @@ impl Studio {
             .px(px(7.))
             .gap(px(4.))
             .bg(rgb(if active || expanded { SOFT } else { CARD }))
-            .child(strong("DA", 12.5, if active { ACCENT } else { INK }))
+            .child(strong("DA 调整", 12.5, if active { ACCENT } else { INK }))
             .child(icon(
                 if expanded {
                     I::ChevronDown
@@ -29,7 +84,7 @@ impl Studio {
             .test_support()
     }
 
-    pub(super) fn da_controls(
+    fn da_controls(
         &self,
         field: Parameter,
         base: [f32; 4],

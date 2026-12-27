@@ -141,15 +141,20 @@ impl Render for Playback {
                     .children(
                         Mods::OPTIONS
                             .into_iter()
-                            .filter(|(id, _)| p.mods.active(id))
-                            .map(|(id, _)| {
+                            .map(|(id, _)| id)
+                            .chain(["DA"])
+                            .enumerate()
+                            .filter(|(_, id)| p.mods.active(id))
+                            .map(|(index, id)| {
                                 motion::enter(
                                     id,
                                     strong(id, 12., ACCENT)
                                         .rounded(px(5.))
-                                        .bg(rgba(0x261629d0))
+                                        .bg(rgb(SOFT).opacity(0.90))
                                         .px(px(7.))
-                                        .py(px(3.)),
+                                        .py(px(3.))
+                                        .id(("preview-active-mod", index))
+                                        .test_support(),
                                     -5.,
                                     0,
                                 )
@@ -321,7 +326,7 @@ impl Studio {
         let Some(map) = self.inspector().selected.as_ref() else {
             return div();
         };
-        let Some(diff) = self.diff() else {
+        let (Some(diff), Some(detail)) = (self.diff(), &self.inspector().detail) else {
             return div();
         };
         let mut left = col()
@@ -363,46 +368,21 @@ impl Studio {
             PreviewState::Loading(label) => left.child(loading(label.clone()).flex_1()),
             PreviewState::Closed => return div(),
         };
-        let mods = self.preview.mods();
-        let rate = mods.speed();
-        let bpm = self.inspector().detail.as_ref().unwrap().bpm * rate;
-        let base = self
-            .preview
-            .playback()
-            .and_then(|p| p.read(cx).player.media.preview_difficulty)
-            .unwrap_or([diff.cs, diff.ar, diff.od, diff.hp]);
-        let cs = if diff.mode == 3 {
-            format!("{}K", diff.cs as u32)
-        } else {
-            format!("CS {:.1}", mods.parameter(Parameter::Cs, base[0]))
-        };
-        let edit = self.preview.da_edit.filter(|_| diff.mode == 0);
         let right = col()
             .w(px(pane))
             .flex_shrink_0()
             .px(px(19.))
             .py(px(16.))
-            .gap(px(if edit.is_some() { 8. } else { 14. }))
+            .gap(px(if self.preview.da_edit.is_some() {
+                8.
+            } else {
+                14.
+            }))
             .bg(rgb(PANEL))
             .border_l_1()
             .border_color(rgb(LINE))
             .child(self.mods_panel(diff, cx))
-            .child(
-                row()
-                    .justify_between()
-                    .child(strong(format!("{rate}×"), 14., ACCENT))
-                    .child(text(format!("{bpm:.0} BPM"), 13., INK))
-                    .child(text(cs, 13., MUTED))
-                    .child(text(
-                        format!("AR {:.1}", mods.parameter(Parameter::Ar, base[1])),
-                        13.,
-                        MUTED,
-                    ))
-                    .when(diff.mode == 0, |row| row.child(self.da_button(cx))),
-            )
-            .when_some(edit, |panel, field| {
-                panel.child(self.da_controls(field, base, cx))
-            })
+            .child(self.preview_parameters(diff, detail.bpm, cx))
             .child(rule())
             .child(self.difficulties(cx))
             .child(
