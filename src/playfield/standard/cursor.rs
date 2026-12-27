@@ -143,8 +143,8 @@ impl Painter<'_> {
         let cursor = P(state.x, state.y);
         let pressed = state.left || state.right;
         if self.skin.is_some()
-            && state.press_count > 0
-            && let Some(press) = replay.presses().get(state.press_count - 1)
+            && let Some(index) = state.press_count().checked_sub(1)
+            && let Some(press) = replay.presses().get(index)
         {
             let age = (self.ms - press.ms) / rate;
             if (0.0..220.).contains(&age) {

@@ -406,7 +406,15 @@ fn cursor_interpolates_but_keys_do_not_and_seeking_is_stateless() {
     assert_eq!(r.key_counts(1500.), (3, 2));
     assert_eq!(r.key_counts(1499.), (2, 1));
     assert_eq!(r.key_counts(200.), (0, 0));
-    assert_eq!((both.press_count, both.kps, both.frame_index), (5, 4, 7));
+    assert_eq!((both.press_count(), both.kps, both.frame_index), (5, 4, 7));
+    for ms in [1500., 0., 5000., 1499., -10., 1500.] {
+        let sample = r.sample(ms);
+        assert_eq!(sample.key_counts, r.key_counts(ms));
+        assert_eq!(
+            sample.press_count(),
+            r.presses().partition_point(|p| p.ms <= ms)
+        );
+    }
     assert_eq!(r.presses()[1].interval_ms, Some(300.));
     assert!(r.presses()[0].left && !r.presses()[1].left);
     assert_eq!(r.presses()[4].interval_ms, Some(0.));

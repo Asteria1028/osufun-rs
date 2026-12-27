@@ -108,8 +108,14 @@ pub struct Sample {
     pub left: bool,
     pub right: bool,
     pub kps: u32,
-    pub press_count: usize,
+    pub key_counts: (usize, usize),
     pub frame_index: usize,
+}
+
+impl Sample {
+    pub fn press_count(&self) -> usize {
+        self.key_counts.0 + self.key_counts.1
+    }
 }
 
 impl Replay {
@@ -220,7 +226,9 @@ impl Replay {
         } else {
             0
         };
-        let press_count = self.presses.partition_point(|p| p.ms <= ms);
+        // 侧栏与皮肤按键栏共用左右键前缀，避免为了读累计次数再查一次输入时间。
+        let key_counts = self.key_counts(ms);
+        let press_count = key_counts.0 + key_counts.1;
         let start = self.map_ms(self.real_ms(ms) - 1000.);
         let before = self.presses[..press_count].partition_point(|p| p.ms <= start);
         Sample {
@@ -229,7 +237,7 @@ impl Replay {
             left: buttons & 1 != 0,
             right: buttons & 2 != 0,
             kps: (press_count - before) as u32,
-            press_count,
+            key_counts,
             frame_index,
         }
     }

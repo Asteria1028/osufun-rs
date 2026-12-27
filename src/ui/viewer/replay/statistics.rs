@@ -168,10 +168,10 @@ impl Playback {
                 row()
                     .id("replay-keys")
                     .gap(px(9.))
-                    .child(keycap("左键", sample.left, ROSE, short))
-                    .child(keycap("右键", sample.right, BLUE, short))
+                    .child(keycap("replay-left-total","左键", sample.left, sample.key_counts.0, ROSE, short))
+                    .child(keycap("replay-right-total","右键", sample.right, sample.key_counts.1, BLUE, short))
                     .tooltip(|w, cx| {
-                        Tooltip::new("显示左右操作和原局过去一秒的按下次数。左右键表示游戏操作，不区分鼠标和键盘。").build(w, cx)
+                        Tooltip::new("数字是截至此刻的累计按下次数。KPS 只统计原局最近一秒。左右操作不区分鼠标和键盘。").build(w, cx)
                     })
                     .test_support(),
             );
@@ -195,14 +195,21 @@ impl Playback {
             )
             .child(rule())
             .child(keys)
-            .child(interval_card(data, sample.press_count))
+            .child(interval_card(data, sample.press_count()))
             .child(rule())
             .child(self.replay_rates(data.rate_at(position), cx))
             .child(self.replay_loop(cx))
     }
 }
 
-fn keycap(label: &'static str, held: bool, tint: u32, short: bool) -> impl IntoElement {
+fn keycap(
+    id: &'static str,
+    label: &'static str,
+    held: bool,
+    count: usize,
+    tint: u32,
+    short: bool,
+) -> impl IntoElement {
     let c = rgb(tint);
     motion::spring(
         label,
@@ -211,7 +218,7 @@ fn keycap(label: &'static str, held: bool, tint: u32, short: bool) -> impl IntoE
             .min_w_0()
             .flex_1()
             .justify_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .rounded(px(10.))
             .border_1()
             .border_color(c.opacity(if held { 1. } else { 0.35 }))
@@ -222,7 +229,17 @@ fn keycap(label: &'static str, held: bool, tint: u32, short: bool) -> impl IntoE
                     .rounded_full()
                     .bg(rgb(if held { BG } else { tint })),
             )
-            .child(strong(label, 14., if held { BG } else { tint })),
+            .child(strong(label, 13., if held { BG } else { tint }).flex_shrink_0())
+            .child(
+                strong(
+                    count.to_string(),
+                    if count > 99_999 { 13. } else { 16. },
+                    if held { BG } else { INK },
+                )
+                .id(id)
+                .flex_shrink_0()
+                .test_support(),
+            ),
         if held { 1. } else { 0. },
         None,
         |el, t| el.top(px(2. * t)),

@@ -266,7 +266,7 @@ impl Panel<'_> {
         // LegacyKeyCounterDisplay 以 46×46 的容器排版，贴图自带的透明留白不能再压进容器。
         // 标准玩法按 B1 / B2 / B3（烟雾）排列，不按底图上的装饰框数量切分。
         let sample = self.replay.sample(self.ms);
-        let (left, right) = self.replay.key_counts(self.ms);
+        let (left, right) = sample.key_counts;
         let smoke = self.replay.smoke_at(self.ms);
         let legacy = c.legacy && self.replay.is_lazer;
         let n = if legacy { 3 } else { 2 };

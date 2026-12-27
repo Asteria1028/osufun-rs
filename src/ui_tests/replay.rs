@@ -298,6 +298,14 @@ fn replay_drop_controls_and_layout(cx: &mut TestAppContext) {
                 "{width}×{height} {accuracy:?}"
             );
             let plot = w.find("replay-intervals").bounds();
+            let keys = w.find("replay-keys").bounds();
+            let left = w.find("replay-left-total").bounds();
+            let right = w.find("replay-right-total").bounds();
+            assert!(
+                left.left() >= keys.left()
+                    && left.right() < right.left()
+                    && right.right() < keys.right()
+            );
             assert!(
                 plot.size.height >= px(32.)
                     && plot.top() >= w.find("replay-keys").bounds().bottom(),
