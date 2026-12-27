@@ -129,12 +129,14 @@ impl Input<'_> {
         // 60 Hz 是录制上限，实际场地可能在一次更新里越过窗口好几毫秒。
         // 用窗口前连续同键的短采样估计波动，而非假定相邻两次更新间隔相等。
         let mut longest = gap;
+        let mut previous_regular = false;
         for pair in frames[first.saturating_sub(4)..first].windows(2).rev() {
             let dt = pair[1].ms - pair[0].ms;
             if !pair[0].same_actions(&pair[1]) || dt < cadence - 1. || dt > sample_gap(rate) {
                 break;
             }
             longest = longest.max(dt);
+            previous_regular = true;
         }
         if delay > 1. + (longest - cadence).max(rate) {
             return true;
@@ -162,10 +164,11 @@ impl Input<'_> {
         }
         let earlier = self.at(schedule, f64::from(frame.ms) - 0.5);
         let diameter_sq = (2. * self.rules.radius).powi(2);
-        // 普通轨迹帧可能恰好向下取整到门槛前。只有同键的两次常规采样
-        // 连续向外移动、后一帧明显越过外圈，才进一步检查尾窗内是否另有判定。
+        // 门槛前一帧若由换键等操作触发，会重置录帧节奏。这时门槛处的一帧
+        // 也可能是向下取整的命中。只在向外移动前后都有连续常规采样时推断。
         let previous = self.distance_squared(schedule, prev);
         if delay < 0.
+            && previous_regular
             && next.same_actions(frame)
             && (cadence - 1. ..=sample_gap(rate)).contains(&(next.ms - frame.ms))
             && previous > self.rules.radius.powi(2)

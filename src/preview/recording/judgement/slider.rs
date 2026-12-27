@@ -901,6 +901,17 @@ mod tests {
     }
 
     #[test]
+    fn key_change_before_rounded_tail_cannot_establish_the_sampling_phase() {
+        // 547 ms 松开副键，564 ms 才出现换键后的第一帧。这帧可能正是
+        // 564.4 ms 的尾判，不能根据 581 ms 已经出圈倒推一定掉尾。
+        let replay = recorded(
+            "0|0|0|0,500|100|50|1,13|120|50|1,17|151|50|3,17|187|50|1,17|234|50|1,17|320|50|1,17|360|50|1,3|360|50|1,10|360|50|0,",
+        );
+        let j = run(&replay, "100,50,500,2,0,L|210:50,1,100.4");
+        assert_eq!(j.events.last().unwrap().result, Grade::Hit);
+    }
+
+    #[test]
     fn other_finger_must_be_released_before_taking_over() {
         // 右键起初按住，左键击中头。松开左键后，右键在同一毫秒内松开又按下，
         // 不能接住这次 tick。时钟继续推进后才能重新获得跟随。
