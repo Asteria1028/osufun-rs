@@ -9,6 +9,8 @@ pub const DURATIONS: [u32; 4] = [5, 10, 15, 30];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<chrono::NaiveDate>,
     pub date: String,
     pub seconds: u32,
     pub total: u32,
@@ -161,10 +163,12 @@ impl Tapping {
         self.started = None;
         self.finished = true;
         self.held = [false; 2];
+        let now = Local::now();
         prefs.history.insert(
             0,
             Record {
-                date: Local::now().format("%m-%d %H:%M").to_string(),
+                day: Some(now.date_naive()),
+                date: now.format("%m-%d %H:%M").to_string(),
                 seconds: prefs.seconds,
                 total: self.total(),
                 peak: self.peak,
