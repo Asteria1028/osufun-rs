@@ -22,17 +22,19 @@ Linux 版已在 Ubuntu 22.04 和 Debian 12 上验证，支持将谱面自动导�
 - **补图**　按模式和起始日期边查边下，中断后可以续扫。自动跳过已有谱面，支持自动导入。
 - **清理曲库**　找出所有难度都低于指定星级的谱面集，按占用空间、游玩记录等条件筛选。默认保留有成绩、在合集里或已收藏的谱面。
 - **练习室**　在本机历史里找差一点 FC 的谱面，按配置推荐练习曲，整理清单，查看游玩热力图。
-- **个人数据**　离线计算 PP、FC 和 SS。用 BP 100 模拟多局提升，制作可匿名分享的成绩卡。
-- **回放**　从本机成绩或 `.osr` 打开录像。四种模式都能收藏练习片段、对比同一难度的两次游玩。标准模式还支持击打分析和 MP4 导出（需要 FFmpeg）。
+- **个人数据**　用本机成绩离线计算 PP、FC 和 SS，按目标反推单曲所需 PP。用六种模板制作成绩卡，支持匿名分享。
+- **回放**　从本机成绩或 `.osr` 打开录像。四种模式都能收藏练习片段、对比同一难度的两次游玩。标准模式还支持[逐物件复盘][replay-review]和 MP4 导出（需要 FFmpeg）。
 - **测手速**　对照 KPS 和稳定度曲线，看看从哪一秒开始掉速或乱拍。
 
 普通浏览、下载和本地播放无需登录。官方搜索、按日期补图、BP 100、通过进度和常玩歌单需要[配置 osu! API v2](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md#按上架日期补图)。使用游戏组件计算 PP、星级或回放分数，以及清理曲库，需要兼容的 osu!lazer 客户端和 .NET 10 运行时。缺少组件时仍可使用内置计算。
 
 ## 界面预览
 
-| BP 100 · 满连增益 | 音乐模式 · 常玩歌单 |
+| 最佳 BP · 满连增益 | 音乐模式 · 常玩歌单 |
 | :---: | :---: |
 | ![最佳成绩的判定、PP 和满连后的加权增益估算][best] | ![常玩歌单按游玩次数排列本机歌曲][music] |
+| **成绩卡 · 单局详情** | **录像导出 · 自选片段** |
+| ![成绩卡模板、配色和匿名选项][scorecard] | ![拖动时间轴的起止点选择视频范围][replay-export] |
 | **谱面预览 · Hard Rock** | **批量下载 · 断点续扫** |
 | ![本机谱面 quaver 开启 Hard Rock 后的星级变化][preview] | ![右侧显示已保存的查询页数和待续扫日期][downloads] |
 | **网络与数据源** | **曲库清理** |
@@ -40,12 +42,15 @@ Linux 版已在 Ubuntu 22.04 和 Debian 12 上验证，支持将谱面自动导�
 | **手速与稳定度** | **同步歌词** |
 | ![双键交替测试的手速和稳定度曲线][tapping] | ![本地 LRC 歌词随播放进度滚动和高亮][lyrics] |
 
-<sub>点击截图可查看原图。截图来自 Linux 版实际运行界面。BP 与歌单使用公开玩家记录，手速测试使用模拟按键，歌词为自写演示文本。</sub>
+<sub>点击截图可查看原图。界面来自 Windows 和 Linux 实际运行窗口。成绩、回放和按键使用演示数据，歌单使用公开记录，歌词为自写文本。部分功能仅在当前源码中提供。</sub>
 
 osu!fun 使用 Rust 和 GPUI Kit 开发。运行 `cargo run --locked` 可从源码启动，Windows 和 Linux 发行包由 [GitHub Actions](https://github.com/Asteria1028/osufun-rs/blob/main/.github/workflows/release.yml) 构建。
 
 [discover-linux]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/discover-linux.png
 [best]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/best.png
+[scorecard]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/scorecard.png
+[replay-review]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/replay-review.png
+[replay-export]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/replay-export.png
 [music]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/music.png
 [preview]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/preview.png
 [downloads]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/downloads.png
