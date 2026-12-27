@@ -12,9 +12,10 @@ impl Studio {
         button("practice-manage-clips")
             .h(px(28.))
             .px(px(9.))
-            .bg(rgb(SOFT))
+            .bg(rgb(CARD))
             .child(icon(I::Heart, 14., ACCENT))
-            .child(strong("管理练习片段", 12., ACCENT))
+            .child(strong("练习片段", 12., INK))
+            .tooltip(|w, cx| Tooltip::new("管理所有模式的收藏片段").build(w, cx))
             .on_click(cx.listener(|s, _, w, cx| {
                 w.focus(&s.focus, cx);
                 s.open_practice_clips(cx);
@@ -33,8 +34,14 @@ impl Studio {
         let header = row()
             .gap(px(10.))
             .flex_shrink_0()
+            .child(
+                action("practice-clips-back", I::ArrowLeft, "返回练习室", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.close_practice_clips(cx)))
+                    .test_support(),
+            )
+            .child(divider())
             .child(icon(I::Heart, 21., PINK))
-            .child(strong("管理练习片段", 19., INK))
+            .child(strong("练习片段", 19., INK))
             .child(tag(
                 format!("共 {} 段", self.library.clips.all().len()),
                 MINT,
@@ -58,22 +65,18 @@ impl Studio {
                         }))
                         .test_support(),
                 )
-            })
-            .child(
-                action("practice-clips-back", I::ArrowLeft, "返回练习室", false)
-                    .on_click(cx.listener(|s, _, _, cx| s.close_practice_clips(cx)))
-                    .test_support(),
-            );
+            });
         let page = col()
-            .flex_1().min_w_0().min_h_0()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
             .px(px(if width < 1020. { 15. } else { 22. }))
-            .py(px(15.)).gap(px(10.))
+            .py(px(15.))
+            .gap(px(10.))
             .child(header)
-            .child(text(if panel.offline {
-                "当前曲库不可用，仍可按模式、文件标识和时间查看收藏。移除只影响收藏。"
-            } else {
-                "显示所有玩家和模式的收藏。换库或更新谱面后可能暂时匹配不到，移除不会删除录像或谱面。"
-            }, 12., MUTED));
+            .when(panel.offline && !panel.rows.is_empty(), |r| {
+                r.child(text("暂时无法匹配曲库，仍可管理收藏。", 12., GOLD))
+            });
         if panel.loading {
             return page.child(loading("正在匹配本机谱面…"));
         }
@@ -82,9 +85,18 @@ impl Studio {
                 empty(
                     I::Heart,
                     "还没有练习片段",
-                    "在回放中收藏一段想反复练习的区间。",
+                    "打开回放，设置循环起点和终点，再点收藏。",
                 )
-                .flex_1(),
+                .flex_1()
+                .when(self.practice.db.is_some() && !self.practice.canceled, |v| {
+                    v.child(
+                        action("practice-find-replays", I::Film, "查看有回放的成绩", true)
+                            .on_click(
+                                cx.listener(|s, _, w, cx| s.find_practice_replays(None, w, cx)),
+                            )
+                            .test_support(),
+                    )
+                }),
             );
         }
         let list = uniform_list(
@@ -140,7 +152,7 @@ fn clip_row(panel: &Manager, item: &Row, i: usize, cx: &Context<Studio>) -> AnyE
         (format!("谱面 {id}"), label.into())
     };
     let confirming = panel.confirm == Some(clip);
-    let hint = format!("{title}\n{detail}");
+    let hint = format!("{title}\n{detail}\n版本 {id}");
     let line = row()
         .size_full()
         .gap(px(13.))
@@ -174,15 +186,25 @@ fn clip_row(panel: &Manager, item: &Row, i: usize, cx: &Context<Studio>) -> AnyE
                     INK,
                 ))
                 .child(text(
-                    if item.chart.is_some() {
-                        format!("版本 {id}")
-                    } else {
-                        format!("时长 {:.2} 秒", (clip.end - clip.start) / 1000.)
-                    },
+                    format!("时长 {:.2} 秒", (clip.end - clip.start) / 1000.),
                     11.5,
                     MUTED,
                 )),
         )
+        .when(!confirming && item.chart.is_some(), |r| {
+            r.child(
+                button(("practice-clip-find", i))
+                    .bg(rgb(SOFT))
+                    .px(px(10.))
+                    .child(icon(I::Film, 14., ACCENT))
+                    .child(strong("找回放", 12.5, ACCENT))
+                    .tooltip(|w, cx| Tooltip::new("查看当前玩家同版本、同模式的回放").build(w, cx))
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.find_practice_replays(Some(clip), w, cx)),
+                    )
+                    .test_support(),
+            )
+        })
         .when(confirming, |r| {
             r.child(
                 action(("practice-clip-confirm", i), I::Trash, "确认移除", true)

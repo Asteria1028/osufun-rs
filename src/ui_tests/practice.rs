@@ -3,6 +3,20 @@ use crate::lazer::practice::{Inventory, fixture, query::Page};
 use crate::studio::practice::Menu;
 use std::sync::{Arc, Mutex};
 
+/// 使用真实的练习查询和视图，但与用户的磁盘封面及原生图片线程隔离。
+/// GPUI 的确定性调度器不能接收来自 std::thread 的回调。
+fn practice_studio(
+    w: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<Studio>,
+    lib: Library,
+) -> Studio {
+    let mut s = Studio::from_library(w, cx, Ok(lib), false);
+    s.images.isolate_cover_cache();
+    s.library.settings.onboarded = true;
+    s.tab = Tab::Practice;
+    s
+}
+
 #[gpui_kit::test]
 fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppContext) {
     use crate::lazer::practice::query::WITH_CLIPS;
@@ -25,9 +39,7 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
                     .add(Clip::new(key, 1000., 2600.).unwrap())
                     .unwrap();
                 lib.catalog.ignore_config = true;
-                let mut s = Studio::from_library(window, cx, Ok(lib), false);
-                s.library.settings.onboarded = true;
-                s.tab = Tab::Practice;
+                let mut s = practice_studio(window, cx, lib);
                 s.practice.accounts = db.lock().unwrap().accounts().unwrap();
                 s.practice.filter.actor = "id:42".into();
                 s.practice.db = Some(db);
@@ -112,7 +124,7 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
         cx.update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
             assert_eq!(view.read(cx).practice.rows.total, 19);
-            w.click(("practice-page", 0usize), cx);
+            w.click(("practice-page", Page::Near as usize), cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -125,7 +137,7 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
             w.click(("practice-choice", Menu::Range as usize), cx);
             assert!(w.find("practice-apply").visible());
             w.click("practice-apply", cx);
-            w.click(("practice-page", 5usize), cx);
+            w.click(("practice-page", Page::Growth as usize), cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -157,7 +169,7 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
                         .all(|r| r.date.starts_with(&day.to_string()))
                 );
             }
-            w.click(("practice-page", 2usize), cx);
+            w.click(("practice-page", Page::Library as usize), cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -213,9 +225,7 @@ fn practice_stats_fit_measure_and_link_to_library(cx: &mut gpui_kit::TestAppCont
                 };
                 lib.settings.animations = false;
                 lib.catalog.ignore_config = true;
-                let mut s = Studio::from_library(window, cx, Ok(lib), false);
-                s.library.settings.onboarded = true;
-                s.tab = Tab::Practice;
+                let mut s = practice_studio(window, cx, lib);
                 s.practice.accounts = db.lock().unwrap().accounts().unwrap();
                 s.practice.filter.actor = "id:42".into();
                 s.practice.filter.page = Page::Stats;
@@ -298,9 +308,7 @@ fn skills_does_not_lose_selected_difficulty_to_search_clear(cx: &mut TestAppCont
                 };
                 lib.settings.animations = false;
                 lib.catalog.ignore_config = true;
-                let mut s = Studio::from_library(w, cx, Ok(lib), false);
-                s.library.settings.onboarded = true;
-                s.tab = Tab::Practice;
+                let mut s = practice_studio(w, cx, lib);
                 s.practice.accounts = db.accounts().unwrap();
                 s.practice.db = Some(Arc::new(Mutex::new(db)));
                 s.practice.filter.actor = "id:42".into();
@@ -366,10 +374,7 @@ fn practice_account_grid_only_mounts_visible_rows_and_searches_name_or_id(cx: &m
                 };
                 lib.settings.animations = false;
                 lib.catalog.ignore_config = true;
-                let mut s = Studio::from_library(w, cx, Ok(lib), false);
-                // 直接构造练习室，不触发默认「发现谱面」的联网请求。
-                s.library.settings.onboarded = true;
-                s.tab = Tab::Practice;
+                let mut s = practice_studio(w, cx, lib);
                 let db = fixture(dir.path()).unwrap();
                 s.practice.accounts = (0..10_000)
                     .map(|n| Account {
@@ -495,9 +500,7 @@ fn practice_clip_manager_virtualizes_and_refreshes_the_history_filter(cx: &mut T
                     lib.clips.add(clip).unwrap();
                 }
                 lib.clips.add(missing).unwrap();
-                let mut s = Studio::from_library(w, cx, Ok(lib), false);
-                s.library.settings.onboarded = true;
-                s.tab = Tab::Practice;
+                let mut s = practice_studio(w, cx, lib);
                 s.practice.accounts = db.lock().unwrap().accounts().unwrap();
                 s.practice.filter.actor = "id:42".into();
                 s.practice.filter.page = Page::History;
@@ -598,10 +601,7 @@ fn practice_clip_manager_can_remove_the_last_clip_without_any_database(cx: &mut 
             lib.catalog.ignore_config = true;
             let key = ChartKey::new(&"a".repeat(64), 1).unwrap();
             lib.clips.add(Clip::new(key, 123., 450.).unwrap()).unwrap();
-            let mut s = Studio::from_library(w, cx, Ok(lib), false);
-            s.library.settings.onboarded = true;
-            s.tab = Tab::Practice;
-            s
+            practice_studio(w, cx, lib)
         });
         view = Some(entity.clone());
         Root::new(entity, w, cx)
@@ -621,6 +621,99 @@ fn practice_clip_manager_can_remove_the_last_clip_without_any_database(cx: &mut 
         assert!(view.read(cx).practice.clips.is_none());
         w.render_frame(cx);
         assert!(w.try_find("practice-manage-clips").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn practice_clips_lead_to_available_replays_or_only_the_selected_version(cx: &mut TestAppContext) {
+    use crate::{
+        lazer::practice::query::{WITH_CLIPS, WITH_REPLAY},
+        preview::recording::clips::{ChartKey, Clip},
+    };
+    cx.update(gpui_kit::init);
+    let dir = tempfile::tempdir().unwrap();
+    let mut view = None;
+    let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
+        let content = cx.new(|cx| {
+            let mut lib = Library {
+                data_dir: Some(dir.path().join("no-client")),
+                ..Default::default()
+            };
+            lib.catalog.ignore_config = true;
+            lib.settings.animations = false;
+            let mut s = practice_studio(w, cx, lib);
+            let db = fixture(dir.path()).unwrap();
+            s.practice.accounts = db.accounts().unwrap();
+            s.practice.filter.actor = "id:42".into();
+            s.practice.db = Some(Arc::new(Mutex::new(db)));
+            s.practice.filter.page = Page::Library;
+            s.query_practice(false, cx);
+            s
+        });
+        view = Some(content.clone());
+        Root::new(content, w, cx)
+    });
+    let view = view.unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("practice-manage-clips", cx);
+        w.render_frame(cx);
+        w.click("practice-find-replays", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let p = &view.read(cx).practice;
+        assert_eq!(p.filter.page, Page::History);
+        assert_eq!(p.filter.result, WITH_REPLAY);
+        assert!(p.rows.total > 0 && p.rows.rows.iter().all(|r| r.replay));
+        view.update(cx, |s, cx| {
+            for id in [2, 5] {
+                let key = ChartKey::new(&format!("{id:064x}"), 0).unwrap();
+                s.library
+                    .clips
+                    .add(Clip::new(key, 1000., 3000.).unwrap())
+                    .unwrap();
+            }
+            cx.notify();
+        });
+        w.render_frame(cx);
+        w.click("practice-manage-clips", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let chosen = cx
+        .update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let key = view.read(cx).practice.clips.as_ref().unwrap().rows[0]
+                .clip
+                .chart;
+            w.click(("practice-clip-find", 0usize), cx);
+            key
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let p = &view.read(cx).practice;
+        assert!(p.clips.is_none());
+        assert_eq!(p.filter.result, WITH_CLIPS);
+        assert_eq!(p.filter.clip_chart, Some(chosen));
+        let action = w.find("practice-clips");
+        assert!(action.visible() && action.bounds().right() <= px(930.));
+        assert!(
+            p.rows.total > 0
+                && p.rows
+                    .rows
+                    .iter()
+                    .all(|r| r.clip_key == Some(chosen) && r.replay)
+        );
+        w.click("practice-reset", cx);
+        assert!(view.read(cx).practice.filter.clip_chart.is_none());
         w.remove_window();
     })
     .unwrap();

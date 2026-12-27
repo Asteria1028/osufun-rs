@@ -75,6 +75,8 @@ pub struct Query {
     pub result: usize,
     /// 仅后台执行「有练习片段」的查询时传入快照，普通刷新无需枚举收藏。
     pub(crate) clips: Option<Clips>,
+    /// 从收藏进入时限定同版谱面和玩法，不能用标题或在线 ID 模糊匹配。
+    pub(crate) clip_chart: Option<ChartKey>,
     pub sort: usize,
     pub mods: usize,
     pub min_acc: usize,
@@ -101,6 +103,7 @@ pub const OUTCOMES: [&str; 8] = [
     "lazer 原生",
     "有练习片段",
 ];
+pub const WITH_REPLAY: usize = 3;
 pub const WITH_CLIPS: usize = 7;
 pub const NEAR: [&str; 6] = [
     "1 Miss",
@@ -411,16 +414,20 @@ impl Store {
                     _ => match q.result {
                         1 => "p.grade>=0",
                         2 => "p.grade<0",
-                        3 => "p.replay",
+                        WITH_REPLAY => "p.replay",
                         4 => "p.online=0 AND p.old_id IS NULL",
                         5 => "p.full=1",
                         6 => "p.legacy=0",
                         WITH_CLIPS => {
-                            let keys = q
-                                .clips
-                                .as_ref()
-                                .map(|c| c.chart_hashes(q.mode))
-                                .unwrap_or_default();
+                            let keys = match (q.clips.as_ref(), q.clip_chart) {
+                                (Some(c), Some(key))
+                                    if key.mode() == q.mode && !c.for_chart(key).is_empty() =>
+                                {
+                                    vec![key.hash_hex()]
+                                }
+                                (Some(c), None) => c.chart_hashes(q.mode),
+                                _ => Vec::new(),
+                            };
                             // bundled SQLite 以一项参数构造查找表，不拼接用户输入或打开录像。
                             criteria.field(
                                 "p.hash IN (SELECT value FROM json_each(?))",
@@ -624,6 +631,18 @@ mod tests {
             [2, 4]
         );
         assert!(found.rows.iter().all(|e| e.clip_key == Some(key)));
+        let second = ChartKey::new(&format!("{:064x}", 5), 0).unwrap();
+        q.clips
+            .as_mut()
+            .unwrap()
+            .add(Clip::new(second, 0., 3000.).unwrap())
+            .unwrap();
+        q.clip_chart = Some(second);
+        let selected = store.search(&q, &flag)?;
+        assert!(selected.total > 0 && selected.rows.iter().all(|e| e.clip_key == Some(second)));
+        q.clip_chart = Some(other);
+        assert_eq!(store.search(&q, &flag)?.total, 0);
+        q.clip_chart = Some(key);
         q.actor = "id:51".into();
         assert_eq!(store.search(&q, &flag)?.total, 0);
         q.actor = "id:42".into();
@@ -636,6 +655,7 @@ mod tests {
         )?;
         assert_eq!(store.search(&q, &flag)?.total, 0);
         q.reset();
+        assert!(q.clip_chart.is_none());
         q.result = 6;
         assert_eq!(store.search(&q, &flag)?.total, 299);
         assert!(store.search(&q, &AtomicBool::new(true)).is_err());

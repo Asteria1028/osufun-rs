@@ -54,6 +54,7 @@ impl Studio {
                         .px(px(14.))
                         .gap(px(8.))
                         .h(px(if height < 680. { 56. } else { 68. }))
+                        .rounded_t(px(14.))
                         .bg(linear_gradient(
                             145.,
                             linear_color_stop(rgb(SOFT), 0.),
@@ -142,33 +143,39 @@ impl Studio {
                 );
             } else {
                 let (title, note) = if active.is_some() {
-                    (
-                        "还没有谱面",
-                        "从历史成绩、差一点 FC 或本地曲库选择难度加入，也可从收藏加入整套谱面。",
-                    )
+                    ("还没有谱面", "选择一个难度，再点「加入清单」。")
                 } else if !lists.pending.is_empty() {
-                    (
-                        "选择目标清单",
-                        "从左侧选择现有清单，或先新建一份，再确认加入。",
-                    )
+                    ("选择目标清单", "选择已有清单，或新建一份。")
                 } else {
                     (
                         "给练习谱面分组",
-                        "例如热身、速度练习或周末挑战。你也可以导入朋友分享的 JSON 清单。",
+                        "按热身、速度练习或周末挑战整理想练的谱面。",
                     )
                 };
-                body = body.child(empty(I::ListChecks, title, note).flex_1().min_h_0().when(
-                    lists.edit == Edit::None && active.is_none(),
-                    |e| {
-                        e.child(
-                            action("practice-list-start", I::Plus, "新建清单", true)
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.edit_practice_list(Edit::Create, w, cx)
-                                }))
-                                .test_support(),
-                        )
-                    },
-                ));
+                body = body.child(
+                    empty(I::ListChecks, title, note)
+                        .flex_1()
+                        .min_h_0()
+                        .when(active.is_some() && lists.browsing(), |el| {
+                            el.child(
+                                action("practice-list-browse", I::Library, "去曲库选谱", true)
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        w.focus(&s.focus, cx);
+                                        s.practice_section(Page::Library, w, cx);
+                                    }))
+                                    .test_support(),
+                            )
+                        })
+                        .when(lists.edit == Edit::None && active.is_none(), |e| {
+                            e.child(
+                                action("practice-list-start", I::Plus, "新建清单", true)
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        s.edit_practice_list(Edit::Create, w, cx)
+                                    }))
+                                    .test_support(),
+                            )
+                        }),
+                );
             }
         }
         row()

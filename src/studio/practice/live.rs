@@ -183,6 +183,7 @@ mod tests {
                 s.library.settings.live = true;
                 s.library.settings.refresh_ms = 1000;
                 s.tab = Tab::Practice;
+                s.images.isolate_cover_cache();
                 s.images.hidden = false;
                 let p = &mut s.practice;
                 p.accounts = db.lock().unwrap().accounts().unwrap();

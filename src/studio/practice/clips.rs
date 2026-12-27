@@ -40,13 +40,18 @@ impl Studio {
             || self.preview.is_open()
             || p.clips.is_some()
             || p.scanning
-            || self.library.clips.all().is_empty()
+            || p.ranking.is_some()
         {
             return;
         }
         self.preview.cancel_lookup();
         p.set_menu(None);
         let panel = p.clips.insert(Box::default());
+        // 无收藏时仍可进入说明页，不必等数据库或创建查询任务。
+        if self.library.clips.all().is_empty() {
+            cx.notify();
+            return;
+        }
         let Some(db) = p.db.as_ref().map(Arc::downgrade) else {
             panel.without_index(&self.library.clips);
             cx.notify();
@@ -83,6 +88,33 @@ impl Studio {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(crate) fn find_practice_replays(
+        &mut self,
+        clip: Option<Clip>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.practice.db.is_none() || self.practice.canceled {
+            return;
+        }
+        if clip.is_some_and(|c| !self.library.clips.contains(c)) {
+            return;
+        }
+        self.practice.clips = None;
+        self.practice.filter.page = Section::History;
+        self.clear_practice_fields(true, w, cx);
+        let filter = &mut self.practice.filter;
+        if let Some(clip) = clip {
+            filter.mode = clip.chart.mode();
+            filter.result = crate::lazer::practice::query::WITH_CLIPS;
+            filter.clip_chart = Some(clip.chart);
+        } else {
+            filter.result = crate::lazer::practice::query::WITH_REPLAY;
+        }
+        w.focus(&self.focus, cx);
+        self.query_practice(false, cx);
     }
 
     pub(crate) fn close_practice_clips(&mut self, cx: &mut Context<Self>) {

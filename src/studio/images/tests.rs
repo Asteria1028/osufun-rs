@@ -6,6 +6,15 @@ use super::{
 };
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 
+#[cfg(feature = "ui-tests")]
+impl super::Images {
+    /// 内存窗口只用合成谱面，不能按它们的 ID 读取玩家的真实封面。
+    /// 关闭该测试窗口的请求通道，不改变可见性或 GPUI 调度器的检查。
+    pub(crate) fn isolate_cover_cache(&self) {
+        self.covers.tx.close();
+    }
+}
+
 #[test]
 fn thumbnail_and_detail_keep_disk_original() {
     let temp = tempfile::tempdir().unwrap();
