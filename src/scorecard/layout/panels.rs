@@ -367,6 +367,8 @@ pub(super) fn daily(c: &mut Canvas, card: &Card<'_>) -> Result<()> {
     ensure!(!scores.is_empty(), "当日没有可统计的成绩");
     let mut grades = [0u64; 6];
     let mut highest = None::<f64>;
+    let mut pp_count = 0;
+    let mut high_score = 0;
     let mut accuracy = 0.;
     let mut combo = 0;
     for p in scores {
@@ -386,13 +388,22 @@ pub(super) fn daily(c: &mut Canvas, card: &Card<'_>) -> Result<()> {
         grades[idx] += 1;
         combo = combo.max(p.max_combo);
         accuracy += p.accuracy;
+        high_score = high_score.max(p.total_score);
         if let Some(pp) = p.pp.filter(|pp| p.passed && pp.is_finite() && *pp >= 0.) {
+            pp_count += 1;
             highest = Some(highest.unwrap_or_default().max(pp));
         }
     }
     let total = scores.len() as u64;
     let passed = total - grades[5];
     let ratio = passed as f64 / total as f64;
+    // 离线记录可能没有官网 PP。显示实际得分，避免把单局估值当作全日最高值，
+    // 也避免为了生成一张日卡逐一载入当天的全部谱面。
+    let peak = match highest {
+        Some(v) if pp_count == passed => ("最高单曲 PP", format!("{v:.1}"), PINK),
+        Some(v) => ("已知最高 PP", format!("{v:.1}"), PINK),
+        None => ("最高得分", grouped(high_score), PINK),
+    };
     let stamp = chrono::DateTime::from_timestamp(card.play.timestamp(), 0)
         .filter(|date| date.timestamp() > 0)
         .map_or_else(
@@ -430,11 +441,7 @@ pub(super) fn daily(c: &mut Canvas, card: &Card<'_>) -> Result<()> {
                 MINT,
             ),
             ("最高连击", format!("{}×", grouped(combo.into())), INK),
-            (
-                "最高单曲 PP",
-                highest.map_or_else(|| "—".into(), |v| format!("{v:.1}")),
-                PINK,
-            ),
+            peak,
             ("S 及以上", grades[0].to_string(), GOLD),
         ],
     );

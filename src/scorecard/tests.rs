@@ -220,6 +220,35 @@ fn score_types_and_summary_follow_the_selected_mode() -> Result<()> {
 }
 
 #[test]
+fn daily_summary_distinguishes_missing_and_partial_pp() -> Result<()> {
+    let (mut plays, a) = example();
+    for p in &mut plays {
+        p.pp = None;
+        p.total_score = 654321;
+    }
+    let render = |rows: &[Play]| {
+        let mut c = card(rows, &a);
+        c.template = Template::Daily;
+        layout::compose(&c, false)
+    };
+    let svg = render(&plays)?;
+    assert!(svg.contains("最高得分") && svg.contains("654,321"));
+    plays[0].pp = Some(123.);
+    let partial = render(&plays)?;
+    assert!(partial.contains("已知最高 PP") && partial.contains("123.0"));
+    for p in &mut plays {
+        p.pp = Some(if p.passed { 325.1 } else { 912.3 });
+    }
+    let complete = render(&plays)?;
+    assert!(
+        complete.contains("最高单曲 PP")
+            && complete.contains("325.1")
+            && !complete.contains("912.3")
+    );
+    Ok(())
+}
+
+#[test]
 fn missing_data_and_oversized_assets_are_not_fabricated() -> Result<()> {
     let (plays, a) = example();
     let mut c = card(&plays, &a);
