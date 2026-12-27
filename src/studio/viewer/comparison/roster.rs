@@ -1,6 +1,6 @@
 //! 比赛载入后只变动光标与离场状态，名单、成绩和离场时刻均可复用。
 //! 保存在当前对比会话里，换局时与输入帧一同释放。
-use super::{Arc, Match};
+use super::{Arc, Input, Match};
 use crate::display::{grouped, timestamp};
 use gpui_kit::SharedString;
 
@@ -17,7 +17,7 @@ pub(crate) struct RunnerRow {
 }
 
 impl Roster {
-    pub(super) fn new(race: Match) -> Self {
+    pub(super) fn new(race: Match, sources: &[Input]) -> Self {
         let rows = race
             .group
             .iter()
@@ -43,12 +43,21 @@ impl Roster {
                 } else {
                     base.to_owned()
                 };
-                let mods = if input.is_lazer {
-                    runner.label.clone()
+                // lazer 导入的录像可能采用不同的分数尺度和 Mods 名称。中途会跳过重复、
+                // 无效的录像，按已验证的文件标识对齐名单，不能按队列下标配对。
+                let local = sources.iter().find_map(|source| match source {
+                    Input::Local(row) if row.matches_replay(input) => Some(row),
+                    _ => None,
+                });
+                let (mods, score) = local.map_or((runner.label.as_str(), input.score), |row| {
+                    (row.mods.as_str(), row.score)
+                });
+                let prefix = if local.is_none() && !input.is_lazer {
+                    "stable "
                 } else {
-                    format!("stable {}", runner.label)
+                    ""
                 };
-                let result = format!("{mods}  ·  {} 分", grouped(input.score));
+                let result = format!("{prefix}{mods}  ·  {} 分", grouped(score));
                 let (departure, marker) = match runner.exit {
                     Some((ms, reason)) => (
                         format!("{}  {reason}", timestamp(ms)).into(),

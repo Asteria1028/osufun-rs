@@ -40,6 +40,10 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    pub(crate) fn matches_replay(&self, replay: &Replay) -> bool {
+        self.mode == replay.mode && file_id(&self.replay) == Some(replay.file_hash)
+    }
+
     pub fn replay_bytes(&self, cancel: &AtomicBool) -> Result<Vec<u8>> {
         check_cancel(cancel)?;
         snapshot(&self.root, |f, header| {
@@ -478,6 +482,24 @@ mod tests {
             chart: String::new(),
             replay: n.to_string(),
         }
+    }
+
+    #[test]
+    fn candidate_matches_the_exact_replay_not_just_the_chart_or_player() {
+        let data = test_osr(MAP);
+        let replay = Replay::parse(&data).unwrap();
+        let other = Replay::parse(&test_modded_osr(MAP, r#"{"mods":[{"acronym":"HD"}]}"#)).unwrap();
+        let mut entry = candidate(1, 420000, true, true);
+        assert!(!entry.matches_replay(&replay));
+        entry.replay = replay
+            .file_hash
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert!(entry.matches_replay(&replay));
+        assert!(!entry.matches_replay(&other));
+        entry.mode = 2;
+        assert!(!entry.matches_replay(&replay));
     }
 
     #[test]

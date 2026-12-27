@@ -619,10 +619,10 @@ impl Playback {
                     return;
                 };
                 c.busy = None;
-                c.pending_group.clear();
+                let sources = std::mem::take(&mut c.pending_group);
                 match group {
                     Ok(race) => {
-                        c.loaded = Some(Loaded::Race(Roster::new(race)));
+                        c.loaded = Some(Loaded::Race(Roster::new(race, &sources)));
                         v.player.clear_loop();
                         if v.player.playing {
                             v.player.toggle_play()
