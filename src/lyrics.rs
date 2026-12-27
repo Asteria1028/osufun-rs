@@ -1,4 +1,5 @@
 //! 本地 LRC/TXT 与在线歌词共享解析器。匹配规则和各站点协议分开，避免把网络逻辑放进视图。
+mod alignment;
 mod matching;
 mod online;
 
@@ -18,7 +19,7 @@ pub struct Song {
     pub native: Option<Arc<(String, String)>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LyricLine {
     pub original: String,
     pub translation: Option<String>,
@@ -132,7 +133,7 @@ impl Sheet {
             ensure!(!plain.is_empty(), "文件中没有可显示的歌词");
             return Ok(Self::Plain(plain));
         }
-        // A positive LRC offset advances the words relative to the audio.
+        // LRC 的正偏移量表示歌词相对声音提前。
         Ok(Self::synced(timed, -offset))
     }
 
@@ -150,19 +151,6 @@ impl Sheet {
             }
         }
         Self::Synced(lines)
-    }
-
-    // 译文可能缺行或带有独立的 offset。只补到原文已有的时间点，保持跳转和高亮不变。
-    fn attach_translation(&mut self, data: &str) {
-        let Self::Synced(lines) = self else { return };
-        let Ok(Self::Synced(translations)) = Self::parse(data) else {
-            return;
-        };
-        for (ms, translated) in translations {
-            if let Ok(i) = lines.binary_search_by_key(&ms, |line| line.0) {
-                lines[i].1.merge(translated);
-            }
-        }
     }
 
     pub fn has_translation(&self) -> bool {

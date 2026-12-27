@@ -448,6 +448,24 @@ impl Studio {
                         .test_support(),
                 )
             })
+            .when(
+                words.local()
+                    && !words.has_translation
+                    && matches!(words.sheet.as_deref(), Some(Sheet::Synced(_))),
+                |r| {
+                    r.child(
+                        button("lyric-translation-file")
+                            .w(px(34.))
+                            .h(px(28.))
+                            .child(strong("+译", 12., MINT))
+                            .tooltip(|w, cx| {
+                                Tooltip::new("载入同一版本的本地 LRC 译文").build(w, cx)
+                            })
+                            .on_click(cx.listener(|s, _, _, cx| s.import_translation(cx)))
+                            .test_support(),
+                    )
+                },
+            )
             .child(space());
         if !enabled {
             return col().flex_1().child(

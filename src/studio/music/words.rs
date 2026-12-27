@@ -87,6 +87,29 @@ impl Words {
             self.reset();
         }
     }
+
+    /// 只替换同一版本的本地歌词。同步游标、手动偏移和播放器位置保持不变。
+    fn replace_with_translation(&mut self, original: &Arc<Sheet>, merged: Sheet) -> bool {
+        if !self.local()
+            || self
+                .sheet
+                .as_ref()
+                .is_none_or(|s| !Arc::ptr_eq(s, original))
+        {
+            return false;
+        }
+        let Some(cached) = self
+            .cache
+            .iter_mut()
+            .find(|c| c.source.is_none() && Arc::ptr_eq(&c.sheet, original))
+        else {
+            return false;
+        };
+        cached.sheet = Arc::new(merged);
+        self.sheet = Some(cached.sheet.clone());
+        self.has_translation = true;
+        true
+    }
 }
 
 impl Drop for Words {
@@ -322,15 +345,42 @@ impl Studio {
     }
 
     pub fn import_lyrics(&mut self, cx: &mut Context<Self>) {
+        self.choose_lyric_file(false, cx);
+    }
+
+    pub fn import_translation(&mut self, cx: &mut Context<Self>) {
+        self.choose_lyric_file(true, cx);
+    }
+
+    fn choose_lyric_file(&mut self, translation: bool, cx: &mut Context<Self>) {
         let Some(song) = self.music.song_key() else {
             return self.message("请先播放一首本机歌曲", cx);
+        };
+        let original = if translation {
+            let words = &self.music.words;
+            if !words.local()
+                || words.has_translation
+                || !matches!(words.sheet.as_deref(), Some(Sheet::Synced(_)))
+            {
+                return;
+            }
+            words.sheet.clone()
+        } else {
+            None
         };
         let token = self.music.token;
         let pick = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择 LRC 或 TXT 歌词".into()),
+            prompt: Some(
+                if translation {
+                    "选择同一版本的 LRC 译文"
+                } else {
+                    "选择 LRC 或 TXT 歌词"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |view, cx| {
             let Ok(Ok(Some(paths))) = pick.await else {
@@ -339,9 +389,13 @@ impl Studio {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
+            let source = original.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    if let Some(sheet) = source {
+                        return sheet.with_translation(&path);
+                    }
                     if !path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
                         s.eq_ignore_ascii_case("lrc") || s.eq_ignore_ascii_case("txt")
                     }) {
@@ -353,6 +407,21 @@ impl Studio {
             let _ = view.update(cx, |s, cx| {
                 if s.music.token != token || s.music.song_key().as_ref() != Some(&song) {
                     return s.message("歌曲已切换，未载入歌词", cx);
+                }
+                if let Some(original) = original {
+                    match result {
+                        Ok(merged) => {
+                            if !s.music.words.replace_with_translation(&original, merged) {
+                                return s.message("原文已更换，未载入译文", cx);
+                            }
+                            if !s.library.settings.lyric_translation {
+                                s.message("已载入译文，点击「译」可显示", cx);
+                            }
+                            cx.notify();
+                        }
+                        Err(e) => s.message(e.to_string(), cx),
+                    }
+                    return;
                 }
                 match result {
                     Ok(sheet) => s.music.words.remember(song, sheet, None, false),
@@ -368,6 +437,35 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::{Ordering, Sheet, Song, Source, Words};
+
+    #[test]
+    fn local_translation_updates_one_cache_entry_and_rejects_stale_content() {
+        let song = Song {
+            sid: 10,
+            title: "x".into(),
+            artist: "y".into(),
+            native: None,
+            seconds: 100,
+        };
+        let mut words = Words::default();
+        let text = || Sheet::parse("[00:01]A").unwrap();
+        let merged = || Sheet::parse("[00:01]A\n[00:01]甲").unwrap();
+        words.remember(song.clone(), text(), None, false);
+        let prev = words.sheet.clone().unwrap();
+        words.remember(song, text(), None, false);
+        assert!(!words.replace_with_translation(&prev, merged()));
+        let original = words.sheet.clone().unwrap();
+        let released = std::sync::Arc::downgrade(&original);
+        words.cursor = Some(0);
+        words.offset = -500;
+        assert!(words.replace_with_translation(&original, merged()));
+        drop(original);
+        assert!(released.upgrade().is_none());
+        assert_eq!((words.offset, words.cursor), (-500, Some(0)));
+        assert_eq!(words.cache.len(), 1);
+        words.clear_online();
+        assert!(words.cache[0].sheet.has_translation() && words.local());
+    }
 
     #[test]
     fn offline_keeps_local_words_and_discards_online_state() {
