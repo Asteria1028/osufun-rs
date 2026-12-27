@@ -58,6 +58,7 @@ fn example() -> (Vec<Play>, Analysis) {
         stars: 7.32,
         max_combo: 1721,
         stats: [4., 9.6, 9.8, 6.],
+        density: (0..96u32).map(|i| (i % 9) + (i * 5 % 7) + i % 21).collect(),
         ..Analysis::default()
     };
     (rows, analysis)
@@ -92,7 +93,7 @@ fn texts_are_bounded_escaped_and_do_not_open_paths() -> Result<()> {
     let opts = usvg::Options::default();
     for template in Template::ALL {
         c.template = template;
-        let svg = layout::compose(&c)?;
+        let svg = layout::compose(&c, false)?;
         assert!(svg.len() < 32_768);
         assert!(!svg.contains("<image") && !svg.contains('\0'));
         assert!(!svg.contains("file:///") || svg.contains("&lt;"));
@@ -112,7 +113,7 @@ fn every_layout_and_palette_preserves_content_and_identity_controls() -> Result<
             card.template = template;
             for layout in Layout::ALL {
                 card.layout = layout;
-                let svg = layout::compose(&card)?;
+                let svg = layout::compose(&card, false)?;
                 assert!(svg.contains("匿名玩家") && !svg.contains(card.username));
                 assert_eq!(svg.contains("matrix(-1 0 0 1"), layout == Layout::Mirrored);
                 assert_eq!(svg.matches("<g").count(), svg.matches("</g>").count());
@@ -139,7 +140,7 @@ fn privacy_skips_the_player_and_avatar_and_writes_an_opaque_png() -> Result<()> 
     let mut c = card(&plays, &a);
     c.avatar = Some(&path);
     c.anonymous = true;
-    assert!(!layout::compose(&c)?.contains(c.username));
+    assert!(!layout::compose(&c, false)?.contains(c.username));
     let (png, small, has_background) = preview(&c)?;
     assert!(!has_background);
     assert_eq!(small.dimensions(), (800, 450));
@@ -166,6 +167,26 @@ fn privacy_skips_the_player_and_avatar_and_writes_an_opaque_png() -> Result<()> 
 }
 
 #[test]
+fn long_titles_density_and_background_keep_their_meaning() -> Result<()> {
+    let (mut plays, mut analysis) = example();
+    plays[0].beatmapset.title = "雨の中で星を探して & Watching the evening sky <Overture>".into();
+    let mut c = card(&plays, &analysis);
+    let svg = layout::compose(&c, false)?;
+    assert!(svg.contains("雨の中で星を探して") && svg.contains("Watching"));
+    assert!(svg.contains("&amp;") && !svg.contains("&amp;amp;"));
+    assert!(svg.contains("物件密度") && svg.contains("<polyline"));
+    // 自选照片不添加插画。汇总和对比也不使用单张谱面的密度图。
+    assert!(svg.contains("harbour") && !layout::compose(&c, true)?.contains("harbour"));
+    for template in [Template::Compare, Template::Daily] {
+        c.template = template;
+        assert!(!layout::compose(&c, false)?.contains("物件密度"));
+    }
+    analysis.density.fill(0);
+    assert!(!layout::compose(&card(&plays, &analysis), false)?.contains("物件密度"));
+    Ok(())
+}
+
+#[test]
 fn score_types_and_summary_follow_the_selected_mode() -> Result<()> {
     let (mut plays, a) = example();
     for (mode, marker) in [(0, "300"), (1, "良"), (2, "漏滴"), (3, "MAX")] {
@@ -173,9 +194,9 @@ fn score_types_and_summary_follow_the_selected_mode() -> Result<()> {
             p.ruleset_id = mode;
         }
         let mut c = card(&plays, &a);
-        assert!(layout::compose(&c)?.contains(marker));
+        assert!(layout::compose(&c, false)?.contains(marker));
         c.template = Template::Daily;
-        let svg = layout::compose(&c)?;
+        let svg = layout::compose(&c, false)?;
         assert!(svg.contains("8 次游玩") && svg.contains("通过 7 次") && svg.contains("415.3"));
     }
     Ok(())
@@ -196,7 +217,7 @@ fn missing_data_and_oversized_assets_are_not_fabricated() -> Result<()> {
         Template::Best,
     ] {
         c.template = template;
-        assert!(layout::compose(&c).is_err());
+        assert!(layout::compose(&c, false).is_err());
     }
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("huge.png");

@@ -2,7 +2,13 @@ use super::{Card, Layout, Palette, Play, Template, WIDTH, art::AVATAR};
 use anyhow::{Context, Result, ensure};
 use std::fmt::Write;
 
+mod emblem;
 mod panels;
+mod scene;
+
+pub(super) fn atmosphere(card: &Card<'_>, photo: bool) -> String {
+    scene::atmosphere(card, photo)
+}
 
 const INK: &str = "#f5f5fc";
 const MUTED: &str = "#b8bccf";
@@ -18,9 +24,10 @@ struct Canvas {
     svg: String,
     accent: &'static str,
     mirrored: bool,
+    light: &'static str,
 }
 
-pub(super) fn compose(card: &Card<'_>) -> Result<String> {
+pub(super) fn compose(card: &Card<'_>, has_photo: bool) -> Result<String> {
     ensure!(card.play.ruleset_id < 4, "无法识别游戏模式");
     let mut c = Canvas::new(card);
     c.header(card);
@@ -29,12 +36,14 @@ pub(super) fn compose(card: &Card<'_>) -> Result<String> {
         c.mirrored = true;
         write!(c.svg, "<g{FLIP}>").unwrap();
     }
+    if !has_photo && card.template != Template::Compare {
+        scene::lights(&mut c.svg, card);
+    }
     match card.template {
         Template::Daily => panels::daily(&mut c, card)?,
         Template::Compare => panels::compare(&mut c, card)?,
         _ => {
             c.hero(card)?;
-            c.panel(64, 430, 1472, 380);
             match card.template {
                 Template::Simple | Template::Best => panels::simple(&mut c, card),
                 Template::Fc => panels::fc(&mut c, card)?,
@@ -73,7 +82,10 @@ fn title(p: &Play) -> &str {
     if !song.title.is_empty() {
         &song.title
     } else {
-        song.title_unicode.as_deref().unwrap_or("未命名谱面")
+        song.title_unicode
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or("未命名谱面")
     }
 }
 
@@ -141,14 +153,48 @@ fn units(c: char) -> f32 {
     }
 }
 
+/// 原曲名优先保留两行。西文尽量在单词间换行，连续的中日文可按字符断开。
+/// 只扫描准备排版的前 160 个字符，避免极长元数据阻塞预览。
+fn wrap_title(value: &str, width: u32, size: u32) -> Option<(&str, &str)> {
+    let budget = width as f32 / size as f32;
+    let total: f32 = value.chars().take(160).map(units).sum();
+    if total <= budget {
+        return None;
+    }
+    let target = (total * 0.55).min(budget);
+    let mut width = 0.;
+    let mut split = 0;
+    let mut nearest = f32::MAX;
+    for (i, c) in value.char_indices().take(160) {
+        if width > budget {
+            break;
+        }
+        if i > 0 && (c.is_whitespace() || !c.is_ascii() || width > budget - 1.) {
+            let distance = (target - width).abs();
+            if distance < nearest {
+                nearest = distance;
+                split = i;
+            }
+        }
+        width += units(c);
+    }
+    // 不对剩余原串调用 trim，长度限制和字符清洗统一在 fit 中完成。
+    (split != 0).then(|| value.split_at(split))
+}
+
 // 先限制进入排版引擎的字符数和字宽，再转义为 XML 文本节点。名称不进入属性或链接。
 fn fit(value: &str, width: u32, size: u32) -> (String, u32) {
+    let (clean, size) = fit_width(value, width, size, (size * 7 / 10).max(15).min(size));
+    (html_escape::encode_text(&clean).into_owned(), size)
+}
+
+fn fit_width(value: &str, width: u32, size: u32, min: u32) -> (String, u32) {
     let clean: String = value.chars().take(160)
         .filter(|&c| !c.is_control() && !matches!(c, '\u{fffe}' | '\u{ffff}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .collect();
     let clean = clean.trim();
     let weight = clean.chars().map(units).sum::<f32>().max(1.);
-    let size = ((width as f32 / weight) as u32).clamp((size * 7 / 10).max(15).min(size), size);
+    let size = ((width as f32 / weight) as u32).clamp(min, size);
     let mut remain = width as f32 / size as f32;
     let mut shown = String::new();
     let shortened = weight > remain || value.chars().nth(160).is_some();
@@ -165,75 +211,31 @@ fn fit(value: &str, width: u32, size: u32) -> (String, u32) {
     if shortened {
         shown.push('…')
     }
-    (html_escape::encode_text(&shown).into_owned(), size)
-}
-
-fn colors(card: &Card<'_>) -> (&'static str, &'static str, &'static str) {
-    let automatic = match card.template {
-        Template::Fc => MINT,
-        Template::Best => GOLD,
-        Template::Compare => LILAC,
-        Template::Daily => BLUE,
-        _ => PINK,
-    };
-    match card.palette {
-        Palette::Auto => (automatic, "#232431", "#a88bff"),
-        Palette::Rose => ("#ff8fb0", "#342434", "#ffa984"),
-        Palette::Aqua => ("#66e0ef", "#1c3340", "#66a8ff"),
-        Palette::Violet => ("#c5a4ff", "#2e2848", "#ff86cd"),
-    }
-}
-
-// 整画布的柔和渐变只需四分之一边长，前景文字、边框和图表仍在原尺寸绘制。
-pub(super) fn atmosphere(card: &Card<'_>) -> String {
-    let (accent, _, _) = colors(card);
-    let transform = if card.layout == Layout::Mirrored {
-        FLIP
-    } else {
-        ""
-    };
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="225" viewBox="0 0 1600 900">
-<defs>
- <linearGradient id="shade" x1="0" y1="0" x2="1" y2="0">
-   <stop stop-color="#0e101a" stop-opacity=".94"/><stop offset=".61" stop-color="#171623" stop-opacity=".72"/><stop offset=".76" stop-color="#151322" stop-opacity=".44"/><stop offset="1" stop-color="#11121b" stop-opacity=".78"/>
- </linearGradient>
- <linearGradient id="depth" x1="0" y1="0" x2="0" y2="1">
-   <stop stop-color="#101117" stop-opacity=".64"/><stop offset=".32" stop-color="#101117" stop-opacity=".04"/><stop offset=".70" stop-color="#101117" stop-opacity=".9"/><stop offset="1" stop-color="#101117"/>
- </linearGradient>
- <radialGradient id="glow"><stop stop-color="{accent}" stop-opacity=".28"/><stop offset="1" stop-color="{accent}" stop-opacity="0"/></radialGradient>
-</defs>
-<g{transform}>
-<rect width="1600" height="900" fill="url(#shade)"/>
-<rect width="1600" height="900" fill="url(#depth)"/>
-<ellipse cx="1230" cy="220" rx="650" ry="645" fill="url(#glow)"/>
-<ellipse cx="36" cy="84" rx="550" ry="510" fill="url(#glow)" opacity=".56"/>
-</g></svg>"##
-    )
+    (shown, size)
 }
 
 impl Canvas {
     fn new(card: &Card<'_>) -> Self {
-        let (accent, panel, second) = colors(card);
-        let transform = if card.layout == Layout::Mirrored {
-            FLIP
-        } else {
-            ""
-        };
+        let scene::Theme {
+            accent,
+            light,
+            panel,
+            ..
+        } = scene::theme(card);
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" font-family="sans-serif">
 <defs>
- <linearGradient id="tone" x1="0" y1="0" x2="1" y2="1"><stop stop-color="{accent}"/><stop offset="1" stop-color="{second}"/></linearGradient>
- <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1"><stop stop-color="{panel}" stop-opacity=".96"/><stop offset="1" stop-color="#191a24" stop-opacity=".98"/></linearGradient>
-</defs>
-<g{transform}>
-<circle cx="1350" cy="270" r="475" fill="none" stroke="#fff" stroke-opacity=".06" stroke-width="2"/>
-<circle cx="1350" cy="270" r="415" fill="none" stroke="#fff" stroke-opacity=".04" stroke-width="36"/>
-</g>"##
+ <linearGradient id="tone" x2="1" y2=".3"><stop stop-color="{light}"/><stop offset="1" stop-color="{accent}"/></linearGradient>
+ <linearGradient id="badge" x2=".5" y2="1"><stop stop-color="#ff9aad"/><stop offset="1" stop-color="#f54191"/></linearGradient>
+ <linearGradient id="panel" x2=".6" y2="1"><stop stop-color="#242438" stop-opacity=".95"/><stop offset="1" stop-color="#191b2a" stop-opacity=".97"/></linearGradient>
+ <linearGradient id="feature" x2="1" y2=".42"><stop stop-color="{panel}"/><stop offset="1" stop-color="#211d34"/></linearGradient>
+ <linearGradient id="edge" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".17"/><stop offset="1" stop-color="#fff" stop-opacity=".045"/></linearGradient>
+</defs>"##
         );
         Self {
             svg,
             accent,
+            light,
             mirrored: false,
         }
     }
@@ -259,8 +261,8 @@ impl Canvas {
         value: &str,
         anchor: &str,
     ) {
-        let (value, size) = fit(value, w, size);
         let weight = if size >= 30 { 700 } else { 500 };
+        let (value, size) = fit(value, w, size);
         let (x, anchor, transform) = if self.mirrored {
             let opposite = match anchor {
                 "start" => "end",
@@ -275,7 +277,11 @@ impl Canvas {
     }
 
     fn panel(&mut self, x: u32, y: u32, w: u32, h: u32) {
-        write!(self.svg, r##"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="32" fill="url(#panel)" stroke="#ffffff" stroke-opacity=".13" stroke-width="1.5"/>"##).unwrap();
+        self.surface(x, y, w, h, "panel");
+    }
+
+    fn surface(&mut self, x: u32, y: u32, w: u32, h: u32, paint: &str) {
+        write!(self.svg,r##"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="28" fill="url(#{paint})" stroke="url(#edge)" stroke-width="1.5"/>"##).unwrap();
     }
 
     fn bar(&mut self, (x, y): (u32, u32), w: u32, h: u32, ratio: f64, color: &str) {
@@ -301,48 +307,32 @@ impl Canvas {
     }
 
     fn header(&mut self, card: &Card<'_>) {
-        self.svg.push_str(r##"<circle cx="94" cy="78" r="29" fill="#ff6699"/><path d="M79 75v7M86 69v18M94 63v30M102 69v18M109 75v7" stroke="white" stroke-width="4" stroke-linecap="round"/>"##);
-        self.text((140, 91), 148, 38, INK, "osu!fun");
-        self.rule(313, 59, 0, 38);
+        self.svg.push_str(r##"<circle cx="91" cy="75" r="27" fill="url(#badge)"/><path d="M77 72v6M84 66v18M91 60v30M98 66v18M105 72v6" stroke="white" stroke-width="4" stroke-linecap="round"/>"##);
+        self.text((134, 87), 149, 36, INK, "osu!fun");
+        self.rule(300, 59, 0, 32);
         let heading = match card.template {
             Template::Simple => "单局速览",
             Template::Detailed => "单局详情",
             _ => card.template.label(),
         };
-        self.text((342, 87), 144, 26, self.accent, heading);
-        self.pill((484, 56), 120, INK, mode(card.play));
+        self.text((326, 84), 147, 25, self.light, heading);
+        self.pill((486, 54), 129, INK, mode(card.play));
         let name = if card.anonymous || card.username.trim().is_empty() {
             "匿名玩家"
         } else {
             card.username
         };
-        self.right((1428, 74), 652, 31, INK, name);
-        self.right((1428, 107), 652, 21, MUTED, &card.play.time());
+        self.right((1430, 72), 657, 32, INK, name);
+        self.right((1430, 105), 657, 22, MUTED, &card.play.time());
         let (x, y, r) = AVATAR;
-        write!(self.svg, r##"<circle cx="{x}" cy="{y}" r="{r}" stroke="#ffffff" stroke-opacity=".48" stroke-width="4" fill="#353744"/>"##).unwrap();
-        self.svg.push_str(r##"<circle cx="1492" cy="69" r="10" fill="#c5c8d9"/><path d="M1472 96a20 15 0 0 1 40 0Z" fill="#c5c8d9"/>"##);
-    }
-
-    fn ring(&mut self, value: &str, subtitle: &str, color: &str, fraction: f64) {
-        let n = if fraction.is_finite() {
-            fraction.clamp(0., 1.)
-        } else {
-            0.
-        };
-        let length = n * 114. * std::f64::consts::TAU;
-        write!(self.svg, r##"<circle cx="1350" cy="270" r="131" stroke="{color}" stroke-dasharray="2 8.29" stroke-opacity=".7" stroke-width="6" fill="none"/><circle cx="1350" cy="270" r="114" stroke="#414251" stroke-width="9" fill="#11121b" fill-opacity=".76"/><circle cx="1350" cy="270" r="114" stroke="{color}" stroke-width="9" stroke-linecap="round" transform="rotate(-90 1350 270)" stroke-dasharray="{length:.2} 720" fill="none"/>"##).unwrap();
-        let size = match value.chars().count() {
-            1 => 112,
-            2 => 90,
-            3 => 77,
-            _ => 58,
-        };
-        self.center((1350, 254 + size / 3), 194, size, color, value);
-        self.center((1350, 326), 163, 21, INK, subtitle);
+        write!(self.svg,r##"<circle cx="{x}" cy="{y}" r="38" fill="#141627" stroke="url(#tone)" stroke-width="3"/><circle cx="{x}" cy="{y}" r="{r}" fill="url(#feature)"/>"##).unwrap();
+        self.svg.push_str(r##"<circle cx="1492" cy="69" r="10" fill="url(#tone)"/><path d="M1472 96a20 15 0 0 1 40 0Z" fill="url(#tone)"/>"##);
     }
 
     fn hero(&mut self, card: &Card<'_>) -> Result<()> {
         let p = card.play;
+        let simple = matches!(card.template, Template::Simple | Template::Best);
+        let top = if simple { 195 } else { 151 };
         let stars = card
             .analysis
             .map_or(p.beatmap.difficulty_rating, |a| a.stars);
@@ -351,36 +341,67 @@ impl Canvas {
         } else {
             "★ —".into()
         };
-        self.pill((72, 155), 145, GOLD, &rating);
+        self.pill((66, top), 129, GOLD, &rating);
         let mods = mods(p);
-        let width = (mods.len() as u32 * 16 + 38).clamp(87, 350);
-        self.pill((235, 155), width, self.accent, &mods);
-        self.text((263 + width, 186), 838 - width, 27, INK, &p.beatmap.version);
-        self.text((68, 291), 1080, 74, INK, title(p));
-        self.text((73, 352), 1035, 35, INK, &p.beatmapset.artist);
+        let width = (mods.len() as u32 * 16 + 34).clamp(87, 350);
+        self.pill((211, top), width, self.accent, &mods);
         self.text(
-            (74, 394),
-            1035,
-            24,
-            MUTED,
-            &format!(
-                "谱师  {}",
-                p.beatmapset.creator.chars().take(160).collect::<String>()
-            ),
+            (237 + width, top + 31),
+            831 - width,
+            26,
+            INK,
+            &p.beatmap.version,
         );
+
+        let song = title(p);
+        let max = if simple { 978 } else { 1050 };
+        let split = wrap_title(song, max, if simple { 58 } else { 55 });
+        let artist_y = if let Some((first, second)) = split {
+            let first_y = top + if simple { 118 } else { 102 };
+            let gap = if simple { 70 } else { 55 };
+            // 两行沿用相同字号，避免末行被自动缩成副标题。
+            let wide = |v: &str| v.chars().take(160).map(units).sum::<f32>();
+            let width = wide(first).max(wide(second)).max(1.);
+            let size = (max as f32 / width) as u32;
+            let size = if simple {
+                size.clamp(50, 62)
+            } else {
+                size.clamp(43, 50)
+            };
+            self.text((62, first_y), max, size, INK, first);
+            let (second, _) = fit_width(second, max, size, size);
+            self.text((62, first_y + gap), max, size, INK, &second);
+            first_y + gap + 44
+        } else {
+            let y = if simple { top + 147 } else { top + 138 };
+            self.text((62, y), max, if simple { 84 } else { 76 }, INK, song);
+            y + 54
+        };
+        self.text((68, artist_y), max, 32, INK, &p.beatmapset.artist);
+        let creator = &p.beatmapset.creator;
+        if !creator.trim().is_empty() {
+            self.text(
+                (68, artist_y + 40),
+                max,
+                24,
+                MUTED,
+                &format!("谱师  {}", creator.chars().take(160).collect::<String>()),
+            );
+        }
         if card.template == Template::Best {
             let rank = card
                 .best_rank
                 .filter(|n| (1..=100).contains(n))
                 .context("请先选择有 BP 名次的成绩")?;
-            self.ring(&format!("#{rank}"), "BEST PLAY", GOLD, p.accuracy);
+            self.emblem(&format!("#{rank}"), "BEST PLAY", GOLD, p.accuracy, true);
         } else {
             let (rank, color) = grade(p);
-            self.ring(
+            self.emblem(
                 rank,
                 if p.passed { "PASSED" } else { "FAILED" },
                 color,
                 p.accuracy,
+                simple,
             );
         }
         Ok(())
@@ -389,13 +410,13 @@ impl Canvas {
     fn footer(&mut self, card: &Card<'_>) {
         let p = card.play;
         let message = match card.template {
-            Template::Daily => "仅统计当前已载入的当日记录".into(),
+            Template::Daily => "仅统计已载入的当日成绩".into(),
             Template::Compare => card.compare.map_or_else(String::new, |other| {
                 let delta = (p.accuracy - other.accuracy) * 100.;
                 let combo = i64::from(p.max_combo) - i64::from(other.max_combo);
                 format!("本局变化    ·    准确率 {delta:+.2} 个百分点    ·    最高连击 {combo:+}")
             }),
-            Template::Fc => "预估变化仅针对这张谱面，账号总 PP 还会受成绩权重影响".into(),
+            Template::Fc => "单曲估算，未计入账号 PP 权重".into(),
             _ if p.beatmap.id > 0 => format!(
                 "谱面 #{}    ·    {}",
                 p.beatmap.id,
@@ -403,7 +424,36 @@ impl Canvas {
             ),
             _ => "本机谱面".into(),
         };
-        self.text((72, 864), 910, 22, MUTED, &message);
-        self.right((1528, 864), 500, 21, MUTED, "osu!fun    /    SCORE CARD");
+        self.text((68, 865), 1080, 22, MUTED, &message);
+        if let Some(a) = card.analysis.filter(|_| {
+            matches!(
+                card.template,
+                Template::Simple | Template::Best | Template::Detailed | Template::Fc
+            )
+        }) {
+            self.density(&a.density);
+        }
+    }
+
+    /// 始终按时间从左到右，仅展示真实物件分布。按区间取峰值，避免漏掉短促的密集段。
+    fn density(&mut self, values: &[u32]) {
+        let Some(&peak) = values.iter().max().filter(|&&n| n != 0) else {
+            return;
+        };
+        let count = values.len().min(96);
+        if count < 2 {
+            return;
+        }
+        self.right((1157, 865), 123, 21, MUTED, "物件密度");
+        let mut line = String::with_capacity(count * 10);
+        for i in 0..count {
+            let group = &values[i * values.len() / count..(i + 1) * values.len() / count];
+            let value = *group.iter().max().unwrap();
+            let x = 1178 + i * 354 / (count - 1);
+            let y = 872 - (33. * value as f64 / peak as f64).round() as u32;
+            write!(line, "{x} {y} ").unwrap();
+        }
+        let color = self.accent;
+        write!(self.svg, r##"<polyline points="{line}" fill="none" stroke="{color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>"##).unwrap();
     }
 }

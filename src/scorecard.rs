@@ -114,9 +114,9 @@ pub struct Card<'a> {
 
 /// 同一帧生成原尺寸 PNG 和半尺寸预览。第三项表示自选或本机背景实际读入成功。
 pub fn preview(card: &Card<'_>) -> Result<(Vec<u8>, image::RgbaImage, bool)> {
-    let svg = layout::compose(card)?;
     let mut pixels = Pixmap::new(WIDTH, HEIGHT).context("无法创建成绩卡画布")?;
     let has_background = art::background(&mut pixels, card.background, card.cache);
+    let svg = layout::compose(card, has_background)?;
     if !has_background {
         pixels.fill(Color::from_rgba8(16, 17, 23, 255));
     }
@@ -126,7 +126,7 @@ pub fn preview(card: &Card<'_>) -> Result<(Vec<u8>, image::RgbaImage, bool)> {
         "未找到可用的系统字体"
     );
     {
-        let shade = usvg::Tree::from_str(&layout::atmosphere(card), &options)?;
+        let shade = usvg::Tree::from_str(&layout::atmosphere(card, has_background), &options)?;
         let mut overlay = Pixmap::new(WIDTH / 4, HEIGHT / 4).context("无法创建渐变底图")?;
         resvg::render(&shade, Transform::identity(), &mut overlay.as_mut());
         let paint = PixmapPaint {
