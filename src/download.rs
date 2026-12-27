@@ -159,6 +159,7 @@ pub struct Library {
     pub auto_import: bool,
     pub profile: crate::profile::Preferences,
     pub tapping: crate::tapping::Preferences,
+    pub(crate) clips: crate::preview::recording::clips::Clips,
     pub kind: Package,
     pub jobs: Vec<Job>,
     // 队列只持久化 jobs。这个按 (SID, 下标) 排序的辅助索引在加载或清理历史后重建。
@@ -209,6 +210,7 @@ impl Default for Library {
             auto_import: false,
             profile: Default::default(),
             tapping: Default::default(),
+            clips: Default::default(),
             kind: Package::Full,
             jobs: vec![],
             job_slots: Default::default(),
@@ -257,6 +259,7 @@ impl Library {
             auto_import: self.auto_import,
             profile: self.profile.clone(),
             tapping: self.tapping.clone(),
+            clips: self.clips.clone(),
             kind: self.kind,
             jobs: self.jobs.clone(),
             job_slots: Default::default(),
@@ -742,6 +745,27 @@ fn validate(file: &File, sid: u32, cancel: &AtomicBool) -> Result<Receipt> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lazer_clips_survive_a_library_snapshot_without_replay_files() -> Result<()> {
+        use crate::preview::recording::clips::{ChartKey, Clip};
+        let path = tempfile::tempdir()?;
+        let file = path.path().join("library.json");
+        std::fs::write(&file, "{}")?;
+        let mut lib = Library::load_from(&file)?;
+        let key = ChartKey::new(&"00001111222233334444555566667777".repeat(2), 0).unwrap();
+        let clip = Clip::new(key, 1000., 2100.).unwrap();
+        assert!(lib.clips.for_chart(key).is_empty());
+        lib.clips.add(clip).unwrap();
+        let snapshot = lib.snapshot();
+        assert!(lib.clips.remove(clip));
+        snapshot.save_to(&file)?;
+        let restored = Library::load_from(&file)?;
+        assert_eq!(restored.clips.for_chart(key), &[clip]);
+        lib.save_to(&file)?;
+        assert!(Library::load_from(&file)?.clips.for_chart(key).is_empty());
+        Ok(())
+    }
+
     #[test]
     #[ignore = "Local benchmark of paged enqueue and queue persistence, no downloads"]
     fn large_queue_roundtrip() -> Result<()> {
