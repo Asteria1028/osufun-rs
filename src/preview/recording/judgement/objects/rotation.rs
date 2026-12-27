@@ -25,6 +25,14 @@ struct Sweep {
     turns: u32,
     // 最后一圈暂缓到下一圈再发出。这样即使判定帧晚于普通轨迹帧也只响一次。
     pending: Option<(f32, f32)>,
+    // 只保留尚未发出的那一圈前一帧的角度区间，后续录帧可以佐证松键到重按间的位移。
+    earlier: Option<Crossing>,
+}
+
+struct Crossing {
+    ms: f32,
+    from: f32,
+    to: f32,
 }
 
 impl Sweep {
@@ -32,7 +40,7 @@ impl Sweep {
         self.total - self.baseline
     }
 
-    fn settle(&mut self, ms: f32, on_spin: &mut impl FnMut(f32)) {
+    fn settle(&mut self, ms: f32, mut earlier: Option<Crossing>, on_spin: &mut impl FnMut(f32)) {
         self.furthest = self.furthest.max(self.offset().abs());
         while self.furthest >= 360. {
             self.turns += 1;
@@ -40,6 +48,7 @@ impl Sweep {
             if let Some((t, _)) = self.pending.replace((ms, direction)) {
                 on_spin(t);
             }
+            self.earlier = earlier.take();
             self.baseline += direction * 360.;
             self.furthest = self.offset().abs();
         }
@@ -83,6 +92,17 @@ impl Sweep {
                 self.furthest = self.offset().abs();
                 if previous {
                     self.pending = Some((ms, delta.signum()));
+                    self.earlier = None;
+                } else if let Some(edge) = self.earlier.take()
+                    && let Some((at, direction)) = &mut self.pending
+                    && edge.ms >= pressed_at
+                    && *direction * delta > 0.
+                    && (edge.from - correction).abs() < 360.
+                    && (edge.to - correction) * *direction >= 360.
+                {
+                    // 同一段连续按住期间，若已证实的角度修正使上一圈在相邻的
+                    // 候选帧就跨线，只前移尚未发布的奖励，不额外补圈。
+                    *at = edge.ms;
                 }
                 return true;
             }
@@ -119,7 +139,7 @@ impl Sweep {
         if motion.abs() >= 360. && b.ms == note.end && b.forced_after(&a, replay.rate_at(note.end))
         {
             self.total += step;
-            self.settle(ms, on_spin);
+            self.settle(ms, None, on_spin);
         } else {
             self.furthest = self.furthest.max(motion.abs().min(360_f32.next_down()));
         }
@@ -257,15 +277,40 @@ pub(super) fn progress(
                 release_motion = [0.; 2];
             }
         }
+        // 例如 0.75× 下的正常间隔为 12.5 ms，取整后 12 ms 的间隔
+        // 无法单独证明是一帧额外判定。仅在下一圈有独立的录帧证据时复核它。
+        let mut earlier = None;
+        if sweep.offset().abs() >= 360. {
+            wrapped = None;
+            if entry.is_some()
+                && !forced
+                && !replay.sparse_judgements
+                && index >= 2
+                && prior.same_actions(&frame)
+                && previous_step * delta > 0.
+                && sweep.offset() * delta > 0.
+                && gap <= period + 1.
+            {
+                let prior_gap = prior.ms - frames[index - 2].ms;
+                let nominal = Frame::sample_interval(replay.rate_at(prior.ms));
+                if prior_gap < nominal
+                    && prior_gap + 1. >= nominal
+                    && prior.same_actions(&frames[index - 2])
+                {
+                    earlier = Some(Crossing {
+                        ms: prior.ms,
+                        from: before - previous_step,
+                        to: before,
+                    });
+                }
+            }
+        }
         previous_step = if forced || prior.buttons != frame.buttons {
             0.
         } else {
             delta * rate
         };
-        if sweep.offset().abs() >= 360. {
-            wrapped = None;
-        }
-        sweep.settle(frame.ms, &mut on_spin);
+        sweep.settle(frame.ms, earlier, &mut on_spin);
     }
     if let Some((ms, _)) = sweep.pending {
         on_spin(ms);

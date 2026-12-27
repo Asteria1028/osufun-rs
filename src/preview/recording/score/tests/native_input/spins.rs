@@ -282,6 +282,10 @@ fn replay_check_spinner_recorder() -> Result<()> {
                 shifts.len(),
                 &shifts[..shifts.len().min(6)]
             );
+            ensure!(
+                reconstructed.points.len() == ticks.len() && shifts.is_empty(),
+                "{name} {label} 转盘奖励次数或所在录帧有差异"
+            );
         }
     }
     Ok(())

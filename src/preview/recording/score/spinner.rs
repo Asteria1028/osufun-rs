@@ -341,6 +341,42 @@ mod tests {
     }
 
     #[test]
+    fn a_later_turn_confirms_an_earlier_rounded_frame_after_regrabbing() {
+        // 松键前的 16° 未记入，重新按下却带入了 8°。单看 93 ms 的普通
+        // 录帧还不能确定第一次跨线。165 ms 额外录帧才提供独立证据。
+        for sign in [1., -1.] {
+            let frames = [
+                (16, 0., 1),
+                (17, 0., 1),
+                (30, 90., 1),
+                (43, 180., 1),
+                (56, 270., 1),
+                (64, 286., 0),
+                (68, 294., 1),
+                (81, 334., 1),
+                (93, 372., 1),
+                (106, 406., 1),
+                (119, 486., 1),
+                (132, 566., 1),
+                (145, 646., 1),
+                (158, 721., 1),
+                (165, 731., 1),
+            ]
+            .map(|(ms, angle, key)| (ms, sign * angle / 0.75, key));
+            assert_eq!(turns(&frames, 180, 0.75), [93., 165.]);
+            assert_eq!(turns(&frames[..14], 180, 0.75), [106.]);
+            let mut regular = frames;
+            for f in &mut regular[8..] {
+                f.0 += 1;
+            }
+            assert_eq!(turns(&regular, 180, 0.75), [107., 166.]);
+            let mut switched = frames;
+            switched[14].2 = 2;
+            assert_eq!(turns(&switched, 180, 0.75), [106.]);
+        }
+    }
+
+    #[test]
     fn only_a_matching_forced_result_can_correct_displacement_before_press() {
         // 第一帧按下前存在一段 40° 的位移。普通帧显示 85 ms 过线，
         // 92 ms 的同键强制帧才佐证真实第一圈。该位移不能再误算进第二圈。
