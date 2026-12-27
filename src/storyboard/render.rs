@@ -12,7 +12,7 @@ const NEW_PIXELS: usize = 1024 * 1024;
 const NEW_VARIANTS: usize = 96;
 
 pub(super) struct Scene {
-    sprites: Vec<Sprite>,
+    pub(super) sprites: Vec<Sprite>,
     index: Vec<Interval>,
 }
 
@@ -71,9 +71,15 @@ impl Scene {
 
     pub(super) fn active(&self, ms: f32) -> Vec<usize> {
         let mut ids = Vec::new();
-        Self::visible(&self.index, ms, &mut ids);
-        ids.sort_unstable();
+        self.active_into(ms, &mut ids);
         ids
+    }
+
+    /// 离屏连续导出时复用输出数组，绘制顺序仍按原脚本排列。
+    pub(super) fn active_into(&self, ms: f32, ids: &mut Vec<usize>) {
+        ids.clear();
+        Self::visible(&self.index, ms, ids);
+        ids.sort_unstable();
     }
 }
 
@@ -179,7 +185,7 @@ pub(crate) fn layer(story: Arc<Storyboard>, ms: f32, foreground: bool) -> impl I
     .size_full()
 }
 
-fn layout(
+pub(super) fn layout(
     rect: Bounds<Pixels>,
     scale: f32,
     origin: [f32; 2],

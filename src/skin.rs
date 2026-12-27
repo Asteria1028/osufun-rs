@@ -79,6 +79,13 @@ const ELEMENTS: &[&str] = &[
     "inputoverlay-key",
 ];
 
+/// 离线导出可以单独使用皮肤贴图或采样，交互回放则两者都需要。
+#[derive(Clone, Copy)]
+pub(crate) struct Parts {
+    pub images: bool,
+    pub samples: bool,
+}
+
 pub(crate) struct Skin {
     pub name: String,
     pub settings: Settings,
@@ -92,7 +99,7 @@ pub(crate) struct Skin {
 
 #[derive(Clone)]
 pub(crate) struct Sprite {
-    image: Arc<RenderImage>,
+    pub(crate) image: Arc<RenderImage>,
     /// 从 @2x 还原后的皮肤坐标尺寸，保留图片四周的透明边距。
     pub width: f32,
     pub height: f32,
@@ -133,23 +140,57 @@ impl Digits {
 }
 
 impl Skin {
+    #[cfg(test)]
     pub fn load(path: &Path, cancel: &AtomicBool) -> Result<Self> {
+        Self::load_parts(
+            path,
+            Parts {
+                images: true,
+                samples: true,
+            },
+            cancel,
+        )
+    }
+
+    pub fn load_parts(path: &Path, parts: Parts, cancel: &AtomicBool) -> Result<Self> {
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("本地皮肤");
-        Self::read(Files::open(path, cancel)?, name)
+        Self::read(Files::open(path, cancel)?, name, parts)
     }
 
+    #[cfg(test)]
     pub fn from_library(files: &HashMap<String, PathBuf>, cancel: &AtomicBool) -> Result<Self> {
-        Self::read(Files::library(files, cancel)?, "osu!lazer")
+        Self::library_parts(
+            files,
+            Parts {
+                images: true,
+                samples: true,
+            },
+            cancel,
+        )
     }
 
-    fn read(mut files: Files<'_>, fallback: &str) -> Result<Self> {
-        let hud = hud::read(&mut files);
+    pub fn library_parts(
+        files: &HashMap<String, PathBuf>,
+        parts: Parts,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        Self::read(Files::library(files, cancel)?, "osu!lazer", parts)
+    }
+
+    fn read(mut files: Files<'_>, fallback: &str, parts: Parts) -> Result<Self> {
+        let hud = if parts.images {
+            hud::read(&mut files)
+        } else {
+            Vec::new()
+        };
         let ini = files.read("skin.ini", 256 * 1024);
         let mut settings = Settings::parse(ini.as_deref().unwrap_or_default());
-        let name = if settings.name.is_empty() {
+        let name = if !parts.images {
+            String::new()
+        } else if settings.name.is_empty() {
             files
                 .read("skininfo.json", 64 * 1024)
                 .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
@@ -180,21 +221,37 @@ impl Skin {
                 }
             }
         };
-        for bank in ["normal", "soft", "drum"] {
-            for kind in [
-                "hitnormal",
-                "hitwhistle",
-                "hitfinish",
-                "hitclap",
-                "slidertick",
-                "sliderslide",
-                "sliderwhistle",
-            ] {
-                add_sample(format!("{bank}-{kind}"));
+        if parts.samples {
+            for bank in ["normal", "soft", "drum"] {
+                for kind in [
+                    "hitnormal",
+                    "hitwhistle",
+                    "hitfinish",
+                    "hitclap",
+                    "slidertick",
+                    "sliderslide",
+                    "sliderwhistle",
+                ] {
+                    add_sample(format!("{bank}-{kind}"));
+                }
+            }
+            for name in ["spinnerspin", "combobreak"] {
+                add_sample(name.to_owned());
             }
         }
-        for name in ["spinnerspin", "combobreak"] {
-            add_sample(name.to_owned());
+        if !parts.images {
+            // 音效仍要读取 skin.ini 中的分层播放设置，不必读取 HUD、字体及动画。
+            files.check()?;
+            return Ok(Self {
+                name,
+                settings,
+                hud,
+                samples,
+                source_bytes,
+                images: HashMap::new(),
+                fonts: Default::default(),
+                transforms: Transforms::new(TRANSFORM_BYTES),
+            });
         }
         let mut left = IMAGE_BYTES;
         // 字体和静态素材优先，多个字体共用一个前缀时只解码一次。

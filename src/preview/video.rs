@@ -1,8 +1,9 @@
 //! 录像背景视频。所有定位基于谱面毫秒，不使用视频播放器的独立时钟。
 //! 请求与结果各保留一项，跳转可覆盖旧请求。窗口只保留当前纹理，解码器属于工作线程。
-mod ffmpeg;
+pub(super) mod ffmpeg;
 #[cfg(windows)]
 mod native;
+pub(crate) mod offline;
 
 use super::{Reader, Resources};
 use crate::storyboard::Video as Spec;
@@ -144,6 +145,7 @@ fn decode(
     cancel: &AtomicBool,
     requests: Receiver<u32>,
     results: &Sender<Reply>,
+    ready: &Sender<()>,
 ) -> Result<()> {
     let ext = name
         .rsplit_once('.')
@@ -189,6 +191,8 @@ fn decode(
         if results.force_send(reply).is_err() {
             break;
         }
+        // 只发送唤醒信号，图像始终由 results 这一条通道持有。
+        let _ = ready.try_send(());
     }
     Ok(())
 }
@@ -228,6 +232,8 @@ struct Worker {
     requests: Sender<u32>,
     results: Receiver<Reply>,
     requested: Option<u32>,
+    ready: Receiver<()>,
+    waiting: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -236,12 +242,14 @@ impl Worker {
         let flag = cancel.clone();
         let (requests, rx) = async_channel::bounded(1);
         let (tx, results) = async_channel::bounded(1);
+        let (pulse, ready) = async_channel::bounded(1);
         let (done, finished) = mpsc::channel();
         std::thread::Builder::new()
             .name("replay-video".into())
             .spawn(move || {
-                if let Err(err) = decode(source, &name, &flag, rx, &tx) {
+                if let Err(err) = decode(source, &name, &flag, rx, &tx, &pulse) {
                     let _ = tx.force_send(Reply::Failed(err.to_string()));
+                    let _ = pulse.try_send(());
                 }
                 // decode 返回后，解码器和视频临时文件都已释放。
                 drop(tx);
@@ -259,13 +267,33 @@ impl Worker {
             requests,
             results,
             requested: None,
+            ready,
+            waiting: Default::default(),
         })
+    }
+
+    fn wake_when_ready<T: 'static>(&self, cx: &mut gpui_kit::Context<T>) {
+        if self.waiting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let ready = self.ready.clone();
+        let waiting = self.waiting.clone();
+        let cancel = self.cancel.clone();
+        cx.spawn(async move |view, cx| {
+            let _ = ready.recv().await;
+            waiting.store(false, Ordering::Release);
+            if !cancel.load(Ordering::Acquire) {
+                let _ = view.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
     }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
         self.requests.close();
+        self.ready.close();
     }
 }
 
@@ -290,6 +318,10 @@ impl State {
 
     fn update(&mut self, video: &Video, slot: u32, cx: &mut App) -> Result<bool> {
         if let Some(worker) = &self.worker {
+            // 先清除旧信号再读取结果，避免在两者之间刚到的目标帧丢失唤醒。
+            if !worker.waiting.load(Ordering::Acquire) {
+                let _ = worker.ready.try_recv();
+            }
             match worker.results.try_recv() {
                 Ok(Reply::Frame(frame)) => {
                     self.discard(cx);
@@ -347,12 +379,13 @@ impl Video {
         self.state.lock().unwrap().error.clone()
     }
 
-    pub fn layer(
+    pub fn layer<T: 'static>(
         &self,
         position: f32,
+        playing: bool,
         window: &mut Window,
-        cx: &mut App,
-    ) -> Option<impl IntoElement + use<>> {
+        cx: &mut gpui_kit::Context<T>,
+    ) -> Option<impl IntoElement + use<T>> {
         let ms = position - self.spec.ms;
         if ms < 0. || !window.is_visible() {
             self.state.lock().unwrap().stop(cx);
@@ -364,8 +397,14 @@ impl Video {
             return None;
         }
         match state.update(self, slot, cx) {
-            Ok(true) => window.request_animation_frame(),
-            Ok(false) => {}
+            // 播放时由 Playback 的时钟驱动。暂停拖动后等待解码线程通知一次，
+            // 不在大视频解压和定位期间按显示器刷新率持续重绘。
+            Ok(true) if !playing => {
+                if let Some(worker) = &state.worker {
+                    worker.wake_when_ready(cx);
+                }
+            }
+            Ok(_) => {}
             Err(e) => {
                 state.stop(cx);
                 state.error = Some(format!("已回退至静态背景 · {e}"));
@@ -449,6 +488,47 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui_kit::test]
+    fn paused_seek_waits_once_and_close_cancels_the_wakeup(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use std::{cell::Cell, rc::Rc};
+        let (requests, _) = async_channel::bounded(1);
+        let (_send, results) = async_channel::bounded(1);
+        let (pulse, ready) = async_channel::bounded(1);
+        let worker = Worker {
+            cancel: Arc::new(AtomicBool::new(false)),
+            requests,
+            results,
+            requested: None,
+            ready,
+            waiting: Default::default(),
+        };
+        let owner = cx.new(|_| ());
+        let notified = Rc::new(Cell::new(0));
+        let events = notified.clone();
+        let _observer =
+            cx.update(|app| app.observe(&owner, move |_, _| events.set(events.get() + 1)));
+        owner.update(cx, |_, cx| {
+            for _ in 0..100 {
+                worker.wake_when_ready(cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(notified.get(), 0);
+        assert_eq!(pulse.receiver_count(), 2);
+        pulse.try_send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(notified.get(), 1);
+        assert_eq!(pulse.receiver_count(), 1);
+        owner.update(cx, |_, cx| worker.wake_when_ready(cx));
+        cx.run_until_parked();
+        drop(worker);
+        cx.run_until_parked();
+        assert!(pulse.is_closed());
+        assert_eq!(notified.get(), 1);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui_kit::test]
     fn seeking_across_eof_requests_the_same_frame_again(cx: &mut gpui_kit::TestAppContext) {
         let (requests, requested) = async_channel::bounded(1);
         let (send, results) = async_channel::bounded(1);
@@ -457,6 +537,8 @@ mod tests {
             requests,
             results,
             requested: None,
+            ready: async_channel::bounded(1).1,
+            waiting: Default::default(),
         };
         let video = Video::new(
             Spec {
@@ -496,6 +578,8 @@ mod tests {
                 requests,
                 results,
                 requested: None,
+                ready: async_channel::bounded(1).1,
+                waiting: Default::default(),
             });
             assert!(state.update(&video, 42, cx).unwrap());
             assert_eq!(requested.try_recv().unwrap(), 42);

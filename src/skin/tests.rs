@@ -193,6 +193,7 @@ fn seek_repaint_release_and_show_again(cx: &mut gpui_kit::TestAppContext) {
                 self.0.mods,
                 rec,
                 self.2,
+                None,
             )
         }
     }

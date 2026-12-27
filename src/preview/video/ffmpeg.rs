@@ -36,7 +36,7 @@ impl Drop for Stream {
     }
 }
 
-fn find_program() -> Result<PathBuf> {
+pub(crate) fn find_program() -> Result<PathBuf> {
     let name = if cfg!(windows) {
         "ffmpeg.exe"
     } else {
@@ -57,6 +57,10 @@ fn find_program() -> Result<PathBuf> {
 
 impl Decoder {
     pub(super) fn open(path: &Path, ext: &str) -> Result<Self> {
+        Self::with_program(path, ext, find_program()?)
+    }
+
+    pub(super) fn with_program(path: &Path, ext: &str, bin: PathBuf) -> Result<Self> {
         let format = match ext {
             "mp4" | "mov" | "m4v" => "mov",
             "webm" | "mkv" => "matroska",
@@ -67,7 +71,7 @@ impl Decoder {
             _ => bail!("不支持的视频封装"),
         };
         Ok(Self {
-            bin: find_program()?,
+            bin,
             path: path.into(),
             format,
             stream: None,

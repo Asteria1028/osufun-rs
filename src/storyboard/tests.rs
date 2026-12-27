@@ -140,6 +140,7 @@ fn hitsound_triggers_require_real_hits_and_match_banks() {
             part: Part::Circle,
             result,
             sound: result != Grade::Miss,
+            legacy_end_value: false,
             offset_ms: None,
             pos: Point2(0., 0.),
             node: 0,

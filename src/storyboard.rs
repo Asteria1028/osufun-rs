@@ -1,6 +1,7 @@
 //! 只读本机谱面包里的 .osb 和 .osu 内嵌事件。所有计时均使用谱面毫秒，
 //! 快进、倒放查帧和动态变速只需要播放器提供当前时间。
 
+pub(crate) mod offline;
 mod parser;
 mod render;
 mod timeline;
@@ -307,6 +308,10 @@ impl Storyboard {
 
     pub fn has_sprites(&self) -> bool {
         !self.script.sprites.is_empty()
+    }
+
+    pub(crate) fn uses_skin_images(&self) -> bool {
+        self.script.use_skin && self.has_sprites()
     }
 
     pub fn samples(&self) -> &[Sample] {
