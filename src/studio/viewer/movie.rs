@@ -1,5 +1,7 @@
 //! 导出编辑器仅在打开时持有一份只读镜头。排队的是输入路径、校验值与参数，
 //! 每次只读一局完整素材。关闭编辑器不影响已确认的导出，退出应用会取消工作。
+mod trim;
+
 use super::{Preview, Studio, comparison::Input, replay::Request};
 use crate::{
     lazer::Location,
@@ -80,6 +82,7 @@ pub(crate) struct Editor {
     pub playhead: f32,
     pub selection: Item,
     pub moving: Option<(f32, f32)>,
+    trim: Option<trim::Drag>,
     pub suggestions: Vec<Highlight>,
     pub thumbnail: Option<Arc<RenderImage>>,
     pub error: Option<String>,
@@ -126,20 +129,15 @@ impl Editor {
         self.clip = clip;
         self.playhead = ms.clamp(clip.start, clip.end);
     }
-    pub fn change_edge(&mut self, left: bool, by: f32) {
-        let replay = &self.input.track.data;
-        if left {
-            self.clip.start = replay
-                .advance(self.clip.start, by)
-                .clamp(0., (self.clip.end - 100.).max(0.));
-            self.playhead = self.clip.start;
-        } else {
-            let end = self.input.chart.duration;
-            self.clip.end = replay
-                .advance(self.clip.end, by)
-                .clamp((self.clip.start + 100.).min(end), end);
-            self.playhead = self.clip.end;
-        }
+    pub fn dragging(&self) -> bool {
+        self.moving.is_some() || self.trim.is_some()
+    }
+    pub fn ready(&self) -> bool {
+        !self.preparing
+            && !self.rendering
+            && !self.loading
+            && !self.dragging()
+            && self.thumbnail.is_some()
     }
 }
 
@@ -359,6 +357,7 @@ impl Studio {
             rev: 0,
             frame_cancel: Default::default(),
             moving: None,
+            trim: None,
             scroll: Default::default(),
             preparing: true,
             rendering: true,
@@ -412,12 +411,23 @@ impl Studio {
     }
 
     pub(crate) fn movie_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.finish_movie_drag(cx);
         if let Some(e) = self.preview.editor.as_mut() {
             e.page = page;
-            e.moving = None;
             e.scroll = Default::default();
             cx.notify();
         }
+    }
+
+    /// HUD 和时间轴共用释放逻辑。焦点切走时也要提交最后一次有效预览，
+    /// 避免回到编辑器时仍然处于拖动状态。
+    pub(crate) fn finish_movie_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.preview.editor.as_mut().filter(|e| e.dragging()) else {
+            return;
+        };
+        e.moving = None;
+        e.trim = None;
+        self.refresh_movie(cx);
     }
 
     pub(crate) fn edit_movie(&mut self, edit: impl FnOnce(&mut Editor), cx: &mut Context<Self>) {
@@ -437,7 +447,7 @@ impl Studio {
             return;
         };
         cx.notify();
-        if e.preparing {
+        if e.preparing || e.dragging() {
             return;
         }
         e.rev += 1;
@@ -572,12 +582,7 @@ impl Studio {
         if self.movies.active() >= 8 {
             return self.message("队列已有 8 项，请等待导出完成", cx);
         }
-        let Some(e) = self
-            .preview
-            .editor
-            .as_mut()
-            .filter(|e| !e.loading && !e.rendering && e.thumbnail.is_some())
-        else {
+        let Some(e) = self.preview.editor.as_mut().filter(|e| e.ready()) else {
             return;
         };
         if let Err(err) = e

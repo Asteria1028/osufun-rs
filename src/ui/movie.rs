@@ -1,4 +1,4 @@
-//! 独立编辑页。拖动 HUD 时只移动选框，释放鼠标才重新绘制一帧预览。
+//! 导出编辑页。拖动 HUD 和时间轴只更新选区，松开鼠标后再绘制一帧预览。
 mod layout;
 mod output;
 mod queue;
@@ -30,7 +30,9 @@ fn option(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) ->
         .flex_1()
         .min_w_0()
         .h(px(30.))
-        .bg(rgb(if on { SOFT } else { CARD }))
+        .relative()
+        .bg(rgb(CARD))
+        .child(motion::selection(on, SOFT))
         .child(strong(label, 12., if on { ACCENT } else { MUTED }).truncate())
 }
 
@@ -49,15 +51,16 @@ impl Studio {
     ) -> Div {
         let menu = if width < 970. { 284. } else { 322. };
         let w = (width - menu - 81.)
-            .min((height - 278.) * 16. / 9.)
+            .min((height - 291.) * 16. / 9.)
             .max(318.);
         let h = w * 9. / 16.;
-        let ready = !e.rendering && !e.preparing && e.thumbnail.is_some() && !e.loading;
+        let ready = e.ready();
         let top = row()
             .gap(px(9.))
             .flex_shrink_0()
             .child(
-                tool("exit-movie", I::ArrowLeft, "返回回放  Esc")
+                action("exit-movie", I::ArrowLeft, "返回回放", false)
+                    .tooltip(|w, cx| Tooltip::new("返回回放  Esc").build(w, cx))
                     .bg(rgb(CARD))
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus, cx);
@@ -66,7 +69,8 @@ impl Studio {
                     }))
                     .test_support(),
             )
-            .child(strong("录像制作", 19., INK))
+            .child(divider())
+            .child(strong("导出视频", 19., INK))
             .child(
                 text(e.input.track.title.clone(), 13., MUTED)
                     .min_w_0()
@@ -101,7 +105,7 @@ impl Studio {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .gap(px(13.))
+            .gap(px(10.))
             .items_center()
             .justify_center()
             .child(self.movie_frame(e, w, h, cx))
@@ -146,7 +150,12 @@ impl Studio {
                         .track_scroll(&e.scroll)
                         .pl(px(13.))
                         .pr(px(17.))
-                        .child(fields),
+                        .child(motion::enter(
+                            ("movie-fields", e.page as usize),
+                            fields,
+                            6.,
+                            0,
+                        )),
                 ),
             );
         col()

@@ -10,10 +10,12 @@ impl Studio {
             button(("movie-highlight", i))
                 .h_auto()
                 .flex_col()
+                .relative()
                 .items_stretch()
                 .p(px(11.))
                 .gap(px(5.))
-                .bg(rgb(if on { SOFT } else { CARD }))
+                .bg(rgb(CARD))
+                .child(motion::selection(on, SOFT))
                 .child(
                     row()
                         .child(strong(h.label, 14., if on { ACCENT } else { INK }))
@@ -38,77 +40,163 @@ impl Studio {
         col()
             .flex_shrink_0()
             .gap(px(9.))
-            .child(text(
-                "点击推荐片段预览，可在下方调整起点与终点。",
-                12.,
-                MUTED,
-            ))
-            .when(e.suggestions.is_empty(), |v| {
+            .child(strong("精彩片段", 14., INK))
+            .when(e.preparing, |v| v.child(loading("正在分析回放…")))
+            .when(!e.preparing, |v| {
                 v.child(text(
-                    if e.preparing {
-                        "正在分析录像…"
+                    if e.suggestions.is_empty() {
+                        "暂无推荐。拖动时间轴两端的色块，选取想要导出的部分。"
                     } else {
-                        "这局没有足够的记录来推荐片段，可以手动选取。"
+                        "选择片段预览，拖动时间轴两端可微调范围。"
                     },
                     12.,
-                    GOLD,
+                    MUTED,
                 ))
             })
             .children(rows)
     }
 
-    pub(super) fn movie_region(&self, e: &Editor, w: f32, cx: &Context<Self>) -> Div {
-        let duration = e.input.chart.duration;
+    fn movie_timeline(&self, e: &Editor, cx: &Context<Self>) -> impl IntoElement + use<> {
+        const PAD: f32 = 7.;
+        let chart = e.input.chart.clone();
+        let duration = chart.duration.max(1.);
         let start = e.clip.start / duration;
         let end = e.clip.end / duration;
         let cursor = e.playhead / duration;
         let coord = Rc::new(Cell::new((0., 1.)));
-        let source = coord.clone();
-        let bar = div()
+        // 绘制和命中测试共用实际布局后的边界，左右各保留半个手柄的宽度。
+        let locate = {
+            let source = coord.clone();
+            move |p: Point<Pixels>| {
+                let (x, width) = source.get();
+                let scale = duration / width;
+                ((f32::from(p.x) - x) * scale, 8. * scale)
+            }
+        };
+        let press = locate.clone();
+        let motion = locate.clone();
+        let release = || {
+            let locate = locate.clone();
+            cx.listener(move |s, event: &MouseUpEvent, _, cx| {
+                if let Some(editor) = s.preview.editor.as_mut().filter(|e| e.trimming()) {
+                    editor.drag_trim(locate(event.position).0);
+                    s.finish_movie_drag(cx);
+                }
+            })
+        };
+        div()
             .id("movie-scrub")
             .relative()
-            .h(px(25.))
+            .h(px(43.))
             .w_full()
+            .rounded(px(8.))
+            .bg(rgb(BG))
             .cursor_pointer()
             .flex_shrink_0()
             .child(
                 canvas(
                     move |b, _, _| {
-                        coord.set((f32::from(b.left()), f32::from(b.size.width).max(1.)))
+                        coord.set((
+                            f32::from(b.left()) + PAD,
+                            (f32::from(b.size.width) - 2. * PAD).max(1.),
+                        ))
                     },
-                    move |b, _, w, _| {
-                        let at = |v: f32| b.left() + b.size.width * v;
-                        for (x, y, t, h, color) in
-                            [(0., 1., 9., 7., RAISED), (start, end, 9., 7., ACCENT)]
-                        {
-                            w.paint_quad(fill(
-                                Bounds::new(
-                                    point(at(x), b.top() + px(t)),
-                                    size(at(y) - at(x), px(h)),
-                                ),
-                                rgb(color),
-                            ));
-                        }
-                        w.paint_quad(fill(
-                            Bounds::new(
-                                point(at(cursor) - px(1.), b.top() + px(2.)),
-                                size(px(3.), px(21.)),
-                            ),
-                            rgb(INK),
+                    move |b, _, win, _| {
+                        let width = (f32::from(b.size.width) - 2. * PAD).max(1.);
+                        let at = |v: f32| b.left() + px(PAD + width * v);
+                        let rect = |x, w, h| {
+                            Bounds::new(point(x, b.center().y - px(h / 2.)), size(px(w), px(h)))
+                        };
+                        let left = at(start);
+                        let right = at(end);
+                        win.paint_quad(fill(
+                            rect(left, f32::from(right - left).max(1.), 35.),
+                            rgb(SOFT).opacity(0.7),
                         ));
+                        let n = chart.density.len().max(1) as f32;
+                        let step = width / n;
+                        let bar = (step - 1.2).max(1.);
+                        for (i, &level) in chart.density.iter().enumerate() {
+                            let pos = (i as f32 + 0.5) / n;
+                            let color = if (start..=end).contains(&pos) {
+                                ACCENT
+                            } else {
+                                0x484c61
+                            };
+                            win.paint_quad(
+                                fill(
+                                    rect(at(pos) - px(bar / 2.), bar, 4. + level * 24.),
+                                    rgb(color),
+                                )
+                                .corner_radii(px(1.2)),
+                            );
+                        }
+                        for (x, tint) in [(left, MINT), (right, GOLD)] {
+                            win.paint_quad(
+                                fill(rect(x - px(5.), 10., 35.), rgb(tint)).corner_radii(px(3.)),
+                            );
+                            win.paint_quad(
+                                fill(rect(x - px(1.), 2., 12.), rgb(BG).opacity(0.75))
+                                    .corner_radii(px(1.)),
+                            );
+                        }
+                        let x = at(cursor);
+                        win.paint_quad(
+                            fill(rect(x - px(1.), 2., 40.), rgb(INK)).corner_radii(px(1.)),
+                        );
+                        win.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    point(x - px(4.), b.top() + px(1.)),
+                                    size(px(8.), px(5.)),
+                                ),
+                                rgb(INK),
+                            )
+                            .corner_radii(px(2.)),
+                        );
                     },
                 )
                 .size_full(),
             )
+            .when(!e.trimming(), |r| {
+                r.tooltip(|w, cx| {
+                    Tooltip::new("点击定位预览，拖动绿色起点和黄色终点选取片段").build(w, cx)
+                })
+            })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |s, event: &MouseDownEvent, _, cx| {
-                    let (x, width) = source.get();
-                    let ms = (f32::from(event.position.x) - x) * duration / width;
-                    s.edit_movie(|e| e.playhead = ms.clamp(e.clip.start, e.clip.end), cx);
+                cx.listener(move |s, event: &MouseDownEvent, win, cx| {
+                    win.focus(&s.focus, cx);
+                    if let Some(editor) = s.preview.editor.as_mut() {
+                        let (ms, tolerance) = press(event.position);
+                        editor.begin_trim(ms, tolerance);
+                        cx.notify();
+                    }
                 }),
             )
-            .test_support();
+            .on_mouse_move(cx.listener(move |s, event: &MouseMoveEvent, _, cx| {
+                if let Some(editor) = s.preview.editor.as_mut().filter(|e| e.trimming()) {
+                    if event.dragging() {
+                        editor.drag_trim(motion(event.position).0);
+                        cx.notify();
+                    } else {
+                        s.finish_movie_drag(cx);
+                    }
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, release())
+            .on_mouse_up_out(MouseButton::Left, release())
+            .test_support()
+    }
+
+    pub(super) fn movie_region(&self, e: &Editor, w: f32, cx: &Context<Self>) -> Div {
+        let full = e.clip == e.full();
+        let ab = e.ab == Some(e.clip);
+        let label = e
+            .suggestions
+            .iter()
+            .find(|h| h.clip == e.clip)
+            .map_or("自选片段", |h| h.label);
         let edges = |left: bool| {
             let step =
                 |by: f32| {
@@ -133,24 +221,13 @@ impl Studio {
                         .px(px(5.))
                         .bg(rgb(CARD))
                         .child(text(
-                            format!("{}  {}", if left { "A" } else { "B" }, time(ms)),
+                            format!("{}  {}", if left { "起点" } else { "终点" }, time(ms)),
                             12.,
                             if left { MINT } else { GOLD },
                         ))
                         .tooltip(|w, cx| Tooltip::new("用当前预览时间设置端点").build(w, cx))
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            s.edit_movie(
-                                |e| {
-                                    if left {
-                                        e.clip.start = e.playhead.min(e.clip.end - 100.).max(0.)
-                                    } else {
-                                        e.clip.end = (e.clip.start + 100.)
-                                            .max(e.playhead)
-                                            .min(e.input.chart.duration)
-                                    }
-                                },
-                                cx,
-                            )
+                            s.edit_movie(|e| e.set_edge(left, e.playhead), cx);
                         }))
                         .test_support(),
                 )
@@ -159,19 +236,30 @@ impl Studio {
         col()
             .w(px(w))
             .flex_shrink_0()
-            .gap(px(4.))
+            .gap(px(8.))
             .child(
                 row()
                     .gap(px(7.))
+                    .when(!full && !ab, |r| {
+                        r.child(strong(label, 12., ACCENT).min_w_0().truncate())
+                    })
                     .child(
                         button("movie-full")
                             .h(px(27.))
                             .px(px(9.))
-                            .bg(rgb(if e.clip == e.full() { SOFT } else { CARD }))
-                            .child(text("整局", 12., INK))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.edit_movie(|e| e.choose(e.full(), e.playhead), cx)
-                            }))
+                            .bg(rgb(if full { SOFT } else { CARD }))
+                            .when(!full, |btn| btn.child(icon(I::RotateCcw, 13., MUTED)))
+                            .child(strong(
+                                if full { "整局" } else { "恢复整局" },
+                                12.,
+                                if full { ACCENT } else { MUTED },
+                            ))
+                            .when(!full, |btn| {
+                                btn.on_click(cx.listener(|s, _, _, cx| {
+                                    s.edit_movie(|e| e.choose(e.full(), e.playhead), cx)
+                                }))
+                            })
+                            .when(full, |b| b.cursor_default())
                             .test_support(),
                     )
                     .when_some(e.ab, |r, clip| {
@@ -187,11 +275,13 @@ impl Studio {
                                 .test_support(),
                         )
                     })
-                    .child(text(time(e.playhead), 12., MUTED))
+                    .when(w >= 420. || full || ab || e.ab.is_none(), |r| {
+                        r.child(text(time(e.playhead), 12., MUTED))
+                    })
                     .child(space())
                     .child(strong(format!("{:.2} 秒", e.length()), 13., MINT)),
             )
-            .child(bar)
+            .child(self.movie_timeline(e, cx))
             .child(
                 row()
                     .justify_between()

@@ -227,6 +227,9 @@ impl Studio {
         })
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
+            if !w.is_window_active() {
+                s.finish_movie_drag(cx);
+            }
             if !w.is_window_active()
                 && let Some(view) = s.preview.playback()
                 && view.read(cx).scrub.is_some()

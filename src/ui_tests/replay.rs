@@ -1251,6 +1251,26 @@ fn movie_editor_layout_interaction_and_stale_dialog(cx: &mut TestAppContext) {
                 assert!((e.clip.end - 2500.).abs() < 30.);
                 assert_eq!(e.config.height, 720);
                 assert_eq!(e.config.fps, 120);
+                w.render_frame(cx);
+                let bar = w.find("movie-scrub").bounds();
+                let at = |fraction: f32| {
+                    point(
+                        bar.left() + px(7.) + (bar.size.width - px(14.)) * fraction,
+                        bar.center().y,
+                    )
+                };
+                w.drag(at(0.), at(0.15), cx);
+                w.drag(at(0.5), at(0.80), cx);
+                let e = view.read(cx).preview.editor.as_ref().unwrap();
+                assert!(!e.dragging());
+                assert!((e.clip.start - 750.).abs() < 30.);
+                assert!((e.clip.end - 4000.).abs() < 30.);
+                w.drag(at(0.5), at(1.05), cx);
+                let e = view.read(cx).preview.editor.as_ref().unwrap();
+                assert!(!e.dragging() && e.playhead == e.clip.end);
+                w.click("movie-ab", cx);
+                let e = view.read(cx).preview.editor.as_ref().unwrap();
+                assert_eq!(e.clip, e.ab.unwrap());
                 w.click(("movie-tab", 1usize), cx);
                 w.render_frame(cx);
                 w.click(("movie-tab", 2usize), cx);

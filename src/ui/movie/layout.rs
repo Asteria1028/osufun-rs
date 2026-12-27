@@ -157,15 +157,17 @@ impl Studio {
             }
         };
         let a = locate.clone();
-        let editing = e.page == Page::Hud;
+        let editing = e.page == Page::Hud && !e.loading;
         let slot = e.slot();
         let [left, top, width, height] = slot.rect(e.selection);
         let end = || {
             cx.listener(|s, _: &MouseUpEvent, _, cx| {
-                if let Some(editor) = s.preview.editor.as_mut()
-                    && editor.moving.take().is_some()
+                if s.preview
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.moving.is_some())
                 {
-                    s.refresh_movie(cx)
+                    s.finish_movie_drag(cx);
                 }
             })
         };
@@ -179,7 +181,12 @@ impl Studio {
             .flex_shrink_0()
             .bg(rgb(BG))
             .when_some(e.thumbnail.clone(), |r, frame| {
-                r.child(img(frame).size_full().object_fit(ObjectFit::Contain))
+                r.child(
+                    img(frame)
+                        .size_full()
+                        .rounded(px(9.))
+                        .object_fit(ObjectFit::Contain),
+                )
             })
             .when(e.thumbnail.is_none(), |r| {
                 r.child(col().size_full().items_center().justify_center().child(
@@ -250,8 +257,7 @@ impl Studio {
                         };
                         let Some((dx, dy)) = e.moving else { return };
                         if !event.dragging() {
-                            e.moving = None;
-                            s.refresh_movie(cx);
+                            s.finish_movie_drag(cx);
                             return;
                         }
                         let (x, y) = locate(event.position);
