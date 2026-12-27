@@ -434,7 +434,8 @@ impl Studio {
                         .overflow_y_scroll()
                         .lock_scroll_axis()
                         .track_scroll(&self.inspector().scroll)
-                        .children(entries),
+                        .children(entries)
+                        .test_support(),
                 )
                 .mr(px(-15.)),
             )

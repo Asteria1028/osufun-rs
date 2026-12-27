@@ -1,11 +1,15 @@
 //! 一次只允许一个预览会话。加载、播放和失败互斥，切换难度时只替换当前会话。
 //! 播放画布和时间轴属于独立的 GPUI 实体，窗口只协调选曲、资源获取和星级计算。
 
+mod clips;
+pub(crate) mod comparison;
+pub(crate) mod movie;
 mod replay;
+pub(crate) mod review;
 use super::{Event, Studio, work::Latest};
 use crate::{
     download::{Job, Package, Status, cache_dir},
-    preview::{Media, Mods, Player, Resources, ratings},
+    preview::{Media, Mods, Parameter, Player, Resources, ratings},
 };
 use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, WeakEntity};
 use std::{
@@ -25,8 +29,12 @@ pub(super) enum PreviewEvent {
 /// 只弱引用父窗口，以免形成 Studio → Playback → Studio 的所有权环。
 pub(crate) struct Playback {
     pub player: Player,
+    pub(crate) review: review::Review,
+    pub(crate) clips: Option<Box<clips::ClipPanel>>,
+    pub(crate) comparison: Option<Box<comparison::Session>>,
     pub(crate) story_loading: Option<Arc<AtomicBool>>,
     pub(crate) options_open: bool,
+    pub(crate) input_progress: bool,
     /// 鼠标拖动中的回放预览时刻，松手或执行键盘命令时才提交到音频线程。
     pub(crate) scrub: Option<f32>,
     pub owner: WeakEntity<Studio>,
@@ -50,8 +58,22 @@ pub(crate) enum PreviewState {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ReplayStart {
+    #[default]
+    Beginning,
+    FirstMistake,
+    SavedClips,
+    Compare(crate::lazer::practice::compare::Attempt),
+}
+
 #[derive(Default)]
 pub(crate) struct Preview {
+    pub(crate) editor: Option<Box<movie::Editor>>,
+    pub(crate) allow_input_only: bool,
+    // 补谱失败时只保留书签和文件标识，重试不必持有上一局的帧或图片。
+    pending_bookmark: Option<([u8; 32], crate::preview::recording::Resume)>,
+    pub(crate) replay_start: ReplayStart,
     state: PreviewState,
     recording: Option<replay::Request>,
     token: u64,
@@ -60,10 +82,33 @@ pub(crate) struct Preview {
     work: Latest,
     muted: bool,
     mods: Mods,
+    pub(crate) da_edit: Option<Parameter>,
     ratings: HashMap<Mods, Vec<Option<ratings::Stars>>>,
 }
 
 impl Preview {
+    /// 等待练习室的只读索引时不占用播放器。后续点击或拖入录像会使前一次结果失效。
+    pub(super) fn lookup<T: Send + 'static>(
+        &mut self,
+        read: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<(u64, async_channel::Receiver<T>)> {
+        if self.is_open() {
+            return None;
+        }
+        self.token += 1;
+        Some((self.token, self.work.start(read)))
+    }
+
+    pub(super) fn waiting_for(&self, token: u64) -> bool {
+        self.token == token && !self.is_open()
+    }
+
+    pub(super) fn cancel_lookup(&mut self) {
+        if !self.is_open() {
+            self.token += 1;
+        }
+    }
+
     pub fn is_replay(&self) -> bool {
         self.recording.is_some()
     }
@@ -111,6 +156,7 @@ impl Preview {
         }
     }
     fn stop(&mut self, cx: &mut App) {
+        self.close_editor(cx);
         self.release_replay_images(cx);
         self.cancel();
         // 已发出的消息不会因为设置取消标记而消失，递增序号让这些消息失效。
@@ -119,6 +165,9 @@ impl Preview {
             self.muted = view.read(cx).player.muted;
         }
         self.recording = None;
+        self.allow_input_only = false;
+        self.pending_bookmark = None;
+        self.replay_start = ReplayStart::Beginning;
         self.state = PreviewState::Closed;
     }
 
@@ -143,6 +192,7 @@ impl Studio {
     pub fn close_preview(&mut self, cx: &mut App) {
         if self.preview.is_open() {
             self.preview.stop(cx);
+            self.preview.da_edit = None;
             self.preview.ratings.clear();
             self.images.end_preview(cx);
         }
@@ -158,6 +208,10 @@ impl Studio {
         self.images.end_preview(cx);
         // 切换难度保留整套谱面各个 Mods 的星级，离开预览才清空。
         self.preview.begin(cx);
+        if diff.mode != 0 {
+            self.preview.mods.da = Default::default();
+            self.preview.da_edit = None;
+        }
         let token = self.preview.token;
         let local: Vec<_> = self
             .library
@@ -203,11 +257,16 @@ impl Studio {
 
     pub(crate) fn install_player(&mut self, player: Player, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
+        let clips = clips::ClipPanel::new(&player, &self.library.clips);
         let focus = self.focus.clone();
         self.preview.state = PreviewState::Ready(cx.new(|_| Playback {
             player,
+            clips,
+            review: review::Review::default(),
+            comparison: None,
             story_loading: None,
             options_open: false,
+            input_progress: false,
             scrub: None,
             owner,
             focus,
@@ -245,6 +304,9 @@ impl Studio {
     pub fn toggle_mod(&mut self, id: &str, cx: &mut Context<Self>) {
         let mut mods = self.preview.mods;
         mods.toggle(id);
+        if mods.easy || mods.hard {
+            self.preview.da_edit = None;
+        }
         self.set_mods(mods, cx);
     }
     pub fn set_mods(&mut self, mods: Mods, cx: &mut Context<Self>) {
@@ -268,24 +330,33 @@ impl Studio {
         if self.preview.ratings.contains_key(&mods) {
             return;
         }
-        let (Some(player), Some(detail)) = (self.preview.playback(), &self.inspector().detail)
-        else {
+        if self.preview.playback().is_none() || self.inspector().detail.is_none() {
             return;
-        };
-        let path = player.read(cx).player.media.archive.clone();
-        let diffs = detail.bid_data.clone();
-        let engine = self.library.settings.engine;
-        let exe = self.library.lazer.clone();
+        }
         self.preview.rating_cancel = Default::default();
         let cancel = self.preview.rating_cancel.clone();
         cx.spawn(async move |view, cx| {
-            // 连点 HD、HR、DT 时，给后一组选择留出取消前一组计算的时间。
+            // 频繁微调 DA 时，等最后一次选择稳定后才复制难度列表和启动星级计算。
+            let delay = if mods.da.active() { 180 } else { 90 };
             cx.background_executor()
-                .timer(Duration::from_millis(90))
+                .timer(Duration::from_millis(delay))
                 .await;
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
+            let Ok(Some((path, diffs, engine, exe))) = view.update(cx, |s, cx| {
+                let player = s.preview.playback()?;
+                let path = player.read(cx).player.media.archive.clone();
+                let diffs = s.inspector().detail.as_ref()?.bid_data.clone();
+                Some((
+                    path,
+                    diffs,
+                    s.library.settings.engine,
+                    s.library.lazer.clone(),
+                ))
+            }) else {
+                return;
+            };
             let flag = cancel.clone();
             // cx.spawn 负责异步编排，真正耗时的星级计算显式提交给后台执行器。
             // 等待期间用户可能又切了 Mods，因此回到 view.update 后还要复查取消标记。
@@ -308,10 +379,45 @@ impl Studio {
                             .collect()
                     });
                 }
+                // 无 DA 的组合本来就有限。DA 只保留最近一组参数及其 HD、DT 等组合。
+                s.preview
+                    .ratings
+                    .retain(|key, _| !key.da.active() || key.da == mods.da);
                 s.preview.ratings.insert(mods, values);
                 cx.notify();
             });
         })
         .detach();
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui_kit::test]
+fn lookup_result_cannot_replace_a_newer_playback(cx: &mut gpui_kit::TestAppContext) {
+    use std::sync::mpsc;
+    let mut preview = Preview::default();
+    let (entered, ready) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let (first, one) = preview
+        .lookup(move || {
+            entered.send(()).unwrap();
+            gate.recv_timeout(Duration::from_secs(10)).unwrap();
+            ReplayStart::Beginning
+        })
+        .unwrap();
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    let (second, two) = preview.lookup(|| ReplayStart::SavedClips).unwrap();
+    assert!(matches!(two.recv_blocking(), Ok(ReplayStart::SavedClips)));
+    assert!(preview.waiting_for(second));
+    assert!(!preview.waiting_for(first));
+    cx.update(|cx| preview.begin(cx));
+    assert!(preview.lookup(|| ReplayStart::FirstMistake).is_none());
+    release.send(()).unwrap();
+    assert!(matches!(one.recv_blocking(), Ok(ReplayStart::Beginning)));
+    assert!(!preview.waiting_for(first) && !preview.waiting_for(second));
+    cx.update(|cx| preview.stop(cx));
+    assert!(!preview.waiting_for(second));
+    let (third, _) = preview.lookup(|| ReplayStart::Beginning).unwrap();
+    preview.cancel_lookup();
+    assert!(!preview.waiting_for(third));
 }

@@ -1,12 +1,16 @@
 //! 谱面预览。[`Media`] 负责从本机曲库或压缩包读取资源，
 //! [`Player`] 管理播放时间与 Mods。画面由 [`crate::playfield`] 根据当前进度绘制。
 
+mod adjustment;
 mod audio;
+mod dance;
+pub(crate) mod export;
 pub mod ratings;
 pub mod recording;
 mod sounds;
 pub mod video;
 use crate::api::Difficulty;
+pub(crate) use adjustment::{Adjustments, Parameter};
 use anyhow::{Context, Result, bail, ensure};
 use audio::{Audio, Position};
 use rosu_map::{
@@ -31,6 +35,7 @@ use zip::ZipArchive;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash)]
 pub struct Mods {
+    pub(crate) da: Adjustments,
     pub hard: bool,
     pub easy: bool,
     pub hidden: bool,
@@ -51,6 +56,7 @@ impl Mods {
 
     pub fn active(self, id: &str) -> bool {
         match id {
+            "DA" => self.da.active(),
             "HR" => self.hard,
             "EZ" => self.easy,
             "HD" => self.hidden,
@@ -64,10 +70,12 @@ impl Mods {
         match id {
             "HR" => {
                 self.hard = !self.hard;
+                self.da = Adjustments::default();
                 self.easy = false
             }
             "EZ" => {
                 self.easy = !self.easy;
+                self.da = Adjustments::default();
                 self.hard = false
             }
             "HD" => self.hidden = !self.hidden,
@@ -104,11 +112,16 @@ impl Mods {
         (value * mult).clamp(0., 10.)
     }
     pub fn approach(self, ar: f32) -> f32 {
+        if let Some(ar) = self.da.get(Parameter::Ar) {
+            // OsuHitObject 的 TimePreempt 按 double 插值后截为整数，不截断 AR 本身。
+            let delta = (f64::from(ar) - 5.) / 5.;
+            return (1200. - delta * if ar < 5. { 600. } else { 750. }).trunc() as f32;
+        }
         let ar = self.adjust(ar, false);
         1200. - (ar - 5.) * if ar < 5. { 120. } else { 150. }
     }
     pub fn radius(self, cs: f32) -> f32 {
-        54.4 - 4.48 * self.adjust(cs, true)
+        54.4 - 4.48 * self.parameter(Parameter::Cs, cs)
     }
 }
 
@@ -135,6 +148,8 @@ pub struct Note {
     pub spans: i32,
     // 纵向 MR 会在叠打阶段改变路径，原始相对坐标仍须同步翻转。
     reflected_y: bool,
+    // 经典锁定还要区分正叠打和滑条末尾的负叠打，不能从偏移后的坐标反推。
+    positive_stack: bool,
     pub number: u32,
     pub combo: usize,
     pub rim: bool,
@@ -228,6 +243,7 @@ impl Chart {
                 path,
                 spans,
                 reflected_y: false,
+                positive_stack: false,
                 spinner: matches!(obj.kind, HitObjectKind::Spinner(_)),
                 number,
                 combo,
@@ -238,17 +254,7 @@ impl Chart {
         }
         // 失败、提前结束的录像只播放到最后一帧。密度图也要按同一时长分桶。
         let duration = replay_end.unwrap_or(last + 1000.);
-        let mut density = vec![0f32; 160];
-        for n in &notes {
-            let i = (n.start / duration * density.len() as f32) as usize;
-            if let Some(v) = density.get_mut(i) {
-                *v += 1.;
-            }
-        }
-        let max = density.iter().copied().fold(1f32, f32::max);
-        for v in &mut density {
-            *v = (*v / max).sqrt();
-        }
+        let density = Self::density(duration, notes.iter().map(|n| n.start));
         Ok(Self {
             mode: map.mode as u8,
             block_ends: notes
@@ -267,6 +273,21 @@ impl Chart {
             notes,
             density,
         })
+    }
+
+    fn density(duration: f32, starts: impl Iterator<Item = f32>) -> Vec<f32> {
+        let mut density = vec![0f32; 160];
+        for start in starts {
+            let i = (start / duration * density.len() as f32) as usize;
+            if let Some(v) = density.get_mut(i) {
+                *v += 1.;
+            }
+        }
+        let max = density.iter().copied().fold(1f32, f32::max);
+        for v in &mut density {
+            *v = (*v / max).sqrt();
+        }
+        density
     }
 
     pub fn visible(
@@ -297,7 +318,7 @@ impl Chart {
     pub fn cursor(&self, ms: f32) -> Point2 {
         let index = self.notes.partition_point(|n| n.start <= ms);
         if index == 0 {
-            return self.notes[0].pos;
+            return self.notes.first().map_or(Point2(256., 192.), |n| n.pos);
         }
         let prev = &self.notes[index - 1];
         if prev.spinner && ms < prev.end && self.mode == 0 {
@@ -316,6 +337,7 @@ impl Chart {
 
 /// The same image in a lazer file store and a preview archive has the
 /// same SHA-256. Compute it with the archive reader, off the render thread.
+#[cfg_attr(test, derive(Clone))]
 pub struct Background {
     pub id: [u8; 32],
     pub data: Arc<Vec<u8>>,
@@ -423,9 +445,12 @@ impl Reader<'_> {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub struct Media {
     pub archive: Resources,
     pub chart: Arc<Chart>,
+    // 选图 API 可能省略或截断参数，调节 DA 时保留实际加载的原谱值。
+    pub(crate) preview_difficulty: Option<[f32; 4]>,
     pub background: Option<Background>,
     audio: Option<AudioData>,
 }
@@ -478,6 +503,46 @@ fn chart_names(zip: &ZipArchive<File>) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// 先看难度编号、名称和模式。即使有多个同名难度，也只为最终选中的文件展开滑条。
+fn matching_chart(
+    reader: &mut Reader<'_>,
+    diff: &Difficulty,
+    cancel: &AtomicBool,
+    mut remaining: u64,
+) -> Result<Vec<u8>> {
+    use rosu_map::section::general::General;
+
+    // 本机未上传谱面的编号可能为 0 或 -1，两者都不能当作精确匹配。
+    let bid = i32::try_from(diff.bid).ok().filter(|&id| id > 0);
+    let mut fallback = None;
+    for name in reader.charts()? {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        let bytes = reader.read(
+            &name,
+            remaining.min(crate::download::CHART_FILE_LIMIT),
+            cancel,
+        )?;
+        remaining -= bytes.len() as u64;
+        let info: Metadata = rosu_map::from_bytes(&bytes)?;
+        let exact = bid == Some(info.beatmap_id);
+        if !exact && (fallback.is_some() || info.version != diff.version) {
+            continue;
+        }
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        let general: General = rosu_map::from_bytes(&bytes)?;
+        if general.mode as u8 != diff.mode {
+            continue;
+        }
+        // 部分镜像会截断 BID。保留一个同模式、同名候选，继续寻找准确编号。
+        if exact || bid.is_none() {
+            return Ok(bytes);
+        }
+        fallback = Some(bytes);
+    }
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+    fallback.with_context(|| format!("压缩包内没有匹配的难度 #{}，可能是谱面版本已变更", diff.bid))
+}
+
 impl Media {
     #[cfg(test)]
     pub fn load(path: &Path, diff: &Difficulty) -> Result<Self> {
@@ -489,37 +554,28 @@ impl Media {
     pub fn from_source(source: Resources, diff: &Difficulty, cancel: &AtomicBool) -> Result<Self> {
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
         let mut reader = source.open()?;
-        let mut matched = None;
-        for name in reader.charts()? {
-            let bytes = reader.read(&name, 16 * 1024 * 1024, cancel)?;
-            let info: Metadata = rosu_map::from_bytes(&bytes)?;
-            // Some mirror entries have a truncated BID. Prefer the exact ID,
-            // but keep a matching version in the same ruleset as a fallback.
-            let exact = info.beatmap_id as u32 == diff.bid;
-            if !exact && info.version != diff.version {
-                continue;
-            }
-            let map = Beatmap::from_bytes(&bytes)?;
-            if map.mode as u8 != diff.mode {
-                continue;
-            }
-            matched = Some(map);
-            if exact {
-                break;
-            }
-        }
-        let mut map = matched.with_context(|| {
-            format!("压缩包内没有匹配的难度 #{}，可能是谱面版本已变更", diff.bid)
-        })?;
+        let mut map = {
+            let bytes =
+                matching_chart(&mut reader, diff, cancel, crate::download::CHART_SCAN_LIMIT)?;
+            crate::beatmap::decode::<Beatmap>(&bytes, cancel)?
+        };
+        ensure!(map.mode as u8 == diff.mode, "谱面模式不匹配");
         let chart = Chart::new(&mut map, None, cancel)?;
-        Self::assemble(
+        let mut media = Self::assemble(
             &mut reader,
             source.clone(),
             chart,
             &map.audio_file,
-            &map.background_file,
+            Some(&map.background_file),
             cancel,
-        )
+        )?;
+        media.preview_difficulty = Some([
+            map.circle_size,
+            map.approach_rate,
+            map.overall_difficulty,
+            map.hp_drain_rate,
+        ]);
+        Ok(media)
     }
 
     fn assemble(
@@ -527,22 +583,39 @@ impl Media {
         source: Resources,
         chart: Chart,
         audio_file: &str,
-        background_file: &str,
+        background_file: Option<&str>,
         cancel: &AtomicBool,
     ) -> Result<Self> {
-        let audio = reader
-            .read(audio_file, 128 * 1024 * 1024, cancel)
-            .ok()
+        Self::with_files(
+            reader,
+            source,
+            chart,
+            Some(audio_file),
+            background_file,
+            cancel,
+        )
+    }
+
+    fn with_files(
+        reader: &mut Reader<'_>,
+        source: Resources,
+        chart: Chart,
+        audio_file: Option<&str>,
+        background_file: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        let audio = audio_file
+            .and_then(|file| reader.read(file, 128 * 1024 * 1024, cancel).ok())
             .map(|data| AudioData(Arc::new(data)));
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
-        let background = reader
-            .read(background_file, 24 * 1024 * 1024, cancel)
-            .ok()
+        let background = background_file
+            .and_then(|file| reader.read(file, 24 * 1024 * 1024, cancel).ok())
             .and_then(Background::new);
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
         Ok(Self {
             archive: source,
             chart: Arc::new(chart),
+            preview_difficulty: None,
             audio,
             background,
         })
@@ -557,12 +630,17 @@ pub struct Player {
     pub loop_start: Option<f32>,
     pub loop_end: Option<f32>,
     resume_on_show: bool,
+    dance: bool,
     pub mods: Mods,
     pub playing: bool,
     pub muted: bool,
-    pub position: f32,
+    // 只在查询画面时收窄为 f32。高刷新率下每帧把数毫秒加到长谱的
+    // 大时间戳会持续积累误差，连续快进再回退也可能偏离原帧。
+    time_ms: f64,
     last: Instant,
     audio: Option<Audio>,
+    // 暂停打开的回放只保留素材。第一次真正播放才申请设备、建立解码线程。
+    audio_pending: bool,
 }
 
 impl Player {
@@ -577,6 +655,9 @@ impl Player {
         replay: Option<recording::ReplayTrack>,
         hidden: bool,
     ) -> Self {
+        let time_ms = f64::from(media.chart.start);
+        let audio_pending =
+            media.audio.is_some() || replay.as_ref().is_some_and(|r| !r.sounds.is_empty());
         let mut p = Self {
             media,
             replay,
@@ -587,68 +668,69 @@ impl Player {
             muted,
             playing: !hidden,
             resume_on_show: hidden,
-            position: 0.,
+            dance: false,
+            time_ms,
             last: Instant::now(),
             audio: None,
+            audio_pending,
         };
-        p.position = p.media.chart.start;
-        // 每个会话只打开一次音频设备。失败时保持静音时钟，短区间循环也不会反复启动线程。
-        let tracks = audio::Tracks {
-            music: p.media.audio.take(),
-            replay: p
-                .replay
-                .as_ref()
-                .map(|r| (r.sounds.clone(), r.data.clone())),
-        };
-        if tracks.music.is_some()
-            || tracks
-                .replay
-                .as_ref()
-                .is_some_and(|(bank, _)| !bank.is_empty())
-        {
-            p.audio = Audio::start(tracks, p.position, p.sink_speed(), p.muted, p.playing).ok();
-        }
+        p.sync_audio(None);
         p
     }
 
     pub fn has_audio(&self) -> bool {
-        self.audio.as_ref().is_some_and(Audio::available)
+        self.audio_pending || self.audio.as_ref().is_some_and(Audio::available)
     }
+
+    pub fn position(&self) -> f32 {
+        self.time_ms as f32
+    }
+
+    fn predict(&self, elapsed: f64) -> f64 {
+        if let Some(track) = &self.replay
+            && track.data.is_variable()
+        {
+            let real = track.data.real_time(self.time_ms);
+            track
+                .data
+                .map_time(real + elapsed * f64::from(self.watch_rate))
+        } else {
+            self.time_ms + elapsed * f64::from(self.playback_rate())
+        }
+    }
+
     pub fn tick(&mut self) {
         if !self.playing {
             return;
         }
         // 一帧可能只过了几毫秒，也可能刚从最小化恢复。按实际时间差推进，
         // 再用音轨纠正较大的偏差。没有可用音频时，画面仍能按相同规则前进。
-        let elapsed = self.last.elapsed().as_secs_f32() * 1000.;
-        self.last = Instant::now();
-        let rate = self.playback_rate();
-        let predicted = self
-            .replay
-            .as_ref()
-            .map_or(self.position + elapsed * rate, |track| {
-                track.data.advance(self.position, elapsed * self.watch_rate)
-            });
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last).as_secs_f64() * 1000.;
+        self.last = now;
+        let predicted = self.predict(elapsed);
         let position = match self.audio.as_ref().map(Audio::position) {
             Some(Position::Preparing) => return,
-            Some(Position::Playing(clock)) if (clock - predicted).abs() > 40. => clock,
+            Some(Position::Playing(clock)) if (f64::from(clock) - predicted).abs() > 40. => {
+                f64::from(clock)
+            }
             _ => predicted,
         };
         self.advance_to(position);
     }
-    fn advance_to(&mut self, position: f32) {
-        self.position = if let (Some(a), Some(b)) = (self.loop_start, self.loop_end) {
-            if position >= b {
+    fn advance_to(&mut self, position: f64) {
+        self.time_ms = if let (Some(a), Some(b)) = (self.loop_start, self.loop_end) {
+            if position >= f64::from(b) {
                 self.seek(a);
                 return;
             }
             // 解码器可能先回报 A 点之前的音频包。等待时钟追上，避免不停重建音源。
-            position.max(a)
+            position.max(f64::from(a))
         } else {
             position
         };
-        if self.position >= self.media.chart.duration {
-            self.position = self.media.chart.duration;
+        if self.time_ms >= f64::from(self.media.chart.duration) {
+            self.time_ms = f64::from(self.media.chart.duration);
             self.playing = false;
             self.sync_audio(None);
         }
@@ -663,29 +745,48 @@ impl Player {
     fn sync_audio(&mut self, seek: Option<f32>) {
         let rate = self.sink_speed();
         if let Some(audio) = &mut self.audio {
-            audio.update(seek, self.playing, self.muted, rate);
+            audio.sync(seek, self.playing, self.muted, rate);
+        } else if self.audio_pending && self.playing {
+            // 从现在的播放头开始。若设备不可用，后续循环、逐帧和跳转沿用静音时钟。
+            self.audio_pending = false;
+            let tracks = audio::Tracks {
+                music: self.media.audio.take(),
+                replay: self
+                    .replay
+                    .as_ref()
+                    .map(|r| (r.sounds.clone(), r.data.clone())),
+            };
+            self.audio = Audio::start(tracks, self.position(), rate, self.muted, true).ok();
         }
     }
     pub fn seek(&mut self, ms: f32) {
+        self.seek_to(f64::from(ms));
+    }
+
+    pub fn seek_by(&mut self, delta_ms: f64) {
+        self.seek_to(self.time_ms + delta_ms);
+    }
+
+    fn seek_to(&mut self, ms: f64) {
         if !ms.is_finite() {
             return;
         }
-        self.position = ms.clamp(0., self.media.chart.duration);
+        self.time_ms = ms.clamp(0., f64::from(self.media.chart.duration));
         if let (Some(a), Some(b)) = (self.loop_start, self.loop_end)
-            && !(a..=b).contains(&self.position)
+            && !(a..=b).contains(&self.position())
         {
             self.clear_loop();
         }
-        self.sync_audio(Some(self.position));
+        self.sync_audio(Some(self.position()));
         self.last = Instant::now();
     }
     pub fn toggle_play(&mut self) {
         if !self.playing
             && let (Some(a), Some(b)) = (self.loop_start, self.loop_end)
-            && !(a..b).contains(&self.position)
+            && !(a..b).contains(&self.position())
         {
             self.seek(a)
-        } else if !self.playing && self.position >= self.media.chart.duration {
+        } else if !self.playing && self.position() >= self.media.chart.duration {
             self.seek(0.)
         }
         self.playing = !self.playing;
@@ -696,8 +797,11 @@ impl Player {
         if self.replay.is_some() {
             return;
         }
+        let changed_speed = self.mods.speed() != mods.speed();
         self.mods = mods;
-        self.sync_audio(None);
+        if changed_speed {
+            self.sync_audio(None);
+        }
     }
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
@@ -711,6 +815,34 @@ mod tests {
     use rodio::Source;
     use std::time::Duration;
     #[test]
+    fn long_silent_preview_keeps_submillisecond_time_when_seeking_and_advancing() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("fixture.osz");
+        let detail = ratings::sample_set(&path);
+        let mut media = Media::load(&path, &detail.bid_data[0]).unwrap();
+        Arc::get_mut(&mut media.chart).unwrap().duration = 7_200_000.;
+        let mut p = Player::new(media, Mods::default(), true);
+        let original = 7734.8623;
+        p.seek(original);
+        for _ in 0..128 {
+            p.seek_by(5000.);
+        }
+        for _ in 0..128 {
+            p.seek_by(-5000.);
+        }
+        assert_eq!(p.position(), original);
+        p.seek(3_600_000.);
+        for _ in 0..24_000 {
+            p.advance_to(p.predict(1000. / 240.));
+        }
+        assert_eq!(p.position(), 3_700_000.);
+        p.seek_by(f64::NAN);
+        assert_eq!(p.position(), 3_700_000.);
+        p.seek_by(-4_000_000.);
+        assert_eq!(p.position(), 0.);
+    }
+
+    #[test]
     fn cancelled_preview_exits_before_reading_media() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fixture.osz");
@@ -721,6 +853,55 @@ mod tests {
         assert!(read_entry(&mut archive, "1.osu", 1024 * 1024, &cancel).is_err());
         cancel.store(false, Ordering::Relaxed);
         assert!(Media::load_until(&path, &detail.bid_data[0], &cancel).is_ok());
+    }
+
+    #[test]
+    fn preview_matches_mode_and_positive_id_before_name_with_a_shared_budget() -> Result<()> {
+        use std::io::Write;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("modes.osz");
+        let mut archive = zip::ZipWriter::new(File::create(&path)?);
+        let mut charts = Vec::new();
+        for (mode, id, name, start) in [
+            (1, 42, "Same", 300),
+            (0, 0, "Same", 400),
+            (0, 42, "Renamed", 500),
+            (0, 0, "Other", 600),
+        ] {
+            let bytes = format!(
+                "osu file format v14\n[General]\nMode:{mode}\n[Metadata]\nTitle:Test\nVersion:{name}\nBeatmapID:{id}\n[HitObjects]\n64,192,{start},1,0\n"
+            ).into_bytes();
+            archive.start_file(
+                format!("{start}.osu"),
+                zip::write::SimpleFileOptions::default(),
+            )?;
+            archive.write_all(&bytes)?;
+            charts.push(bytes);
+        }
+        drop(archive.finish()?);
+        let diff = |bid, name: &str| Difficulty {
+            bid,
+            version: name.into(),
+            mode: 0,
+            ..Default::default()
+        };
+        let source = Resources::Archive(path.clone());
+        let cancel = AtomicBool::new(false);
+        let read =
+            |diff: &Difficulty, budget| matching_chart(&mut source.open()?, diff, &cancel, budget);
+        let prefix = charts[..3].iter().map(|c| c.len() as u64).sum::<u64>();
+        let total = prefix + charts[3].len() as u64;
+        // 错误模式的同编号、同模式的同名候选都要计入读量，但不能压过后来的精确结果。
+        let exact = diff(42, "Same");
+        assert_eq!(read(&exact, prefix)?, charts[2]);
+        assert!(read(&exact, prefix - 1).is_err());
+        assert_eq!(Media::load(&path, &exact)?.chart.notes[0].start, 500.);
+        assert_eq!(read(&diff(99, "Same"), total)?, charts[1]);
+        assert_eq!(read(&diff(0, "Other"), total)?, charts[3]);
+        assert!(read(&diff(0, "Missing"), total).is_err());
+        cancel.store(true, Ordering::Relaxed);
+        assert!(read(&exact, total).is_err());
+        Ok(())
     }
 
     #[test]
@@ -811,6 +992,7 @@ SliderMultiplier:1
             assert!(media.chart.duration > 10000. && media.background.is_some());
             let audio = media.audio.unwrap();
             if mode == 0 && std::env::var_os("OSUFUN_TEST_AUDIO").is_some() {
+                let _device = crate::test_audio::muted_device();
                 let stream = Audio::open(audio.clone(), 0., 1., true, true).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(4);
                 while !matches!(stream.position(), Position::Playing(ms) if ms > 0.)

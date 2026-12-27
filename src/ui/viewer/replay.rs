@@ -1,6 +1,10 @@
 //! 真实回放的画布、操作面板和时间轴。进度与 A/B 标记使用谱面时间，
 //! 键速、间隔统计使用原局的真实时间，慢放时依然可与正常播放直接对比。
 use super::*;
+mod analysis;
+mod clips;
+mod comparison;
+mod lanes;
 mod options;
 use crate::{
     preview::recording::ReplayTrack,
@@ -31,17 +35,34 @@ impl Playback {
                 .any(|k| k == key)
         })
     }
-    pub(super) fn replay_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn replay_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let viewport = window.viewport_size();
         let short = f32::from(viewport.height) < 725.;
-        let pane = (f32::from(viewport.width) * 0.235).clamp(284., 350.);
+        let comparing = self.comparison.is_some() && !self.options_open;
+        if comparing && !self.clips_open() {
+            self.sync_segment();
+        }
+        if let Some(track) = self.player.replay.as_ref()
+            && track.lanes.is_some()
+        {
+            return self.input_view(track, f32::from(viewport.width), short, cx);
+        }
+        let analyzing = self.review.open && !self.options_open;
+        let pane = if analyzing {
+            self.review.update_trace(&self.player);
+            (f32::from(viewport.width) * 0.27).clamp(306., 382.)
+        } else if comparing {
+            (f32::from(viewport.width) * 0.28).clamp(324., 386.)
+        } else {
+            (f32::from(viewport.width) * 0.235).clamp(284., 350.)
+        };
         let p = &self.player;
         let track = p
             .replay
             .as_ref()
             .expect("replay view requires a loaded replay");
         // 只改变当前帧的采样时间，实际播放时钟在拖动过程中继续前进。
-        let position = self.scrub.unwrap_or(p.position);
+        let position = self.scrub.unwrap_or(p.position());
         let sample = track.data.sample(position);
         col()
             .flex_1()
@@ -55,17 +76,39 @@ impl Playback {
                     .min_h_0()
                     .items_stretch()
                     .child(
-                        self.replay_stage(track, sample, position, window, cx)
-                            .test_support(),
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(
+                                self.replay_stage(track, sample, position, window, cx)
+                                    .test_support(),
+                            )
+                            .when(analyzing, |column| {
+                                let narrow = f32::from(viewport.width) < 1010.;
+                                column.child(self.trends(track, position, short, narrow, cx))
+                            }),
                     )
                     .child(motion::enter(
-                        if self.options_open {
+                        if self.clips_open() {
+                            "replay-clips-panel"
+                        } else if self.options_open {
                             "replay-options"
+                        } else if analyzing {
+                            "review-panel"
+                        } else if comparing {
+                            "comparison-panel"
                         } else {
                             "replay-stats"
                         },
-                        if self.options_open {
+                        if self.clips_open() {
+                            self.clips_panel(pane, cx)
+                        } else if self.options_open {
                             self.options_panel(track, pane, short, cx)
+                        } else if analyzing {
+                            self.review_panel(track, pane, short, position, cx)
+                        } else if comparing {
+                            self.comparison_panel(track, pane, short, position, cx)
                         } else {
                             self.replay_panel(track, sample, pane, short, cx)
                         },
@@ -79,6 +122,32 @@ impl Playback {
                 6.,
                 0,
             ))
+    }
+
+    fn compare_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        button("replay-compare")
+            .px(px(9.))
+            .bg(rgb(if self.comparison.is_some() {
+                0x203647
+            } else {
+                CARD
+            }))
+            .child(icon(I::Layers, 16., BLUE))
+            .child(strong(
+                if self.comparison.is_some() {
+                    "退出对比"
+                } else {
+                    "对比"
+                },
+                13.,
+                BLUE,
+            ))
+            .tooltip(|w, cx| Tooltip::new("按谱面时间同步另一局回放").build(w, cx))
+            .on_click(cx.listener(|s, _, w, cx| {
+                w.focus(&s.focus, cx);
+                s.toggle_comparison(cx);
+            }))
+            .test_support()
     }
 
     fn replay_header(
@@ -101,6 +170,7 @@ impl Playback {
         let details = format!("{}  ·  [{}]", track.artist, track.version);
         let full_title = format!("{}\n{}", track.title, details);
         let mods = SharedString::from(track.mods_label.clone());
+        let adjustments = self.player.mods.da;
         row()
             .h(px(if short { 58. } else { 68. }))
             .flex_shrink_0()
@@ -155,8 +225,39 @@ impl Playback {
                     .rounded(px(7.))
                     .id("replay-mods")
                     .tooltip(move |w, cx| {
-                        Tooltip::new(format!("原局 Mods  ·  {mods}")).build(w, cx)
+                        let mut info = format!("原局 Mods  ·  {mods}");
+                        if adjustments.active() {
+                            info.push('\n');
+                            for field in crate::preview::Parameter::ALL {
+                                if let Some(v) = adjustments.get(field) {
+                                    info.push_str(&format!("{} {v:.1}   ", field.label()));
+                                }
+                            }
+                        }
+                        Tooltip::new(info).build(w, cx)
                     })
+                    .test_support(),
+            )
+            .child(self.compare_button(cx))
+            .child(
+                button("replay-analysis")
+                    .bg(rgb(if self.review.open { SOFT } else { CARD }))
+                    .px(px(10.))
+                    .child(icon(I::ChartSpline, 16., ACCENT))
+                    .child(strong(
+                        if self.review.open {
+                            "退出复盘"
+                        } else {
+                            "复盘"
+                        },
+                        13.,
+                        ACCENT,
+                    ))
+                    .tooltip(|w, cx| Tooltip::new("查看失误、瞄准、手速与局内曲线").build(w, cx))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.toggle_review(cx);
+                    }))
                     .test_support(),
             )
             .child(
@@ -186,7 +287,11 @@ impl Playback {
                         })
                         .on_click(cx.listener(|s, _, w, cx| {
                             w.focus(&s.focus, cx);
+                            s.close_clips();
                             s.options_open = !s.options_open;
+                            s.review.hover = None;
+                            s.review.dragging = false;
+                            s.scrub = None;
                             cx.notify();
                         }))
                         .test_support(),
@@ -218,7 +323,7 @@ impl Playback {
             .filter(|_| track.options.video_visible());
         let video = movie
             .filter(|_| self.scrub.is_none())
-            .and_then(|movie| movie.layer(position, window, cx));
+            .and_then(|movie| movie.layer(position, p.playing, window, cx));
         // 视频自带不透明底色。全暗时只保留游戏层上方的故事板和音效。
         let bg = p
             .media
@@ -248,7 +353,7 @@ impl Playback {
             "拖动预览"
         } else if p.playing {
             "正在回放"
-        } else if p.position >= p.media.chart.duration {
+        } else if p.position() >= p.media.chart.duration {
             "回放结束"
         } else {
             "已暂停"
@@ -294,6 +399,7 @@ impl Playback {
                 p.mods,
                 track,
                 track.options.skin_hud,
+                self.comparison.as_ref().and_then(|c| c.spectators()),
             )))
             .when_some(story, |el, story| {
                 el.child(div().absolute().inset_0().child(crate::storyboard::layer(
@@ -321,6 +427,32 @@ impl Playback {
                             .child(strong(status, 12., INK))
                             .when(!p.has_audio(), |row| row.child(text("无音频", 12., GOLD))),
                     )
+                    .when_some(track.end_marker(), |r, end| {
+                        let label = if track.data.health().is_empty() {
+                            "计分约至"
+                        } else {
+                            "计分至"
+                        };
+                        r.child(
+                            button("replay-counted-until")
+                                .h(px(28.))
+                                .px(px(9.))
+                                .gap(px(4.))
+                                .bg(rgba(0x090b18aa))
+                                .child(icon(I::Clock, 13., MINT))
+                                .child(strong(format!("{label} {}", timestamp(end)), 12., MINT))
+                                .tooltip(|w, cx| {
+                                    Tooltip::new("暂停并定位到计分结束处。后面的录像仍可查看操作。")
+                                        .build(w, cx)
+                                })
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    w.focus(&s.focus, cx);
+                                    s.inspect_ms(end, cx);
+                                }))
+                                .test_support(),
+                        )
+                    })
                     .when_some(notice.as_ref(), |r, msg| {
                         let tip = msg.clone();
                         r.child(
@@ -359,7 +491,13 @@ impl Playback {
                         MUTED,
                     )),
             )
-            .child(self.mistake_controls(track, position, cx))
+            .when(
+                (!self.review.open || self.options_open) && self.comparison.is_none(),
+                |e| e.child(self.mistake_controls(track, position, cx)),
+            )
+            .when(self.review.active_aim() && !self.options_open, |e| {
+                e.when_some(self.aim_overlay(track, position), |e, layer| e.child(layer))
+            })
             .child(score_badge(track, position))
             .on_click(cx.listener(|s, _, w, cx| {
                 w.focus(&s.focus, cx);
@@ -377,21 +515,41 @@ impl Playback {
         cx: &mut Context<Self>,
     ) -> Div {
         let data = &track.data;
-        let position = self.scrub.unwrap_or(self.player.position);
+        let position = self.scrub.unwrap_or(self.player.position());
         let stats = track.judgements.at(position);
-        let total = |label: &'static str, value: String| {
+        // 面板宽度和窗口高度会独立变化。先给最长的 100.00% 留足空间，
+        // 剩下的宽度分给连击与 UR，避免狭长窗口里的读数随判定反复截断。
+        let size = if short {
+            18.
+        } else {
+            (width / 15.).clamp(18., 22.)
+        };
+        let total = |label: &'static str, value: String, minimum: f32| {
+            let font = if minimum == 0. && value.chars().count() > 5 {
+                size - 3.
+            } else {
+                size
+            };
             col()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(minimum))
                 .child(text(label, 12., MUTED))
-                .child(strong(value, if short { 18. } else { 22. }, INK).truncate())
+                .child(strong(value, font, INK).truncate())
         };
         let totals = row()
-            .gap(px(12.))
+            .gap(px(if width < 320. { 6. } else { 9. }))
             .flex_shrink_0()
-            .child(total("当前连击", format!("{}×", stats.combo)))
+            .child(total("当前连击", format!("{}×", stats.combo), 0.))
             .child(divider().h(px(28.)))
-            .child(total("准确率", format!("{:.2}%", stats.accuracy * 100.)))
+            .child(
+                total(
+                    "准确率",
+                    format!("{:.2}%", stats.accuracy * 100.),
+                    size * 4.8,
+                )
+                .id("replay-accuracy")
+                .test_support(),
+            )
             .child(divider().h(px(28.)))
             .child(total(
                 "UR",
@@ -399,6 +557,7 @@ impl Playback {
                     .judgements
                     .ur(position)
                     .map_or("—".into(), |v| format!("{v:.1}")),
+                0.,
             ));
         let stats_row = row().justify_between().children(
             [
@@ -419,22 +578,16 @@ impl Playback {
         let counts = &data.recorded;
         let end = track.judgements.at(data.last_ms);
         let differences = track.judgements.slider_differences.clone();
-        let same_grades = (counts.great, counts.ok, counts.meh, counts.miss)
-            == (end.great, end.ok, end.meh, end.miss);
-        let tip = format!(
-            "300 / 100 / 50 / Miss  ·  最高连击\n原局  {} / {} / {} / {}  ·  {}×\n回放  {} / {} / {} / {}  ·  {}×",
-            counts.great,
-            counts.ok,
-            counts.meh,
-            counts.miss,
-            data.max_combo,
-            end.great,
-            end.ok,
-            end.meh,
-            end.miss,
-            end.max_combo
-        );
-        let check = track.judgements.aligned;
+        let original_grades = [counts.great, counts.ok, counts.meh, counts.miss];
+        let original_combo = data.max_combo;
+        let same_grades = original_grades == [end.great, end.ok, end.meh, end.miss];
+        let awards = track.score.spinner_totals();
+        let original_awards = data
+            .has_statistics
+            .then_some([counts.small_bonus, counts.large_bonus]);
+        let different_spins = awards.zip(original_awards).is_some_and(|(a, b)| a != b);
+        let check = track.judgements.aligned && !different_spins;
+        let boundary = track.judgements.next_boundary(position);
         let detail = row()
             .gap(px(4.))
             .child(text(original, 11., MUTED).truncate().flex_1().min_w_0())
@@ -447,6 +600,8 @@ impl Playback {
                     "连击有差异"
                 } else if track.judgements.sliders_aligned() == Some(false) {
                     "滑条有差异"
+                } else if different_spins {
+                    "转盘有差异"
                 } else {
                     "结果仅供参考"
                 },
@@ -454,8 +609,21 @@ impl Playback {
                 if check { MINT } else { GOLD },
             ))
             .id("replay-alignment")
+            .when_some(boundary, |row, (at, _)| {
+                row.cursor_pointer()
+                    .child(icon(I::Crosshair, 13., GOLD))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.inspect_ms(at, cx);
+                    }))
+            })
             .tooltip(move |w, cx| {
-                let mut details = tip.clone();
+                // 只在悬停时拼接结算明细，避免回放期间逐帧分配多行字符串。
+                let [great, ok, meh, miss] = original_grades;
+                let mut details = format!(
+                    "300 / 100 / 50 / Miss  ·  最高连击\n原局  {great} / {ok} / {meh} / {miss}  ·  {original_combo}×\n回放  {} / {} / {} / {}  ·  {}×",
+                    end.great, end.ok, end.meh, end.miss, end.max_combo
+                );
                 match differences.as_deref() {
                     Some([]) => details.push_str("\n滑条明细吻合"),
                     None => details.push_str("\n录像未提供滑条明细"),
@@ -465,6 +633,20 @@ impl Playback {
                             details.push_str(&format!("\n{name}  {original} / {computed}"));
                         }
                     }
+                }
+                if let Some([small, large]) = awards
+                    && (small + large > 0 || different_spins)
+                {
+                    details.push_str("\n转盘奖励 · 小加分 / 大加分");
+                    if let Some([s, l]) = original_awards {
+                        details.push_str(&format!("\n原局  {s} / {l}"));
+                    } else {
+                        details.push_str("\n原局未提供奖励明细");
+                    }
+                    details.push_str(&format!("\n回放  {small} / {large}"));
+                }
+                if let Some((_, count)) = boundary {
+                    details.push_str(&format!("\n有 {count} 处击打接近判定边界，毫秒取整可能影响结果。\n点击可暂停并查看下一处临界击打。"));
                 }
                 details.push_str("\nUR 为命中时间标准差的 10 倍。");
                 Tooltip::new(details).build(w, cx)
@@ -523,12 +705,24 @@ impl Playback {
     }
 
     fn replay_rates(&self, clock_rate: f32, cx: &mut Context<Self>) -> Div {
+        let inputs = self
+            .player
+            .replay
+            .as_ref()
+            .and_then(|t| t.lanes.as_ref())
+            .filter(|i| i.input_only || i.map_clock());
+        let rate_label = if inputs.is_some_and(|i| i.map_clock()) {
+            "按谱面时间".into()
+        } else {
+            format!("原局 {clock_rate:.2}×")
+        };
         let pitch = self
             .player
             .replay
             .as_ref()
             .and_then(|r| r.data.music_pitch());
         let rate_hint = match pitch {
+            _ if inputs.is_some() => String::new(),
             Some(1.) => "保持音高".into(),
             Some(n) if (clock_rate - n).abs() > 0.001 => format!("音高 {n:.2}×"),
             _ if clock_rate != 1. => "音高随速".into(),
@@ -557,7 +751,7 @@ impl Playback {
                     .child(caption(I::Gauge, "观看倍速"))
                     .child(space())
                     .child(text(rate_hint, 11., FAINT).min_w_0().truncate().mr(px(6.)))
-                    .child(text(format!("原局 {clock_rate:.2}×"), 12., MUTED).flex_shrink_0()),
+                    .child(text(rate_label, 12., MUTED).flex_shrink_0()),
             )
             .child(
                 row()
@@ -594,6 +788,10 @@ impl Playback {
                     .when(p.loop_end.is_some(), |r| {
                         r.child(strong("已开启", 11., MINT).mr(px(8.)))
                     })
+                    .when_some(
+                        self.loop_clip().filter(|_| !self.clips_open()),
+                        |r, clip| r.child(self.clip_heart("loop-save", clip, cx)),
+                    )
                     .child(clear),
             )
             .child(
@@ -627,9 +825,9 @@ impl Playback {
                     .into_iter()
                     .map(|(id, mark, at, color, label, hint)| {
                         let valid = if mark == "A" {
-                            p.position + 100. <= p.media.chart.duration
+                            p.position() + 100. <= p.media.chart.duration
                         } else {
-                            p.position >= p.loop_start.unwrap_or(0.) + 100.
+                            p.position() >= p.loop_start.unwrap_or(0.) + 100.
                         };
                         button(id)
                             .h(px(34.))
@@ -660,6 +858,8 @@ impl Playback {
     }
 
     fn replay_controls(&self, short: bool, position: f32, cx: &mut Context<Self>) -> Div {
+        let movie = self.owner.clone();
+        let focus = self.focus.clone();
         let p = &self.player;
         let step = |forward: bool, cx: &mut Context<Self>| {
             let (id, i, hint) = if forward {
@@ -746,8 +946,26 @@ impl Playback {
                 .text_right()
                 .flex_shrink_0(),
             )
-            .child(replay_timeline(p, position, cx).test_support())
+            .child(replay_timeline(self, position, cx).test_support())
             .child(text(timer((p.media.chart.duration / 1000.) as u32), 13., MUTED).flex_shrink_0())
+            .when(self.clips.is_some(), |r| r.child(self.clips_button(cx)))
+            .when(p.replay.as_ref().is_some_and(|r| r.lanes.is_none()), |r| {
+                r.child(
+                    button("movie-open")
+                        .px(px(if short { 7. } else { 10. }))
+                        .bg(rgb(CARD))
+                        .child(icon(I::Film, 15., ACCENT))
+                        .when(!short, |r| r.child(strong("导出", 12., ACCENT)))
+                        .tooltip(|w, cx| {
+                            Tooltip::new("导出视频、选取精彩片段和调整 HUD").build(w, cx)
+                        })
+                        .on_click(move |_, w, cx| {
+                            w.focus(&focus, cx);
+                            let _ = movie.update(cx, |s, cx| s.open_movie(cx));
+                        })
+                        .test_support(),
+                )
+            })
             .child(
                 tool(
                     "replay-mute",
@@ -770,7 +988,8 @@ impl Playback {
 
 fn score_badge(track: &ReplayTrack, ms: f32) -> impl IntoElement + use<> {
     let points = track.score.at(ms);
-    let agrees = track.score.agrees(&track.data);
+    let end = track.score.at(track.data.last_ms);
+    let agrees = end.map(|n| n == track.data.score);
     let note = track
         .score
         .note
@@ -791,14 +1010,17 @@ fn score_badge(track: &ReplayTrack, ms: f32) -> impl IntoElement + use<> {
                 (_, Some(true)) => "回放分数",
                 _ => "预估分数",
             },
-            format!("{n:08}"),
+            n,
             if agrees == Some(true) { MINT } else { GOLD },
         ),
-        None => ("原局总分", format!("{:08}", track.data.score), MUTED),
+        None => ("原局总分", track.data.score, MUTED),
     };
-    let end = track.score.at(track.data.last_ms);
     let multiplier = track.score.multiplier;
     let original = track.data.score;
+    let spins = track
+        .score
+        .spinner_awards(ms)
+        .filter(|&counts| counts != [0, 0]);
     row()
         .absolute()
         .bottom(px(13.))
@@ -810,14 +1032,18 @@ fn score_badge(track: &ReplayTrack, ms: f32) -> impl IntoElement + use<> {
         .bg(rgba(0x090b18ce))
         .id("replay-current-score")
         .child(text(label, 12., tint))
-        .when(!in_skin, |el| el.child(strong(value, 18., INK)))
+        .when(!in_skin, |el| el.child(strong(format!("{value:08}"), 18., INK)))
         .tooltip(move |w, cx| {
-            let details = match (end, multiplier) {
+            let mut details = match (end, multiplier) {
                 (Some(terminal), Some(ratio)) => format!(
                     "{summary}\n原局 {original}  ·  回放 {terminal}\n分差 {:+}  ·  计分倍率 {ratio:.3}×\n{note}",i128::from(terminal)-i128::from(original)
                 ),
                 _ => format!("{summary}\n{note}"),
             };
+            if let Some([small, large]) = spins {
+                details.push_str(&format!("\n截至此处 · 转盘小加分 {small} 次，大加分 {large} 次"));
+                details.push_str("\n奖励时刻根据操作帧估算");
+            }
             Tooltip::new(details).build(w, cx)
         })
         .test_support()
@@ -959,11 +1185,33 @@ fn interval_plot(data: Arc<Replay>, end: usize) -> impl IntoElement {
 }
 
 // 拖动时更新预览位置，松开鼠标才实际跳转一次，避免连续重建音频解码器。
-fn replay_timeline(p: &Player, position: f32, cx: &mut Context<Playback>) -> Stateful<Div> {
+fn replay_timeline(view: &Playback, position: f32, cx: &mut Context<Playback>) -> Stateful<Div> {
+    let p = &view.player;
     let chart = p.media.chart.clone();
     let duration = chart.duration.max(1.);
-    let mistakes = p.replay.as_ref().unwrap().mistakes.clone();
+    let filtered = view.review.active_aim() && !view.options_open;
+    let comparing = view.comparison.is_some() && !view.options_open;
+    let mistakes = if comparing {
+        view.comparison
+            .as_ref()
+            .map(|c| c.markers())
+            .unwrap_or_default()
+    } else if filtered {
+        view.review
+            .data
+            .as_ref()
+            .unwrap()
+            .markers(view.review.filter)
+    } else {
+        p.replay.as_ref().unwrap().mistakes.clone()
+    };
     let progress = position / duration;
+    let counted = p
+        .replay
+        .as_ref()
+        .and_then(ReplayTrack::end_marker)
+        .filter(|end| *end < duration)
+        .map(|end| (end / duration).clamp(0., 1.));
     let a = p.loop_start.map(|ms| ms / duration);
     let b = p.loop_end.map(|ms| ms / duration);
     let area = Rc::new(Cell::new((0f32, 1f32, 0f32)));
@@ -976,8 +1224,9 @@ fn replay_timeline(p: &Player, position: f32, cx: &mut Context<Playback>) -> Sta
     let finish = || {
         let fraction = fraction.clone();
         cx.listener(move |s, e: &MouseUpEvent, _, cx| {
-            if s.scrub.take().is_some() {
+            if !s.review.dragging && s.scrub.take().is_some() {
                 s.player.seek(fraction(e.position.x) * duration);
+                s.review.center(s.player.position(), duration);
                 cx.notify();
             }
         })
@@ -1026,13 +1275,30 @@ fn replay_timeline(p: &Player, position: f32, cx: &mut Context<Playback>) -> Sta
                             BorderStyle::default(),
                         ));
                     }
+                    if let Some(frac) = counted {
+                        let x = at(frac);
+                        w.paint_quad(fill(
+                            Bounds::new(
+                                point(x, bounds.top()),
+                                size((bounds.right() - x).max(px(0.)), bounds.size.height),
+                            ),
+                            rgba(0x090b1890),
+                        ));
+                        w.paint_quad(fill(
+                            Bounds::new(
+                                point(x - px(1.), bounds.top()),
+                                size(px(2.), bounds.size.height),
+                            ),
+                            rgb(MINT),
+                        ));
+                    }
                     for &t in mistakes.iter() {
                         w.paint_quad(fill(
                             Bounds::new(
                                 point(at(t) - px(1.), bounds.bottom() - px(5.)),
                                 size(px(2.), px(5.)),
                             ),
-                            rgb(GOLD),
+                            rgb(if comparing { BLUE } else { GOLD }),
                         ));
                     }
                     for (frac, tint) in [(a, MINT), (b, GOLD), (Some(progress), INK)] {
@@ -1060,9 +1326,30 @@ fn replay_timeline(p: &Player, position: f32, cx: &mut Context<Playback>) -> Sta
                     w.focus(&s.focus, cx);
                     let (_, width, bottom) = markers.get();
                     let ms = fraction(e.position.x) * duration;
-                    // 只把最下方的金色标记当作循环入口，密度柱仍可精确拖动。
-                    if bottom - f32::from(e.position.y) <= 8.
-                        && let Some(i) = s.player.nearest_mistake(ms, 4. * duration / width)
+                    // 只把最下方的失误或差异标记当作循环入口，密度柱仍可精确拖动。
+                    s.review.dragging = false;
+                    let radius = 4. * duration / width;
+                    let marker = bottom - f32::from(e.position.y) <= 8.;
+                    if marker
+                        && comparing
+                        && let Some(i) = s.comparison.as_ref().and_then(|c| c.nearest(ms, radius))
+                    {
+                        s.locate_difference(i, true, cx);
+                    } else if marker
+                        && filtered
+                        && let Some(t) = s
+                            .player
+                            .replay
+                            .as_ref()
+                            .and_then(|track| s.review.nearest(track, ms, radius))
+                    {
+                        s.scrub = None;
+                        s.review.center(t, duration);
+                        s.player.review_at(t);
+                    } else if marker
+                        && !filtered
+                        && !comparing
+                        && let Some(i) = s.player.nearest_mistake(ms, radius)
                     {
                         s.scrub = None;
                         s.player.review_mistake(i);
@@ -1076,7 +1363,7 @@ fn replay_timeline(p: &Player, position: f32, cx: &mut Context<Playback>) -> Sta
         .on_mouse_move(cx.listener({
             let fraction = fraction.clone();
             move |s, e: &MouseMoveEvent, _, cx| {
-                if s.scrub.is_some() {
+                if s.scrub.is_some() && !s.review.dragging {
                     s.scrub = e.dragging().then(|| fraction(e.position.x) * duration);
                     cx.notify();
                 }

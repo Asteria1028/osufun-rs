@@ -1,15 +1,16 @@
 use super::*;
+mod adjustment;
 mod replay;
 use crate::studio::{Playback, PreviewState};
 use crate::{
     playfield,
-    preview::{Mods, Player},
+    preview::{Mods, Parameter, Player},
 };
 use std::{cell::Cell, rc::Rc};
 
 fn timeline(player: &Player, cx: &mut Context<Playback>) -> Stateful<Div> {
     let chart = player.media.chart.clone();
-    let progress = player.position / chart.duration;
+    let progress = player.position() / chart.duration;
     let range = Rc::new(Cell::new((0., 1.)));
     let click = range.clone();
     div()
@@ -65,6 +66,8 @@ impl Render for Playback {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !window.is_visible() {
             self.scrub = None;
+            self.review.dragging = false;
+            self.review.hover = None;
         }
         // 子实体自己续订播放帧。隐藏时停止请求，恢复后 tick 按音频时钟校准。
         let p = &mut self.player;
@@ -77,6 +80,7 @@ impl Render for Playback {
         if p.replay.is_some() {
             return self.replay_view(window, cx);
         }
+        let dance = p.dance().unwrap_or(false);
         let bg = p
             .media
             .background
@@ -99,8 +103,9 @@ impl Render for Playback {
             .child(div().absolute().inset_0().bg(rgba(0x090b18cc)))
             .child(div().absolute().inset_0().child(playfield::field(
                 p.media.chart.clone(),
-                p.position,
+                p.position(),
                 p.mods,
+                dance,
             )))
             .child(
                 row()
@@ -114,10 +119,11 @@ impl Render for Playback {
                         GOLD
                     })))
                     .child(strong(
-                        if p.playing {
-                            "自动预览"
-                        } else {
-                            "已暂停"
+                        match (dance, p.playing) {
+                            (true, true) => "轨迹演示",
+                            (true, false) => "轨迹演示 · 已暂停",
+                            (false, true) => "自动预览",
+                            (false, false) => "已暂停",
                         },
                         12.,
                         INK,
@@ -163,9 +169,10 @@ impl Playback {
     fn controls(&self, cx: &mut Context<Self>) -> Div {
         let p = &self.player;
         let play = if p.playing { I::Pause } else { I::Play };
+        let dance = p.dance();
         row()
-            .px(px(22.))
-            .gap(px(13.))
+            .px(px(if dance.is_some() { 16. } else { 22. }))
+            .gap(px(if dance.is_some() { 9. } else { 13. }))
             .h(px(80.))
             .flex_shrink_0()
             .bg(rgb(PANEL))
@@ -198,13 +205,34 @@ impl Playback {
                     }))
                     .test_support(),
             )
-            .child(strong(timer((p.position / 1000.) as u32), 13., INK).w(px(40.)))
+            .child(strong(timer((p.position() / 1000.) as u32), 13., INK).w(px(40.)))
             .child(timeline(p, cx).test_support())
             .child(text(
                 timer((p.media.chart.duration / 1000.) as u32),
                 13.,
                 MUTED,
             ))
+            .when_some(dance, |row, on| {
+                let fg = if on { MINT } else { MUTED };
+                row.child(
+                    button("preview-dance")
+                        .px(px(8.))
+                        .gap(px(5.))
+                        .bg(rgb(CARD))
+                        .child(motion::selection(on, SOFT))
+                        .child(icon(I::Sparkles, 15., fg))
+                        .child(strong("轨迹演示", 12., fg))
+                        .tooltip(|w, cx| {
+                            Tooltip::new("根据谱面生成平滑光标轨迹，仅用于预览").build(w, cx)
+                        })
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            w.focus(&s.focus, cx);
+                            s.player.toggle_dance();
+                            cx.notify();
+                        }))
+                        .test_support(),
+                )
+            })
             .child(
                 tool(
                     "mute",
@@ -275,7 +303,11 @@ impl Studio {
                             .px(px(8.))
                             .text_color(rgb(MUTED))
                             .child("重置")
-                            .on_click(cx.listener(|s, _, _, cx| s.set_mods(Mods::default(), cx)))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.preview.da_edit = None;
+                                s.set_mods(Mods::default(), cx);
+                                cx.notify();
+                            }))
                             .test_support(),
                     ),
             )
@@ -331,19 +363,26 @@ impl Studio {
             PreviewState::Loading(label) => left.child(loading(label.clone()).flex_1()),
             PreviewState::Closed => return div(),
         };
-        let rate = self.preview.mods().speed();
+        let mods = self.preview.mods();
+        let rate = mods.speed();
         let bpm = self.inspector().detail.as_ref().unwrap().bpm * rate;
+        let base = self
+            .preview
+            .playback()
+            .and_then(|p| p.read(cx).player.media.preview_difficulty)
+            .unwrap_or([diff.cs, diff.ar, diff.od, diff.hp]);
         let cs = if diff.mode == 3 {
             format!("{}K", diff.cs as u32)
         } else {
-            format!("CS {:.1}", self.preview.mods().adjust(diff.cs, true))
+            format!("CS {:.1}", mods.parameter(Parameter::Cs, base[0]))
         };
+        let edit = self.preview.da_edit.filter(|_| diff.mode == 0);
         let right = col()
             .w(px(pane))
             .flex_shrink_0()
             .px(px(19.))
             .py(px(16.))
-            .gap(px(14.))
+            .gap(px(if edit.is_some() { 8. } else { 14. }))
             .bg(rgb(PANEL))
             .border_l_1()
             .border_color(rgb(LINE))
@@ -355,11 +394,15 @@ impl Studio {
                     .child(text(format!("{bpm:.0} BPM"), 13., INK))
                     .child(text(cs, 13., MUTED))
                     .child(text(
-                        format!("AR {:.1}", self.preview.mods().adjust(diff.ar, false)),
+                        format!("AR {:.1}", mods.parameter(Parameter::Ar, base[1])),
                         13.,
                         MUTED,
-                    )),
+                    ))
+                    .when(diff.mode == 0, |row| row.child(self.da_button(cx))),
             )
+            .when_some(edit, |panel, field| {
+                panel.child(self.da_controls(field, base, cx))
+            })
             .child(rule())
             .child(self.difficulties(cx))
             .child(
@@ -374,7 +417,8 @@ impl Studio {
                     if let Some(m) = s.inspector().selected.clone() {
                         s.enqueue(vec![m], cx)
                     }
-                })),
+                }))
+                .test_support(),
             );
         row()
             .flex_1()
@@ -414,37 +458,54 @@ impl Studio {
                 match state {
                     PreviewState::Loading(text) => page.child(loading(text.clone()).flex_1()),
                     PreviewState::Failed(error) => page.child(
-                        empty(I::Film, "回放未能打开", error)
-                            .flex_1()
-                            .child(
-                                row()
-                                    .mt(px(12.))
-                                    .gap(px(10.))
-                                    .child(
-                                        action(
-                                            "recording-file",
-                                            I::FolderOpen,
-                                            "打开其他回放",
-                                            true,
-                                        )
+                        empty(
+                            I::Film,
+                            if self.preview.allow_input_only {
+                                "原始谱面不可用"
+                            } else {
+                                "回放未能打开"
+                            },
+                            error,
+                        )
+                        .flex_1()
+                        .child(
+                            row()
+                                .mt(px(12.))
+                                .gap(px(10.))
+                                .child(
+                                    action("recording-file", I::FolderOpen, "打开其他回放", true)
                                         .on_click(
                                             cx.listener(|s, _, _, cx| s.pick_replay(false, cx)),
                                         )
                                         .test_support(),
+                                )
+                                .child(
+                                    action("recording-map", I::Disc3, "选择原始谱面", false)
+                                        .on_click(
+                                            cx.listener(|s, _, _, cx| s.pick_replay(true, cx)),
+                                        )
+                                        .test_support(),
+                                )
+                                .when(self.preview.allow_input_only, |r| {
+                                    r.child(
+                                        action(
+                                            "recording-inputs",
+                                            I::ChartLine,
+                                            "仅查看操作",
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(|s, _, _, cx| s.watch_inputs_only(cx)),
+                                        )
+                                        .test_support(),
                                     )
-                                    .child(
-                                        action("recording-map", I::Disc3, "选择原始谱面包", false)
-                                            .on_click(
-                                                cx.listener(|s, _, _, cx| s.pick_replay(true, cx)),
-                                            )
-                                            .test_support(),
-                                    ),
-                            )
-                            .child(text(
-                                "也可以同时拖入一个 .osr 和对应的 .osz 文件",
-                                12.,
-                                MUTED,
-                            )),
+                                }),
+                        )
+                        .child(text(
+                            "也可以同时拖入 .osr 和对应的 .osz 或 .osu 文件",
+                            12.,
+                            MUTED,
+                        )),
                     ),
                     _ => unreachable!(),
                 }

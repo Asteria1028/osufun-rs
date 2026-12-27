@@ -15,16 +15,81 @@ const WHITE: u32 = 0xffffff;
 // 只限制极端重叠时的绘制工作量，判定和计分仍包含全部物件。
 const MAX_VISIBLE: usize = 512;
 
-pub fn field(chart: Arc<Chart>, ms: f32, mods: Mods) -> impl IntoElement {
-    scene(chart, ms, mods, None)
+pub fn field(chart: Arc<Chart>, ms: f32, mods: Mods, dance: bool) -> impl IntoElement {
+    scene(chart, ms, mods, None, dance)
 }
 
-pub fn replay_field(
+/// 两局共用主局的谱面与时间轴。对照仅持有原始输入，不再创建播放器、画布或音频设备。
+pub(crate) struct Ghost {
+    pub data: Arc<Replay>,
+    /// 两局玩家视角之间的差异，分别对应水平、垂直翻转。
+    pub relative_flip: (bool, bool),
+    pub color: u32,
+    pub primary: u32,
+    pub trail: bool,
+    pub visible: bool,
+}
+
+impl Ghost {
+    fn point(&self, x: f32, y: f32) -> Option<P> {
+        // 离开游戏区或录制中断时可能写入屏幕外坐标。不要钳到边缘制造光标停留。
+        if !(0. ..=512.).contains(&x) || !(0. ..=384.).contains(&y) {
+            return None;
+        }
+        // 录像已包含各自的 HR/MR 效果。叠打只改变谱面物件，光标不再叠加物件偏移。
+        Some(P(
+            if self.relative_flip.0 { 512. - x } else { x },
+            if self.relative_flip.1 { 384. - y } else { y },
+        ))
+    }
+
+    pub(crate) fn at(&self, ms: f32) -> Option<(P, bool)> {
+        if !self.visible || !(self.data.first_ms..=self.data.last_ms).contains(&ms) {
+            return None;
+        }
+        let frames = self.data.frames();
+        let end = frames.partition_point(|f| f.ms <= ms);
+        let a = frames.get(end.checked_sub(1)?)?;
+        let mut p = self.point(a.x, a.y)?;
+        if ms > a.ms {
+            let b = frames.get(end)?;
+            // 两端都有效才插值，避免从场外占位帧划出穿过整张谱面的拖尾。
+            p = p.lerp(self.point(b.x, b.y)?, (ms - a.ms) / (b.ms - a.ms));
+        }
+        Some((p, a.buttons != 0))
+    }
+
+    pub(crate) fn draw_trail(&self, ms: f32, mut last: P, mut draw: impl FnMut(P, f32)) {
+        if !self.trail {
+            return;
+        }
+        // 当前光标按谱面时间同步；尾迹按对照局实际经过的 72 ms 取样。
+        // 固定采样上限，直接画点，跳转时无需缓存或重建历史轨迹。
+        let now = self.data.real_time(f64::from(ms));
+        for i in 1..=18 {
+            let at = self.data.map_time(now - f64::from(i) * 4.) as f32;
+            let Some((p, _)) = self.at(at) else { break };
+            if (p.0 - last.0).abs() + (p.1 - last.1).abs() < 1. {
+                continue;
+            }
+            draw(p, 1. - i as f32 / 19.);
+            last = p;
+        }
+    }
+}
+
+pub(crate) enum Spectators {
+    Duel(Ghost),
+    Group(Arc<crate::preview::recording::knockout::Match>),
+}
+
+pub(crate) fn replay_field(
     chart: Arc<Chart>,
     ms: f32,
     mods: Mods,
     track: &crate::preview::recording::ReplayTrack,
     hud: bool,
+    ghost: Option<Spectators>,
 ) -> impl IntoElement + use<> {
     scene(
         chart,
@@ -36,7 +101,9 @@ pub fn replay_field(
             judgement: track.judgements.clone(),
             score: track.score.at(ms),
             hud,
+            ghost,
         }),
+        false,
     )
 }
 
@@ -46,9 +113,16 @@ struct Recording {
     judgement: Arc<Judgements>,
     score: Option<u64>,
     hud: bool,
+    ghost: Option<Spectators>,
 }
 
-fn scene(chart: Arc<Chart>, ms: f32, mods: Mods, recording: Option<Recording>) -> impl IntoElement {
+fn scene(
+    chart: Arc<Chart>,
+    ms: f32,
+    mods: Mods,
+    recording: Option<Recording>,
+    dance: bool,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
@@ -74,7 +148,7 @@ fn scene(chart: Arc<Chart>, ms: f32, mods: Mods, recording: Option<Recording>) -
                 1 => painter.taiko(&chart),
                 2 => painter.catch(&chart),
                 3 => painter.mania(&chart),
-                _ => painter.standard(&chart),
+                _ => painter.standard(&chart, dance),
             }
         },
     )
@@ -265,7 +339,7 @@ impl Painter<'_> {
         true
     }
 
-    fn standard(&mut self, chart: &Chart) {
+    fn standard(&mut self, chart: &Chart, dance: bool) {
         if let Some(skin) = self.skin {
             skin.begin_objects();
         }
@@ -383,7 +457,62 @@ impl Painter<'_> {
                     self.hud(rec);
                 }
             }
-            self.recorded_cursor(&rec.replay);
+            let pair = match rec.ghost.as_ref() {
+                Some(Spectators::Duel(g)) => Some(g),
+                Some(Spectators::Group(race)) => {
+                    let lead = &race.group[0];
+                    if lead.active(self.ms) {
+                        self.recorded_cursor(&rec.replay, Some(lead.color));
+                    }
+                    let now = self.ms;
+                    for runner in race.group.iter().skip(1).filter(|p| p.active(now)) {
+                        let g = Ghost {
+                            data: runner.input.clone(),
+                            relative_flip: runner.flip,
+                            visible: true,
+                            trail: true,
+                            color: runner.color,
+                            primary: lead.color,
+                        };
+                        let Some((p, down)) = g.at(self.ms) else {
+                            continue;
+                        };
+                        g.draw_trail(self.ms, p, |pos, f| {
+                            self.dot(pos, 1.5 + 3. * f, g.color, 0.34 * f)
+                        });
+                        let r = if down { 11. } else { 8. };
+                        self.ring(p, r + 1., 3.8, 0x090b16, 0.58);
+                        self.circle(p, r, color(g.color, 0.28), 1.9, color(g.color, 0.92));
+                        self.dot(p, 2.8, g.color, 0.95);
+                    }
+                    return;
+                }
+                None => None,
+            };
+            let secondary = pair.and_then(|g| Some((g, g.at(self.ms)?)));
+            if let Some((g, (p, _))) = secondary {
+                g.draw_trail(self.ms, p, |at, fade| {
+                    self.dot(at, 1.6 + 4.6 * fade, g.color, 0.36 * fade);
+                });
+            }
+            self.recorded_cursor(&rec.replay, pair.map(|g| g.primary));
+            if let Some((g, (p, down))) = secondary {
+                // 对照色环小于主局色环，即使两次操作完全重合仍可辨认两种颜色。
+                let r = if down { 12.5 } else { 10. };
+                self.ring(p, r + 1.2, 4.3, 0x090b16, 0.52);
+                self.circle(
+                    p,
+                    r,
+                    color(g.color, if down { 0.35 } else { 0.18 }),
+                    2.,
+                    color(g.color, 0.9),
+                );
+                self.dot(p, 2.6, g.color, 0.85);
+            }
+            return;
+        }
+        if dance && chart.mode == 0 {
+            self.dance_cursor(chart);
             return;
         }
         for i in (1..=12).rev() {
@@ -393,6 +522,31 @@ impl Painter<'_> {
         let cursor = chart.cursor(self.ms).flip(self.mods);
         self.dot(cursor, 14., 0xffcb57, 0.24);
         self.circle(cursor, 8.5, color(0xffdb65, 1.), 2., color(WHITE, 1.));
+        self.dot(cursor, 3.2, WHITE, 1.);
+    }
+
+    fn dance_cursor(&mut self, chart: &Chart) {
+        const MINT: u32 = 0x69e9d5;
+        let cursor = chart.dance_cursor(self.ms).flip(self.mods);
+        let mut last = cursor;
+        // 固定取最近 72 ms 的轨迹。停顿时跳过重复点，跳转不保留上一帧的位置。
+        let step = 4. * self.mods.speed();
+        for i in 1..=18 {
+            let ms = self.ms - i as f32 * step;
+            if ms < 0. {
+                break;
+            }
+            let p = chart.dance_cursor(ms).flip(self.mods);
+            if (p.0 - last.0).abs() + (p.1 - last.1).abs() < 1. {
+                continue;
+            }
+            let fade = 1. - i as f32 / 19.;
+            let hex = if i > 9 { 0xb395ff } else { MINT };
+            self.dot(p, 1.5 + 5.5 * fade, hex, 0.5 * fade);
+            last = p;
+        }
+        self.dot(cursor, 15., MINT, 0.24);
+        self.circle(cursor, 8.5, color(MINT, 1.), 2., color(WHITE, 1.));
         self.dot(cursor, 3.2, WHITE, 1.);
     }
 
@@ -858,7 +1012,7 @@ impl Painter<'_> {
         }
     }
 
-    fn recorded_cursor(&mut self, replay: &Replay) {
+    fn recorded_cursor(&mut self, replay: &Replay, primary: Option<u32>) {
         if self.ms < replay.first_ms || self.ms > replay.last_ms {
             return;
         }
@@ -956,6 +1110,11 @@ impl Painter<'_> {
             0.625,
             SpriteStyle::default(),
         );
+        if let Some(hex) = primary {
+            let r = if pressed { 20. } else { 17. };
+            self.ring(cursor, r + 1.4, 5., 0x090b16, 0.7);
+            self.ring(cursor, r, 2.2, hex, 0.96);
+        }
     }
 
     fn fade(&self, distance: f32) -> f32 {
@@ -1111,5 +1270,86 @@ impl Painter<'_> {
             3.,
             color(COLORS[0], 1.),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ghost, P, Replay};
+    use std::sync::Arc;
+
+    fn ghost() -> Ghost {
+        let bytes = crate::replay::test_osr("0123456789abcdef0123456789abcdef");
+        Ghost {
+            data: Arc::new(Replay::parse(&bytes).unwrap()),
+            relative_flip: (false, false),
+            color: 0x68cdff,
+            primary: 0xff80ac,
+            visible: true,
+            trail: true,
+        }
+    }
+
+    #[test]
+    fn ghost_flips_only_the_difference_between_player_views() {
+        let mut g = ghost();
+        for (flip, expected) in [
+            ((false, false), P(140., 85.)),
+            ((true, false), P(372., 85.)),
+            ((false, true), P(140., 299.)),
+            ((true, true), P(372., 299.)),
+        ] {
+            g.relative_flip = flip;
+            assert_eq!(g.at(600.), Some((expected, true)));
+            assert_eq!(g.point(256., 192.), Some(P(256., 192.)));
+        }
+        assert_eq!(g.at(700.), Some((P(332., 264.), false)));
+        assert_eq!(g.at(800.), Some((P(332., 264.), true)));
+    }
+
+    #[test]
+    fn ghost_disappears_outside_the_recorded_interval_and_never_clamps_invalid_points() {
+        let mut g = ghost();
+        assert!(g.at(g.data.first_ms).is_some());
+        assert!(g.at(g.data.last_ms).is_some());
+        assert!(g.at(g.data.first_ms - 1.).is_none());
+        assert!(g.at(g.data.last_ms + 1.).is_none());
+        assert!(g.at(f32::NAN).is_none());
+        for (x, y) in [
+            (-256., -256.),
+            (513., 100.),
+            (10., 385.),
+            (f32::NAN, 0.),
+            (0., f32::INFINITY),
+        ] {
+            assert!(g.point(x, y).is_none());
+        }
+        assert_eq!(g.point(512., 384.), Some(P(512., 384.)));
+        g.visible = false;
+        assert!(g.at(600.).is_none());
+    }
+
+    #[test]
+    fn ghost_ramp_changes_trail_age_but_not_the_aligned_cursor_or_rewind() {
+        let mut g = ghost();
+        let replay = Arc::get_mut(&mut g.data).unwrap();
+        replay.mods = vec![serde_json::json!({"acronym":"WU"})];
+        replay.configure_ramp(0., 1000.);
+        let tip = g.at(600.).unwrap().0;
+        assert_eq!(tip, P(140., 85.));
+        let mut count = 0;
+        g.draw_trail(600., tip, |p, fade| {
+            count += 1;
+            let t = g.data.advance(600., -4. * count as f32);
+            let (x, y) = g.data.cursor(t);
+            assert!((p.0 - x).abs() < 0.001 && (p.1 - y).abs() < 0.001);
+            assert!((0. ..1.).contains(&fade));
+        });
+        assert_eq!(count, 18);
+        assert!(g.at(4000.).is_some());
+        assert_eq!(g.at(600.).unwrap().0, tip);
+        g.trail = false;
+        g.draw_trail(600., tip, |_, _| panic!("关闭拖尾时不能提交绘制"));
+        assert_eq!(g.at(600.).unwrap().0, tip);
     }
 }
