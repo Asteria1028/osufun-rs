@@ -404,12 +404,15 @@ fn summary(g: &Growth, day: NaiveDate, compact: bool, cx: &Context<Studio>) -> D
                 .build(w, cx)
             })
     });
+    let metrics =
+        "通过时长按原速整谱累计，准确率按局平均。星级只计同模式原谱，PP 取通过局的本机记录。";
+    let progress = "每个难度版本只计首次确认的 FC。刷新最佳指通过后超越该版本之前的最高通过分。";
     let note = if g.annual.plays == 0 {
         "本年暂无本机成绩"
     } else if selected.plays == 0 {
         "当天暂无成绩"
     } else {
-        "点击日历切换日期"
+        ""
     };
     let weekday = WEEK[day.weekday().num_days_from_monday() as usize];
     let date = format!("{}  周{weekday}", day.format("%Y 年 %m 月 %d 日"));
@@ -418,7 +421,8 @@ fn summary(g: &Growth, day: NaiveDate, compact: bool, cx: &Context<Studio>) -> D
         .h(px(26.))
         .child(icon(I::Activity, 16., ACCENT))
         .child(strong(date, 14., INK))
-        .child(text(note, 11.5, FAINT))
+        .child(info_tip("growth-info", format!("{metrics}\n{progress}")))
+        .when(!note.is_empty(), |r| r.child(text(note, 11.5, FAINT)))
         .child(space())
         .when(selected.plays > 0, |r| {
             r.child(
@@ -432,8 +436,6 @@ fn summary(g: &Growth, day: NaiveDate, compact: bool, cx: &Context<Studio>) -> D
                     .test_support(),
             )
         });
-    let metrics = "通过谱长按原速整谱累计，仅供参考。准确率按局平均，星级只计同模式原谱，PP 取通过局的本机记录。";
-    let progress = "以本机留存为准。每个谱面版本只计首次确认的 FC，刷新最佳指通过后超越该版本此前的最高通过分数。";
     col()
         .flex_shrink_0()
         .w_full()
@@ -444,8 +446,6 @@ fn summary(g: &Growth, day: NaiveDate, compact: bool, cx: &Context<Studio>) -> D
         .child(heading)
         .child(header)
         .children(rows)
-        .child(text(metrics, 11., FAINT).mt(px(4.)))
-        .child(text(progress, 11., FAINT))
 }
 
 impl Studio {

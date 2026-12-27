@@ -42,10 +42,7 @@ fn panel() -> Div {
 
 fn summary(data: &Skills, account: String) -> impl IntoElement {
     let map = &data.map;
-    let speed = data.peak.map_or_else(
-        || "未测手速".to_string(),
-        |v| format!("手速峰值 {v:.0} KPS"),
-    );
+    let speed = data.peak.map(|v| format!("手速峰值 {v:.0} KPS"));
     let mut result = format!("{account}  ·  {} 局  ·  {}", map.attempts, status(map));
     if let Some(last) = &data.latest {
         let mut parts = Vec::new();
@@ -55,14 +52,19 @@ fn summary(data: &Skills, account: String) -> impl IntoElement {
         if let Some(n) = last.misses {
             parts.push(format!("{n} Miss"));
         }
-        if let Some(n) = last.drops {
-            parts.push(format!("{n} 漏大刻度"));
+        if let Some(n) = last.drops.filter(|&n| n > 0) {
+            parts.push(format!("漏掉 {n} 个滑条点"));
         }
         if !parts.is_empty() {
             result.push_str(&format!("   /   最近一局 {}", parts.join("  ")));
         }
     }
     panel()
+        .bg(linear_gradient(
+            118.,
+            linear_color_stop(rgb(SOFT), 0.),
+            linear_color_stop(rgb(0x24243d), 1.),
+        ))
         .id("skills-summary")
         .w_full()
         .flex_shrink_0()
@@ -77,7 +79,7 @@ fn summary(data: &Skills, account: String) -> impl IntoElement {
                         .min_w_0()
                         .truncate(),
                 )
-                .child(tag(speed, MINT).flex_shrink_0()),
+                .when_some(speed, |r, v| r.child(tag(v, MINT).flex_shrink_0())),
         )
         .child(
             row()
@@ -86,7 +88,7 @@ fn summary(data: &Skills, account: String) -> impl IntoElement {
                 .child(text(map.artist.clone(), 12., MUTED).min_w_0().truncate())
                 .child(
                     text(
-                        format!("{} 个起点", number(data.chart.heads as u64)),
+                        format!("{} 次击打", number(data.chart.heads as u64)),
                         12.,
                         MUTED,
                     )
@@ -142,12 +144,16 @@ fn section(chart: &Chart, kind: Kind) -> Div {
     let pattern = &chart.sections[kind as usize];
     let (label, tint) = style(kind);
     let color = if pattern.count == 0 { FAINT } else { tint };
-    let mut card = panel().flex_1().child(
+    let card = panel().flex_1().child(
         row()
             .w_full()
             .gap(px(9.))
             .child(strong(label, 14., color))
             .child(tag(format!("{} 段", pattern.count), color))
+            .child(info_tip(
+                ("section-rule", kind as usize),
+                criteria(chart, kind),
+            ))
             .child(space())
             .when_some(pattern.best, |r, s| {
                 r.child(strong(format!("{:.1} KPS", s.kps()), 15., color))
@@ -182,10 +188,9 @@ fn section(chart: &Chart, kind: Kind) -> Div {
             .child(space())
             .child(text(evidence(s, kind), 12., INK).min_w_0().truncate())
     } else {
-        row().child(text("未找到符合条件的片段", 12., FAINT))
+        row()
     };
-    card = card.child(strip).child(line);
-    card.child(text(criteria(chart, kind), 11.5, MUTED))
+    card.child(strip).child(line)
 }
 
 fn suggestion(i: usize, pick: &Pick, original: &Map, cx: &mut Context<Studio>) -> impl IntoElement {
@@ -257,13 +262,9 @@ impl Studio {
                     .gap(px(9.))
                     .child(strong("代表片段", 14., INK).flex_shrink_0())
                     .child(
-                        text(
-                            "按圆圈和滑条头估算，色条标出片段位置。各类配置可重叠。",
-                            11.5,
-                            MUTED,
-                        )
-                        .min_w_0()
-                        .truncate(),
+                        text("色条表示在谱面中的位置", 11.5, MUTED)
+                            .min_w_0()
+                            .truncate(),
                     ),
             );
         for pair in Kind::ALL.chunks(if width >= 840. { 2 } else { 1 }) {
@@ -285,7 +286,7 @@ impl Studio {
             .child(space());
         if data.verified > 0 {
             heading = heading.child(text(
-                format!("已核验 {} 张候选谱面", data.verified),
+                format!("已比较 {} 张谱面", data.verified),
                 11.5,
                 MUTED,
             ));
@@ -310,18 +311,16 @@ impl Studio {
                 Some(Adjustment::Speed) => "代表片段的击打速度超过手速峰值，已调低目标速度。",
                 Some(Adjustment::Unpassed) => "本机还没有通过记录，优先选择更易上手的同类片段。",
                 Some(Adjustment::Misses) => "最近一局失误较多，已调低推荐星数。",
-                None => "按覆盖起点最多的配置匹配，结合星数、片段速度和游玩记录筛选。",
+                None => "",
             };
-            body = body.child(text(format!("{why}点击查看本机难度。"), 12., MUTED));
+            if !why.is_empty() {
+                body = body.child(text(why, 12., MUTED));
+            }
             for (i, pick) in data.picks.iter().enumerate() {
                 body = body.child(suggestion(i, pick, &data.map, cx));
             }
         }
-        body = body.child(text(
-            "原谱配置未应用 Mods。KPS 为片段平均每秒击打次数，手速峰值取最近一次测试。",
-            11.5,
-            MUTED,
-        ));
+
         let handle = &p.skills_scroll;
         col()
             .flex_1()
@@ -343,8 +342,9 @@ impl Studio {
                             }))
                             .test_support(),
                     )
-                    .child(strong("配置分析", if compact { 18. } else { 21. }, INK))
-                    .child(tag("osu! 原谱估算", LILAC)),
+                    .child(strong("谱面分析与推荐", if compact { 18. } else { 21. }, INK))
+                    .child(tag("osu! 原谱", LILAC))
+                    .child(info_tip("skill-note","按原谱的圆圈和滑条头估算，未应用 Mods，片段可能重叠。\nKPS 是片段平均每秒击打次数，手速峰值来自最近一次测试。\n推荐参考主要配置、星级、速度和本机游玩记录。")),
             )
             .child(
                 self.scroll_frame(

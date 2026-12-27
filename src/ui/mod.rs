@@ -231,6 +231,20 @@ fn tool(id: impl Into<ElementId>, i: I, hint: &'static str) -> Stateful<Div> {
         .child(Icon::new(i).size(px(17.)))
         .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
 }
+/// 详细口径放在标题旁边，保留信息入口且不占用正文行。
+fn info_tip(id: impl Into<ElementId>, hint: impl Into<SharedString>) -> Stateful<Div> {
+    let hint = hint.into();
+    row()
+        .id(id)
+        .size(px(22.))
+        .flex_shrink_0()
+        .rounded_full()
+        .justify_center()
+        .hover(|s| s.bg(rgb(RAISED)))
+        .child(icon(I::Info, 14., MUTED))
+        .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+}
+
 fn rule() -> Div {
     div().w_full().h(px(1.)).flex_shrink_0().bg(rgb(LINE))
 }

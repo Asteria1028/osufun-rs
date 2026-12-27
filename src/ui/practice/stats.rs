@@ -365,13 +365,13 @@ impl Studio {
                                 .bg(rgb(BLUE).opacity(0.34))
                                 .child(div().rounded_full().h_full().w(px(8.)).bg(rgb(BLUE))),
                         )
-                        .child(text(
-                            "色条表示难度数，亮色为已玩部分。分档含下限、不含上限。",
-                            11.5,
-                            MUTED,
+                        .child(text("亮色为已玩难度", 11.5, MUTED))
+                        .child(info_tip(
+                            "stats-legend",
+                            "色条全长表示该组的难度数。每组包含下限，不含上限。",
                         ))
                         .child(space())
-                        .child(text("点击查看对应难度", 11.5, ACCENT))
+                        .child(text("点选分组查看谱面", 11.5, MUTED))
                         .child(icon(I::ChevronRight, 13., ACCENT)),
                 )
                 .child(
