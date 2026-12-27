@@ -1,4 +1,5 @@
 //! 个人资料和最近成绩。只缓存面板所用的公开字段，这条查询路径无需游戏凭据或浏览器会话。
+pub(crate) mod records;
 use crate::{api::Api, download::cache_dir, lazer::Location};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local, Utc};
@@ -8,6 +9,10 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tempfile::NamedTempFile;
@@ -454,7 +459,22 @@ pub fn cached(name: &str, mode: u8) -> Option<Overview> {
     Some(info)
 }
 
-pub fn overview(api: &Api, name: &str, mode: u8) -> Result<Overview> {
+fn save_overview(path: &Path, info: &Overview, mode: u8, cancel: &AtomicBool) -> Result<()> {
+    // 资料和成长记录共用提交顺序。网络及序列化都在锁外，UI 只需发出取消信号。
+    // 即使旧请求正好在最后一次检查后过期，新请求也一定排在它之后写入。
+    static WRITE: Mutex<()> = Mutex::new(());
+    let bytes = serde_json::to_vec(info)?;
+    let dir = path.parent().context("无效的玩家缓存路径")?;
+    let _lock = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    ensure!(!cancel.load(Ordering::Acquire), "已取消资料刷新");
+    // 磁盘只读时仍可展示在线结果。
+    let _ = store(path, &bytes);
+    records::record(dir, info, mode);
+    Ok(())
+}
+
+pub fn overview(api: &Api, name: &str, mode: u8, cancel: &AtomicBool) -> Result<Overview> {
+    ensure!(!cancel.load(Ordering::Acquire), "已取消资料刷新");
     ensure!(
         valid_user(name) && mode < 4,
         "请输入有效的 osu! 用户名或数字 ID"
@@ -479,11 +499,15 @@ pub fn overview(api: &Api, name: &str, mode: u8) -> Result<Overview> {
             return Err(err.context("读取玩家资料失败"));
         }
     };
+    // 最近成绩请求可能跨过本地午夜。每日 PP 样本归属拿到资料的日期。
+    let updated = Utc::now();
+    ensure!(!cancel.load(Ordering::Acquire), "已取消资料刷新");
     let mut warning = None;
     let mut plays = recent(api, user.id, mode, 50).unwrap_or_else(|err| {
         warning = Some(format!("读取最近成绩失败，{err}"));
         Vec::new()
     });
+    ensure!(!cancel.load(Ordering::Acquire), "已取消资料刷新");
     if let Some(old) = saved.filter(|v| v.user.id == user.id) {
         if plays.is_empty() && !old.plays.is_empty() && warning.is_none() {
             warning = Some("官网暂无新成绩，显示上次记录".into());
@@ -500,10 +524,10 @@ pub fn overview(api: &Api, name: &str, mode: u8) -> Result<Overview> {
     let info = Overview {
         user,
         plays,
-        updated: Utc::now(),
+        updated,
         warning,
     };
-    let _ = store(&path, &serde_json::to_vec(&info)?);
+    save_overview(&path, &info, mode, cancel)?;
     Ok(info)
 }
 
