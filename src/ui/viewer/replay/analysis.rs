@@ -1,10 +1,6 @@
 //! 复盘沿用原来的回放画布与播放控制条。右侧只切换分析内容，曲线共用同一播放头。
 use super::*;
-use crate::preview::recording::{
-    aim::Filter,
-    analysis::{Analysis, Metric, Trace},
-    judgement::{Event, Part},
-};
+use crate::preview::recording::analysis::{Analysis, Metric, Trace};
 
 mod aim;
 mod keys;
@@ -99,7 +95,12 @@ impl Playback {
         }
     }
 
-    fn locate_review_event(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn locate_review_event(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus, cx);
         self.scrub = None;
         self.review.dragging = false;

@@ -2,22 +2,8 @@ use super::*;
 mod metrics;
 mod segment;
 use crate::lazer::replays::alternatives::Candidate;
-use crate::preview::recording::{
-    compare::Companion,
-    judgement::{Grade, Part},
-};
+use crate::preview::recording::{compare::Companion, judgement::Grade};
 
-fn describe(part: Part) -> &'static str {
-    match part {
-        Part::Circle => "圆圈",
-        Part::Head => "滑条头",
-        Part::Slider => "滑条",
-        Part::Tick => "滑条点",
-        Part::Repeat(_) => "折返",
-        Part::Tail => "滑条尾",
-        Part::Spinner => "转盘",
-    }
-}
 fn label(grade: Grade) -> &'static str {
     match grade {
         Grade::Great => "300",
@@ -152,7 +138,7 @@ impl Playback {
                                 format!(
                                     "#{} {}  {}",
                                     d.object + 1,
-                                    describe(d.part),
+                                    part_name(d.part),
                                     timestamp(d.ms)
                                 ),
                                 11.5,

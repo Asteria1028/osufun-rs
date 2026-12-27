@@ -8,6 +8,7 @@ impl Playback {
         sample: Sample,
         width: f32,
         short: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let data = &track.data;
@@ -149,6 +150,22 @@ impl Playback {
                 Tooltip::new(details).build(w, cx)
             })
             .test_support();
+        let left = keycap(
+            "replay-left-total",
+            "左键",
+            sample.left,
+            sample.key_counts.0,
+            ROSE,
+            short,
+        );
+        let right = keycap(
+            "replay-right-total",
+            "右键",
+            sample.right,
+            sample.key_counts.1,
+            BLUE,
+            short,
+        );
         let keys = col()
             .gap(px(if short { 5. } else { 9. }))
             .flex_shrink_0()
@@ -168,8 +185,8 @@ impl Playback {
                 row()
                     .id("replay-keys")
                     .gap(px(9.))
-                    .child(keycap("replay-left-total","左键", sample.left, sample.key_counts.0, ROSE, short))
-                    .child(keycap("replay-right-total","右键", sample.right, sample.key_counts.1, BLUE, short))
+                    .child(left)
+                    .child(right)
                     .tooltip(|w, cx| {
                         Tooltip::new("数字是截至此刻的累计按下次数。KPS 只统计原局最近一秒。左右操作不区分鼠标和键盘。").build(w, cx)
                     })
@@ -196,6 +213,7 @@ impl Playback {
             .child(rule())
             .child(keys)
             .child(interval_card(data, sample.press_count()))
+            .children(nearby::mistakes(track, position, window, cx))
             .child(rule())
             .child(self.replay_rates(data.rate_at(position), cx))
             .child(self.replay_loop(cx))
@@ -287,7 +305,15 @@ fn interval_card(data: &Arc<Replay>, end: usize) -> Div {
         .child(plot)
         .child(
             row()
-                .child(text(format!("最近 {INTERVALS} 次 · 0–250 ms"), 11., FAINT))
+                .child(text(
+                    if end > INTERVALS {
+                        format!("最近 {INTERVALS} 次 · 0–250 ms")
+                    } else {
+                        "0–250 ms".into()
+                    },
+                    11.,
+                    FAINT,
+                ))
                 .child(space())
                 .child(text(format!("累计 {end} 次"), 11., MUTED)),
         )

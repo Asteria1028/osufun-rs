@@ -244,8 +244,10 @@ fn replay_drop_controls_and_layout(cx: &mut TestAppContext) {
         (930., 600.),
         (930., 725.),
         (930., 850.),
+        (930., 940.),
         (1280., 720.),
         (1420., 908.),
+        (2560., 1392.),
     ] {
         let (handle, view) = profile(cx, width, height);
         drop_files(cx, handle, vec![osz.clone(), osr.clone()]);
@@ -312,6 +314,20 @@ fn replay_drop_controls_and_layout(cx: &mut TestAppContext) {
                 "{width}×{height} {plot:?}"
             );
             assert!(w.find("replay-timeline").bounds().size.width > px(140.));
+            if height >= 940. {
+                let b = w.find("replay-nearby").bounds();
+                assert!(
+                    b.top() > plot.bottom() && b.bottom() <= w.find("replay-loop-a").bounds().top()
+                );
+                let track = child.read(cx).player.replay.as_ref().unwrap();
+                let hit = track.judgements.mistakes()[1];
+                let ms = track.judgements.events[hit].ms;
+                w.click(("mistake-jump", 1usize), cx);
+                assert_eq!(child.read(cx).player.position(), ms);
+                assert!(!child.read(cx).player.playing);
+            } else {
+                assert!(w.try_find("replay-nearby").is_none());
+            }
             assert!(w.find("replay-field").bounds().size.height >= px(320.));
             assert!(
                 w.find("replay-loop-b").bounds().bottom()

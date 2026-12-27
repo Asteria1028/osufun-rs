@@ -1,7 +1,6 @@
 use super::*;
 use crate::preview::Point2;
 use crate::preview::recording::aim::{AimStats, Direction};
-mod nearby;
 
 /// 单位用小一号字，避免在窄栏里把「+100.0 ms」与右边的距离读成同一个数。
 fn reading(
@@ -31,18 +30,6 @@ fn reading(
                     r.child(text(unit, 11., MUTED).flex_shrink_0())
                 }),
         )
-}
-
-fn part(event: &Event) -> &'static str {
-    match event.part {
-        Part::Circle => "圆圈",
-        Part::Head => "滑条头",
-        Part::Tick => "滑条刻度",
-        Part::Repeat(_) => "滑条折返",
-        Part::Tail => "滑条尾",
-        Part::Slider => "滑条",
-        Part::Spinner => "转盘",
-    }
 }
 
 fn timing(aim: &AimStats) -> impl IntoElement + use<> {
@@ -113,17 +100,6 @@ fn timing(aim: &AimStats) -> impl IntoElement + use<> {
         )
         .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
         .test_support()
-}
-
-fn category(f: Filter) -> (&'static str, u32) {
-    match f {
-        Filter::All => ("失分", INK),
-        Filter::Ok => ("100", MINT),
-        Filter::Meh => ("50", GOLD),
-        Filter::Miss => ("Miss", CORAL),
-        Filter::Tick => ("漏点", BLUE),
-        Filter::Tail => ("掉尾", LILAC),
-    }
 }
 
 impl Playback {
@@ -257,7 +233,7 @@ impl Playback {
                     row()
                         .gap(px(6.))
                         .child(
-                            strong(format!("#{} · {}", event.object + 1, part(event)), 13., INK)
+                            strong(format!("#{} · {}", event.object + 1, part_name(event.part)), 13., INK)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate(),
@@ -336,7 +312,7 @@ impl Playback {
                 .test_support();
             panel = panel.child(c).children(nearby::panel(
                 track,
-                review.filter,
+                nearby::Scope::Review(review.filter),
                 indices,
                 index,
                 window,

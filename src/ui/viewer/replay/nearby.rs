@@ -1,13 +1,24 @@
-//! 大窗口中直接定位相邻失分。列表只保存屏内的判定快照和播放器弱引用。
+//! 普通回放查看失误，复盘查看筛选后的失分。两者共用跳转列表，只保留可见判定和播放器弱引用。
 use super::*;
+use crate::preview::recording::judgement::Event;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Scope {
+    Mistakes,
+    Review(Filter),
+}
 
 const ROW: f32 = 34.;
 const MAX_ROWS: usize = 12;
+const REVIEW_SPACE: f32 = 770.;
+// 普通播放还要给倍速和循环工具预留两行。
+const EXTRA_STATS: f32 = 2. * ROW;
+const MIN_ROWS: usize = 3;
 
 fn visible_range(height: f32, total: usize, selected: usize) -> Option<std::ops::Range<usize>> {
     // 先给顶部读数与下方直方图留足空间，避免在常用小窗引入第二个滚动区。
-    let capacity = ((height - 770.) / ROW).floor() as usize;
-    if capacity < 3 || total < 2 || selected >= total {
+    let capacity = ((height - REVIEW_SPACE) / ROW).floor() as usize;
+    if capacity < MIN_ROWS || total < 2 || selected >= total {
         return None;
     }
     let count = capacity.min(MAX_ROWS).min(total);
@@ -17,7 +28,7 @@ fn visible_range(height: f32, total: usize, selected: usize) -> Option<std::ops:
 
 #[derive(Clone, PartialEq)]
 struct Selection {
-    filter: Filter,
+    scope: Scope,
     range: std::ops::Range<usize>,
     current: usize,
     total: usize,
@@ -31,22 +42,45 @@ struct Nearby {
     hovering: bool,
 }
 
+pub(super) fn mistakes(
+    track: &ReplayTrack,
+    ms: f32,
+    window: &mut Window,
+    cx: &mut Context<Playback>,
+) -> Option<impl IntoElement + use<>> {
+    let indices = track.judgements.mistakes();
+    if indices.len() < 2
+        || window.viewport_size().height < px(REVIEW_SPACE + EXTRA_STATS + MIN_ROWS as f32 * ROW)
+    {
+        return None;
+    }
+    let current = indices
+        .partition_point(|&i| track.judgements.events[i].ms <= ms)
+        .saturating_sub(1);
+    panel(track, Scope::Mistakes, indices, current, window, cx)
+}
+
 pub(super) fn panel(
     track: &ReplayTrack,
-    filter: Filter,
+    scope: Scope,
     indices: &[usize],
     current: usize,
     window: &mut Window,
     cx: &mut Context<Playback>,
 ) -> Option<impl IntoElement + use<>> {
+    let height = f32::from(window.viewport_size().height);
     let range = visible_range(
-        f32::from(window.viewport_size().height),
+        if scope == Scope::Mistakes {
+            height - EXTRA_STATS
+        } else {
+            height
+        },
         indices.len(),
         current,
     )?;
     let height = 26. + ROW * range.len() as f32;
     let mut selection = Selection {
-        filter,
+        scope,
         range,
         current,
         total: indices.len(),
@@ -54,21 +88,18 @@ pub(super) fn panel(
     };
     let player = cx.weak_entity();
     let events_in = |range: std::ops::Range<usize>| {
-        indices[range]
-            .iter()
-            .map(|&id| track.judgements.events[id])
-            .collect::<Vec<_>>()
+        indices[range].iter().map(|&id| track.judgements.events[id])
     };
     // 播放时每帧重绘画布，但选中事件未变化时复用整块列表。视图离开后由 GPUI 释放。
     let view = window.use_keyed_state("review-nearby-state", cx, |_, _| Nearby {
         player: player.clone(),
-        events: events_in(selection.range.clone()),
+        events: events_in(selection.range.clone()).collect(),
         selection: selection.clone(),
         hovering: false,
     });
     let old = view.read(cx);
     let changed = old.player.entity_id() != player.entity_id()
-        || old.selection.filter != filter
+        || old.selection.scope != scope
         || old.selection.total != indices.len();
     // 鼠标在列表内时只更新选中态，锁住各行的点击目标。移出后再跟随时间轴。
     if old.hovering && !changed && old.selection.range.len() == selection.range.len() {
@@ -77,7 +108,8 @@ pub(super) fn panel(
     if changed || old.selection != selection {
         view.update(cx, |state, cx| {
             if changed || state.selection.range != selection.range {
-                state.events = events_in(selection.range.clone());
+                state.events.clear();
+                state.events.extend(events_in(selection.range.clone()));
             }
             state.player = player;
             state.selection = selection;
@@ -87,7 +119,11 @@ pub(super) fn panel(
     let hover = view.clone();
     Some(
         div()
-            .id("review-nearby")
+            .id(if scope == Scope::Mistakes {
+                "replay-nearby"
+            } else {
+                "review-nearby"
+            })
             .w_full()
             .h(px(height))
             .flex_shrink_0()
@@ -107,11 +143,15 @@ pub(super) fn panel(
 impl Render for Nearby {
     fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let s = &self.selection;
-        let filter = s.filter;
+        let scope = s.scope;
+        let (title, id) = match scope {
+            Scope::Review(_) => ("附近失分", "review-jump"),
+            Scope::Mistakes => ("附近失误", "mistake-jump"),
+        };
         let heading = row()
             .h(px(22.))
             .justify_between()
-            .child(caption(I::ListOrdered, "附近失分"))
+            .child(caption(I::ListOrdered, title))
             .child(text(
                 format!("{}–{} / {}", s.range.start + 1, s.range.end, s.total),
                 11.,
@@ -119,10 +159,11 @@ impl Render for Nearby {
             ));
         col().size_full().gap(px(4.)).child(heading).children(
             s.range.clone().zip(&self.events).map(|(i, event)| {
-                let (grade, color) = category(Filter::classify(event).unwrap_or(filter));
+                let (grade, color) = category(Filter::classify(event).unwrap_or(Filter::Miss));
                 let player = self.player.clone();
                 let selected = s.current == i;
-                button(("review-jump", i))
+                let ms = event.ms;
+                button((id, i))
                     .w_full()
                     .h(px(30.))
                     .px(px(9.))
@@ -134,7 +175,7 @@ impl Render for Nearby {
                     )
                     .child(
                         text(
-                            format!("#{}  ·  {}", event.object + 1, part(event)),
+                            format!("#{}  ·  {}", event.object + 1, part_name(event.part)),
                             12.,
                             INK,
                         )
@@ -149,10 +190,15 @@ impl Render for Nearby {
                         if selected { ACCENT } else { FAINT },
                     ))
                     .on_click(move |_, w, cx| {
-                        let _ = player.update(cx, |p, cx| {
-                            if p.review.active_aim() && p.review.filter == filter {
+                        let _ = player.update(cx, |p, cx| match scope {
+                            Scope::Review(f) if p.review.active_aim() && p.review.filter == f => {
                                 p.locate_review_event(i, w, cx);
                             }
+                            Scope::Mistakes if !p.review.open => {
+                                w.focus(&p.focus, cx);
+                                p.inspect_ms(ms, cx);
+                            }
+                            _ => {}
                         });
                     })
                     .test_support()

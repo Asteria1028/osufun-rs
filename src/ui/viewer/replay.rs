@@ -6,15 +6,39 @@ mod clips;
 mod comparison;
 mod header;
 mod lanes;
+mod nearby;
 mod options;
 mod stage;
 mod statistics;
 mod transport;
 use crate::{
-    preview::recording::ReplayTrack,
+    preview::recording::{ReplayTrack, aim::Filter, judgement::Part},
     replay::{Replay, Sample},
 };
 use std::sync::Arc;
+
+fn part_name(part: Part) -> &'static str {
+    match part {
+        Part::Circle => "圆圈",
+        Part::Head => "滑条头",
+        Part::Tick => "滑条刻度",
+        Part::Repeat(_) => "滑条折返",
+        Part::Tail => "滑条尾",
+        Part::Slider => "滑条",
+        Part::Spinner => "转盘",
+    }
+}
+
+fn category(f: Filter) -> (&'static str, u32) {
+    match f {
+        Filter::All => ("失分", INK),
+        Filter::Ok => ("100", MINT),
+        Filter::Meh => ("50", GOLD),
+        Filter::Miss => ("Miss", CORAL),
+        Filter::Tick => ("漏点", BLUE),
+        Filter::Tail => ("掉尾", LILAC),
+    }
+}
 
 impl Playback {
     fn replay_key_available(&self, key: &str, cx: &App) -> bool {
@@ -99,7 +123,14 @@ impl Playback {
                         } else if comparing {
                             self.comparison_panel(track, pane, short, position, cx)
                         } else {
-                            self.replay_panel(track, track.data.sample(position), pane, short, cx)
+                            self.replay_panel(
+                                track,
+                                track.data.sample(position),
+                                pane,
+                                short,
+                                window,
+                                cx,
+                            )
                         },
                         8.,
                         0,
