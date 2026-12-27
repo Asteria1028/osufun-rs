@@ -5,6 +5,54 @@ use crate::{
 use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
 
 #[gpui_kit::test]
+fn package_choice_preserves_an_active_scan_and_a_custom_batch(cx: &mut TestAppContext) {
+    use crate::download::Package;
+    cx.update(gpui_kit::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
+        let mut library = Library::default();
+        library.settings.onboarded = true;
+        library.settings.animations = false;
+        library.catalog.ignore_config = true;
+        let content = cx.new(|cx| {
+            let mut s = Studio::from_library(w, cx, Ok(library), false);
+            s.tab = Tab::Settings;
+            s.hub.section = Section::Downloads;
+            s.bulk.kind = Package::Mini;
+            s.bulk.scan = Some(Default::default());
+            s.bulk.summary = Some("扫描中".into());
+            s
+        });
+        view = Some(content.clone());
+        Root::new(content, w, cx)
+    });
+    let view = view.unwrap();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click(("package", 1usize), cx);
+        let s = view.read(cx);
+        assert_eq!(s.library.kind, Package::OPTIONS[1]);
+        assert_eq!(s.bulk.kind, Package::Mini);
+        assert_eq!(s.bulk.summary.as_deref(), Some("扫描中"));
+        view.update(cx, |s, cx| {
+            s.tab = Tab::Downloads;
+            s.select_package(Package::Full, cx);
+            assert_eq!(s.bulk.kind, Package::Mini);
+            s.bulk.stop();
+            s.tab = Tab::Settings;
+            s.select_package(Package::Full, cx);
+            assert_eq!(s.bulk.kind, Package::Mini);
+            s.tab = Tab::Downloads;
+            s.select_package(Package::Full, cx);
+            assert_eq!(s.bulk.kind, Package::Full);
+            assert!(s.bulk.summary.is_none());
+        });
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn player_notice_opens_the_right_settings_without_changing_the_source(cx: &mut TestAppContext) {
     use crate::{api::player::Setup, profile::Source};
     cx.update(gpui_kit::init);

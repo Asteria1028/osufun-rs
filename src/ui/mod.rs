@@ -632,6 +632,7 @@ impl Studio {
     }
 
     fn packages(&self, cx: &mut Context<Self>) -> Div {
+        let locked = self.tab == Tab::Downloads && self.bulk.scan.is_some();
         row()
             .gap(px(4.))
             .rounded(px(9.))
@@ -653,19 +654,12 @@ impl Studio {
                             .child(motion::selection(on, SOFT))
                             .child(kind.title())
                             .text_color(rgb(if on { ACCENT } else { MUTED }))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if s.bulk.scan.is_some() {
-                                    return;
-                                }
-                                s.bulk.summary = None;
-                                s.bulk.kind = kind;
-                                if s.tab != Tab::Downloads {
-                                    s.library.kind = kind;
-                                    s.save(cx)
-                                }
-                                s.show_options = false;
-                                cx.notify();
-                            }))
+                            .when(locked, |b| {
+                                b.opacity(0.58).cursor_default().tooltip(|w, cx| {
+                                    Tooltip::new("检查期间本批次的下载规格已锁定").build(w, cx)
+                                })
+                            })
+                            .on_click(cx.listener(move |s, _, _, cx| s.select_package(kind, cx)))
                             .test_support()
                     }),
             )

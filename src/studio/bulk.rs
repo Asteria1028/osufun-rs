@@ -127,6 +127,27 @@ pub(super) enum BulkEvent {
 }
 
 impl Studio {
+    pub(crate) fn select_package(&mut self, kind: Package, cx: &mut Context<Self>) {
+        let batch = self.tab == Tab::Downloads;
+        let scanning = self.bulk.scan.is_some();
+        if batch && scanning {
+            self.message("检查结束后可修改本批次的下载规格", cx);
+            return;
+        }
+        // 扫描请求和后续分批入队必须使用同一规格。单张另存不应改变正在
+        // 进行的扫描，也不覆盖用户在队列中单独选择的规格。
+        if !scanning && (batch || self.bulk.kind == self.library.kind) && self.bulk.kind != kind {
+            self.bulk.summary = None;
+            self.bulk.kind = kind;
+        }
+        if !batch && self.library.kind != kind {
+            self.library.kind = kind;
+            self.save(cx);
+        }
+        self.show_options = false;
+        cx.notify();
+    }
+
     pub fn apply_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.bulk.editing_directory || self.bulk.scan.is_some() {
             return;
