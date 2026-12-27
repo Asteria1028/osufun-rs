@@ -359,16 +359,25 @@ impl State {
 pub struct Video {
     spec: Spec,
     source: Resources,
+    missing_local: bool,
     state: Mutex<State>,
 }
 
 impl Video {
     pub fn new(spec: Spec, source: Resources) -> Self {
+        // 谱面可能声明了视频，但本机下载的是无视频包。目录已随回放读取，
+        // 只查一次文件名即可，不必每次拖动或切换背景都启动一次解码线程。
+        let missing_local = matches!(&source, Resources::Library(files)
+            if !files.contains_key(&crate::lazer::music::normalized(&spec.name)));
         Self {
             spec,
             source,
+            missing_local,
             state: Mutex::default(),
         }
+    }
+    pub(crate) fn missing_local(&self) -> bool {
+        self.missing_local
     }
     pub fn release(&self, cx: &mut App) {
         let mut state = self.state.lock().unwrap();
@@ -376,6 +385,9 @@ impl Video {
         *state = State::default();
     }
     pub fn error(&self) -> Option<String> {
+        if self.missing_local {
+            return Some("本机谱面未包含视频，已使用静态背景。".into());
+        }
         self.state.lock().unwrap().error.clone()
     }
 
@@ -386,6 +398,9 @@ impl Video {
         window: &mut Window,
         cx: &mut gpui_kit::Context<T>,
     ) -> Option<impl IntoElement + use<T>> {
+        if self.missing_local {
+            return None;
+        }
         let ms = position - self.spec.ms;
         if ms < 0. || !window.is_visible() {
             self.state.lock().unwrap().stop(cx);
@@ -455,6 +470,23 @@ mod tests {
         writer.write_all(bytes).unwrap();
         writer.finish().unwrap();
         (dir, Resources::Archive(path))
+    }
+
+    #[test]
+    fn missing_library_video_never_needs_a_decoder() {
+        let spec = || Spec {
+            ms: 0.,
+            name: "Video.MP4".into(),
+            x: 0.,
+            y: 0.,
+        };
+        let empty = Video::new(spec(), Resources::Library(Arc::new(Default::default())));
+        assert!(empty.missing_local() && empty.error().is_some());
+        let files = [("video.mp4".to_owned(), PathBuf::from("example"))]
+            .into_iter()
+            .collect();
+        let found = Video::new(spec(), Resources::Library(Arc::new(files)));
+        assert!(!found.missing_local() && found.error().is_none());
     }
 
     #[test]

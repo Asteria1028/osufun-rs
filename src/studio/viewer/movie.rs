@@ -336,7 +336,7 @@ impl Studio {
             .and(self.dashboard.avatar.clone());
         config.style.avatar = portrait;
         let origin = self.preview.recording.as_ref().and_then(Request::local);
-        let has_video = track.video.is_some();
+        let has_video = track.video.as_ref().is_some_and(|v| !v.missing_local());
         let has_skin = track.skin.is_some();
         let has_story = track.storyboard.as_ref().is_some_and(|s| s.has_visuals());
         config.style.skin &= has_skin;
