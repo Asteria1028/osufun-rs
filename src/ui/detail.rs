@@ -172,7 +172,7 @@ impl Studio {
     fn main_actions(&self, map: &Set, cx: &mut Context<Self>) -> Div {
         let m = map.clone();
         let favorite = map.clone();
-        let fav = self.library.favorites.iter().any(|f| f.sid == map.sid);
+        let fav = self.is_favorite(map.sid);
         let link = map.link();
         let job = self.library.current_job(map.sid);
         let done = job.is_some_and(|j| j.status == Status::Done);

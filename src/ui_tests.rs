@@ -289,25 +289,25 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
             assert!(view.read(cx).music.words.scroll.is_none());
             assert_eq!(view.read(cx).music.current, None);
             view.update(cx, |s, cx| {
-                // SID zero keeps the cover worker offline in this synthetic view.
-                s.library.favorites[0].sid = 0;
+                // 保留收藏的真实标识，单独隔离测试窗口的外部封面请求。
+                s.images.isolate_cover_cache();
                 let map = s.library.favorites[0].clone();
                 s.inspector_mut(Tab::Favorites).selected = Some(map);
                 s.navigate(Tab::Favorites, cx);
                 assert!(s.music.collection.is_none());
-                s.music.clip = Some(0);
+                s.music.clip = Some(2);
                 s.music.ready = true;
                 s.music.duration = Some(std::time::Duration::from_secs(10));
             });
             window.render_frame(cx);
-            let sample = window.find(("card-sample", 0usize));
-            let detail = window.find(("detail-sample", 0usize));
+            let sample = window.find(("card-sample", 2usize));
+            let detail = window.find(("detail-sample", 2usize));
             assert!(
                 sample.visible()
                     && detail.visible()
                     && sample.bounds().right() < detail.bounds().left()
             );
-            window.click(("card-sample", 0usize), cx);
+            window.click(("card-sample", 2usize), cx);
             assert_eq!(view.read(cx).music.clip, None);
             assert!(view.read(cx).library.jobs.is_empty());
             window.remove_window();

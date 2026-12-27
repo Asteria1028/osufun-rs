@@ -319,7 +319,20 @@ fn empty(i: I, title: &str, msg: &str) -> Div {
         .justify_center()
         .gap(px(10.))
         .px(px(30.))
-        .child(icon(i, 32., FAINT))
+        .min_w_0()
+        .child(
+            row()
+                .size(px(52.))
+                .flex_shrink_0()
+                .justify_center()
+                .rounded(px(17.))
+                .bg(linear_gradient(
+                    135.,
+                    linear_color_stop(rgb(SOFT), 0.),
+                    linear_color_stop(rgb(CARD), 1.),
+                ))
+                .child(icon(i, 25., ACCENT)),
+        )
         .child(strong(title.to_owned(), 17., INK))
         .child(
             text(msg.to_owned(), 13., MUTED)

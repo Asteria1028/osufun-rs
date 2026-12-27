@@ -1,6 +1,8 @@
 //! 发现和收藏共用卡片网格。这里把行号映射成谱面，查询状态由 `studio/discovery.rs` 管理。
 
 use super::*;
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests;
 use crate::studio::Discovery;
 
 pub(super) fn mode_icon(mode: u8) -> I {
@@ -15,7 +17,7 @@ pub(super) fn mode_icon(mode: u8) -> I {
 
 impl Studio {
     fn filters(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let compact = width < 815.;
+        let compact = width < 815. && self.tab == Tab::Discover;
         let searching = !self.query.text.is_empty();
         let mut bar = row().h(px(74.)).flex_shrink_0().gap(px(6.)).px(px(22.));
         if self.tab == Tab::Favorites {
@@ -100,11 +102,15 @@ impl Studio {
                 discover && self.feed.loading() && !self.feed.items.is_empty(),
                 |b| b.child(Spinner::new().color(rgb(PINK).into())),
             )
-            .when(discover && self.feed.items.len() > api::PAGE_SIZE, |b| {
+            .when(self.maps().len() > api::PAGE_SIZE, |b| {
                 b.child(
                     tool("scroll-top", I::ArrowUp, "回到顶部")
                         .on_click(cx.listener(|s, _, _, cx| {
-                            s.discover_grid.return_to_top = true;
+                            if s.tab == Tab::Favorites {
+                                s.favorites_grid.return_to_top = true;
+                            } else {
+                                s.discover_grid.return_to_top = true;
+                            }
                             cx.notify();
                         }))
                         .test_support(),
@@ -141,20 +147,39 @@ impl Studio {
                             s.selection.clear();
                         }
                         cx.notify();
-                    })),
+                    }))
+                    .test_support(),
             )
     }
 
     fn selection_bar(&self, cx: &mut Context<Self>) -> Div {
         let favorites = self.tab == Tab::Favorites;
-        let n = self.fav_page;
-        let next = (n + 1) * api::PAGE_SIZE < self.library.favorites.len();
-        let prev = n > 0;
-        let all = !self.maps().is_empty()
-            && self
-                .maps()
-                .iter()
-                .all(|m| self.selection.contains_key(&m.sid));
+        let maps = self.maps();
+        let all = !maps.is_empty()
+            && self.selection.len() >= maps.len()
+            && maps.iter().all(|m| self.selection.contains_key(&m.sid));
+        let group = if favorites {
+            api::PAGE_SIZE
+        } else {
+            Discovery::GROUP_SIZE
+        };
+        let range_busy = self.feed.selecting_range.is_some();
+        let all_label = match (favorites, all) {
+            (true, true) => "取消全选",
+            (true, false) => "全选收藏",
+            (false, true) => "取消已加载",
+            (false, false) => "全选已加载",
+        };
+        let toggle = button("select-all")
+            .px(px(8.))
+            .child(icon(
+                if all { I::SquareCheck } else { I::Square },
+                16.,
+                ACCENT,
+            ))
+            .child(all_label)
+            .on_click(cx.listener(move |s, _, _, cx| s.toggle_loaded(all, cx)))
+            .test_support();
         let mut bar = row()
             .px(px(22.))
             .h(px(54.))
@@ -162,130 +187,64 @@ impl Studio {
             .flex_shrink_0()
             .border_t_1()
             .border_color(rgb(LINE))
-            .bg(rgb(PANEL));
-        if self.selecting {
-            bar = bar
-                .child(
-                    button("select-all")
-                        .px(px(8.))
-                        .text_color(rgb(INK))
-                        .child(icon(
-                            if all { I::SquareCheck } else { I::Square },
-                            16.,
-                            ACCENT,
-                        ))
-                        .child(match (favorites, all) {
-                            (true, true) => "取消本页",
-                            (true, false) => "全选本页",
-                            (false, true) => "取消已加载",
-                            (false, false) => "全选已加载",
-                        })
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            for map in s.maps().to_vec() {
-                                if all {
-                                    s.selection.remove(&map.sid);
-                                } else {
-                                    s.selection.insert(map.sid, map);
-                                }
-                            }
-                            cx.notify();
-                        })),
-                )
-                .when(
-                    favorites
-                        || self.feed.has_more()
-                        || self.feed.items.len() > Discovery::GROUP_SIZE,
-                    |bar| {
-                        bar.child(
-                            button("select-range")
-                                .px(px(8.))
-                                .bg(rgb(CARD))
-                                .child(if favorites {
-                                    "全选收藏".to_owned()
-                                } else if self.feed.selecting_range.is_some() {
-                                    "取消加载".to_owned()
-                                } else {
-                                    format!("连选 {} 张", Discovery::GROUP_SIZE)
-                                })
-                                .tooltip(move |w, cx| {
-                                    Tooltip::new(if favorites {
-                                        "选中收藏的全部谱面".to_owned()
-                                    } else {
-                                        format!(
-                                            "从当前可见首行起，最多选择 {} 张谱面",
-                                            Discovery::GROUP_SIZE
-                                        )
-                                    })
-                                    .build(w, cx)
-                                })
-                                .on_click(cx.listener(|s, _, _, cx| s.select_group(cx))),
-                        )
-                    },
-                )
-                .child(
-                    action(
-                        "download-chosen",
-                        I::Download,
-                        format!("下载已选 ({})", self.selection.len()),
-                        true,
-                    )
-                    .when(
-                        self.selection.is_empty() || self.feed.selecting_range.is_some(),
-                        |b| b.opacity(0.5),
-                    )
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        if s.feed.selecting_range.is_some() {
-                            s.message("正在加载后续谱面", cx);
-                            return;
-                        }
-                        if s.selection.is_empty() {
-                            s.message("请先选择谱面", cx);
-                            return;
-                        }
-                        if s.library.settings.skip_installed && s.bulk.count().is_none() {
-                            s.settings_page(crate::studio::Section::Lazer, cx);
-                            s.message("请先核对 lazer 数据目录，已保留所选谱面", cx);
-                            return;
-                        }
-                        let selection = std::mem::take(&mut s.selection);
-                        s.selecting = false;
-                        s.enqueue_batch(selection.into_values().collect(), cx);
-                        s.navigate(Tab::Downloads, cx);
-                    })),
-                );
-        } else {
-            bar = bar.child(icon(I::Layers, 15., FAINT)).child(text(
-                format!("本页 {} 张谱面", self.maps().len()),
-                12.,
-                MUTED,
-            ));
-        }
-        if !favorites {
-            return bar.child(space()).child(text(
-                format!("已加载 {} 张", self.feed.items.len()),
-                12.,
-                MUTED,
-            ));
+            .bg(rgb(PANEL))
+            .child(toggle);
+        if maps.len() > group || (!favorites && self.feed.has_more()) {
+            bar = bar.child(
+                button("select-range")
+                    .px(px(8.))
+                    .bg(rgb(CARD))
+                    .child(if range_busy {
+                        "取消加载".to_owned()
+                    } else {
+                        format!("连选 {group} 张")
+                    })
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(format!("从当前可见首行起，最多选择 {group} 张谱面"))
+                            .build(w, cx)
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| s.select_group(cx)))
+                    .test_support(),
+            );
         }
         bar.child(space())
+            .when(!favorites, |r| {
+                r.child(
+                    text(format!("已加载 {} 张", maps.len()), 12., MUTED)
+                        .min_w_0()
+                        .truncate(),
+                )
+            })
             .child(
-                tool("prev", I::ChevronLeft, "上一页")
-                    .size(px(30.))
-                    .bg(rgb(CARD))
-                    .when(!prev, |b| b.opacity(0.35))
-                    .when(prev, |b| {
-                        b.on_click(cx.listener(|s, _, _, cx| s.turn_favorites(false, cx)))
-                    }),
-            )
-            .child(strong(format!("第 {} 页", n + 1), 13., INK))
-            .child(
-                tool("next", I::ChevronRight, "下一页")
-                    .size(px(30.))
-                    .bg(rgb(CARD))
-                    .when(!next, |b| b.opacity(0.35))
-                    .when(next, |b| {
-                        b.on_click(cx.listener(|s, _, _, cx| s.turn_favorites(true, cx)))
-                    }),
+                action(
+                    "download-chosen",
+                    I::Download,
+                    format!("下载已选 ({})", self.selection.len()),
+                    true,
+                )
+                .when(
+                    self.selection.is_empty() || self.feed.selecting_range.is_some(),
+                    |b| b.opacity(0.5),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if s.feed.selecting_range.is_some() {
+                        s.message("正在加载后续谱面", cx);
+                        return;
+                    }
+                    if s.selection.is_empty() {
+                        s.message("请先选择谱面", cx);
+                        return;
+                    }
+                    if s.library.settings.skip_installed && s.bulk.count().is_none() {
+                        s.settings_page(crate::studio::Section::Lazer, cx);
+                        s.message("请先核对 lazer 数据目录，已保留所选谱面", cx);
+                        return;
+                    }
+                    let selection = std::mem::take(&mut s.selection);
+                    s.selecting = false;
+                    s.enqueue_batch(selection.into_values().collect(), cx);
+                    s.navigate(Tab::Downloads, cx);
+                })),
             )
     }
 
@@ -372,7 +331,7 @@ impl Studio {
         }
         let m = map.clone();
         let dl = map.clone();
-        let fav = self.library.favorites.iter().any(|m| m.sid == sid);
+        let fav = self.is_favorite(sid);
         let done = self
             .library
             .current_job(sid)
@@ -468,9 +427,18 @@ impl Studio {
                 return empty(
                     I::Heart,
                     "还没有收藏",
-                    "在谱面详情中点击爱心，将喜欢的谱面留在这里。",
+                    "在谱面详情中点击爱心，就能把喜欢的谱面留在这里。",
                 )
-                .flex_1();
+                .flex_1()
+                .child(
+                    action("favorites-discover", I::Compass, "发现谱面", true)
+                        .mt(px(6.))
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            w.focus(&s.focus, cx);
+                            s.navigate(Tab::Discover, cx)
+                        }))
+                        .test_support(),
+                );
             }
             if let Some(error) = &self.feed.error {
                 return empty(I::CloudOff, "无法获取谱面", error).flex_1().child(
@@ -481,7 +449,21 @@ impl Studio {
             if self.feed.loading() {
                 return loading("正在获取谱面…").flex_1();
             }
-            return empty(I::Search, "没有找到谱面", "试试别的关键词或游戏模式。").flex_1();
+            return empty(I::Search, "没有找到谱面", "试试其他关键词或游戏模式。")
+                .flex_1()
+                .when(
+                    !self.query.text.is_empty() || self.query.mode.is_some(),
+                    |r| {
+                        r.child(
+                            action("reset-query", I::RotateCcw, "清除筛选", false)
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.query.mode = None;
+                                    s.clear_search(w, cx);
+                                }))
+                                .test_support(),
+                        )
+                    },
+                );
         }
         let cols = (((width - 28.) / 255.).floor() as usize).clamp(2, 6);
         let height = (((width - 44. - (cols as f32 - 1.) * 16.) / cols as f32) * 0.397)
@@ -517,7 +499,7 @@ impl Studio {
                             .items_stretch()
                             .gap(px(16.))
                             .children(chunk.iter().enumerate().map(|(column, m)| {
-                                let card = s.card(m, height, cx);
+                                let card = s.card(m, height, cx).test_support();
                                 motion::enter(
                                     ("grid-item", m.sid as usize),
                                     card,
@@ -545,7 +527,7 @@ impl Studio {
         )
         // 列表还会额外测量一行。选用当前滚动位置附近的行，
         // 避免每次测量都访问第一行，让它的封面始终被当成刚用过的图片。
-        .with_width_from_item(Some(grid.first_item() / cols))
+        .with_width_from_item(Some((grid.first_item() / cols).min(rows - 1)))
         .size_full()
         .track_scroll(&grid.handle);
         let viewport = scroll::frame(
@@ -589,17 +571,21 @@ impl Studio {
         height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        let empty = self.maps().is_empty();
+        let show_pane = !empty || self.inspector().selected.is_some();
+        let filters = self.tab != Tab::Favorites || !empty;
         row()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .items_stretch()
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
-                    .child(self.filters(width, cx))
+                    .when(filters, |r| r.child(self.filters(width, cx)))
                     .child(self.grid(width, cx))
-                    .when(self.selecting || self.tab == Tab::Favorites, |el| {
+                    .when(self.selecting, |el| {
                         el.child(motion::enter(
                             "selection-bar",
                             self.selection_bar(cx),
@@ -608,6 +594,6 @@ impl Studio {
                         ))
                     }),
             )
-            .child(self.detail_pane(pane, height, cx))
+            .when(show_pane, |r| r.child(self.detail_pane(pane, height, cx)))
     }
 }

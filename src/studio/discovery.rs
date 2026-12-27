@@ -84,9 +84,7 @@ impl Discovery {
 impl Studio {
     pub fn maps(&self) -> &[Set] {
         if self.tab == Tab::Favorites {
-            let maps = &self.library.favorites;
-            let i = (self.fav_page * api::PAGE_SIZE).min(maps.len());
-            &maps[i..(i + api::PAGE_SIZE).min(maps.len())]
+            &self.library.favorites
         } else {
             &self.feed.items
         }
@@ -106,38 +104,34 @@ impl Studio {
         }
     }
     pub(super) fn update_favorite_selection(&mut self, cx: &mut Context<Self>) {
-        self.fav_page = self
-            .fav_page
-            .min(self.library.favorites.len().saturating_sub(1) / api::PAGE_SIZE);
         if self
             .favorites_panel
             .selected
             .as_ref()
-            .is_some_and(|selected| self.maps().iter().any(|m| m.sid == selected.sid))
+            .is_some_and(|selected| self.is_favorite(selected.sid))
         {
             return;
         }
-        if let Some(map) = self.maps().first().cloned() {
+        let first = self
+            .favorites_grid
+            .first_item()
+            .min(self.maps().len().saturating_sub(1));
+        if let Some(map) = self.maps().get(first).cloned() {
             self.select(map, cx);
         } else {
             if self.music.clip.is_some() {
                 self.music.stop();
             }
             self.favorites_panel = Inspector::default();
+            self.favorites_grid = GridScroll::default();
+            self.selecting = false;
+            self.show_options = false;
+            self.selection.clear();
         }
     }
-    pub fn turn_favorites(&mut self, next: bool, cx: &mut Context<Self>) {
-        if self.tab != Tab::Favorites {
-            return;
-        }
-        self.fav_page = if next {
-            self.fav_page + 1
-        } else {
-            self.fav_page.saturating_sub(1)
-        };
-        self.favorites_grid.top();
-        self.update_favorite_selection(cx);
-        cx.notify();
+    /// 卡片每次绘制都要判断收藏状态，避免每个可见项遍历完整收藏夹。
+    pub fn is_favorite(&self, sid: u32) -> bool {
+        self.favorite_ids.contains(&sid)
     }
     pub fn select(&mut self, map: Set, cx: &mut Context<Self>) {
         let tab = self.tab;
@@ -169,11 +163,25 @@ impl Studio {
         let fav = &mut self.library.favorites;
         if let Some(i) = fav.iter().position(|m| m.sid == map.sid) {
             fav.remove(i);
+            self.favorite_ids.remove(&map.sid);
             if self.tab == Tab::Favorites {
-                self.update_favorite_selection(cx);
+                self.selection.remove(&map.sid);
+                // 最后一张向前补位。移除中间项时，同一个位置显示后继谱面。
+                if self
+                    .favorites_panel
+                    .selected
+                    .as_ref()
+                    .is_some_and(|m| m.sid == map.sid)
+                    && let Some(next) = fav.get(i).or_else(|| fav.last()).cloned()
+                {
+                    self.select(next, cx);
+                } else {
+                    self.update_favorite_selection(cx);
+                }
             }
             self.message("已移出收藏", cx);
         } else {
+            self.favorite_ids.insert(map.sid);
             fav.insert(0, map);
             self.message("已加入本地收藏", cx);
         }
@@ -334,10 +342,35 @@ impl Studio {
         }
     }
 
+    pub fn toggle_loaded(&mut self, all: bool, cx: &mut Context<Self>) {
+        let maps = if self.tab == Tab::Favorites {
+            &self.library.favorites
+        } else {
+            &self.feed.items
+        };
+        for map in maps {
+            if all {
+                self.selection.remove(&map.sid);
+            } else {
+                self.selection.entry(map.sid).or_insert_with(|| map.clone());
+            }
+        }
+        cx.notify();
+    }
+
     pub fn select_group(&mut self, cx: &mut Context<Self>) {
         if self.tab == Tab::Favorites {
-            self.selection
-                .extend(self.library.favorites.iter().map(|m| (m.sid, m.clone())));
+            // 本地列表连续滚动，保留原来一次选择一批收藏的粒度。
+            let first = self.favorites_grid.first_item();
+            for map in self
+                .library
+                .favorites
+                .iter()
+                .skip(first)
+                .take(api::PAGE_SIZE)
+            {
+                self.selection.entry(map.sid).or_insert_with(|| map.clone());
+            }
         } else if self.feed.selecting_range.take().is_none() {
             let first = self.discover_grid.first_item();
             self.feed.selecting_range = Some(first..first + Discovery::GROUP_SIZE);
@@ -395,9 +428,6 @@ impl GridScroll {
             .borrow()
             .base_handle
             .set_offset(point(px(0.), px(-new_top * row_height)));
-    }
-    pub fn top(&self) {
-        self.handle.scroll_to_item_strict(0, ScrollStrategy::Top);
     }
 }
 
