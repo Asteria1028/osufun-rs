@@ -5660,6 +5660,7 @@ dependencies = [
  "md-5 0.10.6",
  "raw-window-handle",
  "reqwest",
+ "resvg",
  "rodio",
  "rosu-map",
  "rosu-mods",

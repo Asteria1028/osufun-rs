@@ -1,0 +1,168 @@
+//! 离屏成绩卡。只接收已加载的成绩和可选的本地图片，导出不依赖窗口大小、缩放或显卡。
+pub(crate) mod art;
+mod layout;
+
+pub use art::Cache;
+
+#[cfg(test)]
+mod tests;
+
+use crate::{performance::Analysis, profile::Play};
+use anyhow::{Context, Result, ensure};
+use image::{
+    ExtendedColorType, ImageEncoder,
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+};
+use resvg::{
+    tiny_skia::{Color, FilterQuality, Pixmap, PixmapPaint, Transform},
+    usvg,
+};
+use std::path::Path;
+
+const WIDTH: u32 = 1600;
+const HEIGHT: u32 = 900;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Template {
+    Simple,
+    #[default]
+    Detailed,
+    Fc,
+    Best,
+    Compare,
+    Daily,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Palette {
+    #[default]
+    Auto,
+    Rose,
+    Aqua,
+    Violet,
+}
+
+impl Palette {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Rose, Self::Aqua, Self::Violet];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "自动",
+            Self::Rose => "樱粉",
+            Self::Aqua => "青蓝",
+            Self::Violet => "紫罗兰",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Standard,
+    Mirrored,
+}
+
+impl Layout {
+    pub const ALL: [Self; 2] = [Self::Standard, Self::Mirrored];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "原始",
+            Self::Mirrored => "镜像",
+        }
+    }
+}
+
+impl Template {
+    pub const ALL: [Self; 6] = [
+        Self::Simple,
+        Self::Detailed,
+        Self::Fc,
+        Self::Best,
+        Self::Compare,
+        Self::Daily,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Simple => "简洁",
+            Self::Detailed => "详细",
+            Self::Fc => "满连预估",
+            Self::Best => "BP 纪念",
+            Self::Compare => "双局对比",
+            Self::Daily => "当日总结",
+        }
+    }
+}
+
+pub struct Card<'a> {
+    pub cache: Option<&'a Cache>,
+    pub template: Template,
+    pub palette: Palette,
+    pub layout: Layout,
+    pub play: &'a Play,
+    pub analysis: Option<&'a Analysis>,
+    pub username: &'a str,
+    pub avatar: Option<&'a Path>,
+    pub background: Option<&'a Path>,
+    pub anonymous: bool,
+    pub best_rank: Option<usize>,
+    pub compare: Option<&'a Play>,
+    /// 调用方按玩家及本地日期筛选的记录，可能只有当前页的部分成绩。
+    pub daily: &'a [Play],
+}
+
+/// 同一帧生成原尺寸 PNG 和半尺寸预览。第三项表示自选或本机背景实际读入成功。
+pub fn preview(card: &Card<'_>) -> Result<(Vec<u8>, image::RgbaImage, bool)> {
+    let svg = layout::compose(card)?;
+    let mut pixels = Pixmap::new(WIDTH, HEIGHT).context("无法创建成绩卡画布")?;
+    let has_background = art::background(&mut pixels, card.background, card.cache);
+    if !has_background {
+        pixels.fill(Color::from_rgba8(16, 17, 23, 255));
+    }
+    let options = art::options();
+    ensure!(
+        options.fontdb.faces().next().is_some(),
+        "未找到可用的系统字体"
+    );
+    {
+        let shade = usvg::Tree::from_str(&layout::atmosphere(card), &options)?;
+        let mut overlay = Pixmap::new(WIDTH / 4, HEIGHT / 4).context("无法创建渐变底图")?;
+        resvg::render(&shade, Transform::identity(), &mut overlay.as_mut());
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        };
+        pixels.draw_pixmap(
+            0,
+            0,
+            overlay.as_ref(),
+            &paint,
+            Transform::from_scale(4., 4.),
+            None,
+        );
+    }
+    let tree = usvg::Tree::from_str(&svg, &options).context("无法绘制成绩卡文字")?;
+    resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
+    drop(tree);
+    art::avatar(
+        &mut pixels,
+        card.avatar.filter(|_| !card.anonymous),
+        card.cache,
+    );
+    let mut png = Vec::new();
+    // 画布从不透明底色开始，只做上层叠加，预乘像素的 RGB 与编码所需值一致。
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub).write_image(
+        pixels.data(),
+        WIDTH,
+        HEIGHT,
+        ExtendedColorType::Rgba8,
+    )?;
+    let preview = art::downsample(&pixels);
+    Ok((png, preview, has_background))
+}
+
+#[cfg(test)]
+fn render(card: &Card<'_>) -> Result<Vec<u8>> {
+    Ok(preview(card)?.0)
+}
