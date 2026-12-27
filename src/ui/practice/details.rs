@@ -120,10 +120,28 @@ impl Studio {
                     .gap(px(5.))
                     .child(tag(MODES[e.mode as usize], ACCENT))
                     .when(m.key != 0, |r| {
-                        r.child(tag(format!("★ {:.2}", m.stars), stars(m.stars as f32)))
+                        let modded = e.score_key > 0 && !matches!(e.mods.as_str(), "" | "NM");
+                        r.child(
+                            tag(map_rating(m.stars, modded), stars(m.stars as f32))
+                                .id("practice-base-stars")
+                                .flex_shrink_0()
+                                .tooltip(|w, cx| {
+                                    Tooltip::new("星级、BPM 和时长取自本机原谱，未应用 Mods")
+                                        .build(w, cx)
+                                })
+                                .test_support(),
+                        )
                     })
                     .when(e.score_key > 0, |r| {
-                        r.child(tag(e.mods.clone(), LILAC).max_w(px(104.)))
+                        let mods: SharedString = e.mods.clone().into();
+                        r.child(
+                            tag(mods.clone(), LILAC)
+                                .id("practice-mods")
+                                .min_w_0()
+                                .max_w(px(104.))
+                                .tooltip(move |w, cx| Tooltip::new(mods.clone()).build(w, cx))
+                                .test_support(),
+                        )
                     })
                     .child(space())
                     .when(e.score_key > 0, |r| {
@@ -321,9 +339,12 @@ impl Studio {
                     attributes.child(stat(name, format!("{value:.1}"), INK))
                 };
             }
-            body = body
-                .child(rule())
-                .child(attributes.id("practice-attributes").test_support());
+            body = body.child(rule()).child(
+                attributes
+                    .id("practice-attributes")
+                    .tooltip(|w, cx| Tooltip::new("原谱参数，未应用 Mods").build(w, cx))
+                    .test_support(),
+            );
         } else {
             body = body.child(text("本机缺少这场游玩的原版谱面。", 12., GOLD));
         }

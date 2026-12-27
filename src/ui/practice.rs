@@ -35,6 +35,15 @@ fn tag(label: impl Into<SharedString>, color: u32) -> Div {
         .truncate()
 }
 
+/// 练习室的筛选与排序来自曲库索引。成绩附带的 Mods 不会改变原谱星级。
+fn map_rating(stars: f64, show_source: bool) -> String {
+    if !stars.is_finite() || stars <= 0. {
+        return "★ —".into();
+    }
+    let prefix = if show_source { "原谱 " } else { "" };
+    format!("{prefix}★ {stars:.2}")
+}
+
 impl Studio {
     pub(super) fn practice_page(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let p = &self.practice;

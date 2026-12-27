@@ -93,6 +93,9 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
             );
             assert!(w.find("practice-clips").visible());
             assert!(w.find("practice-clips").bounds().right() <= px(width));
+            let stars = w.find("practice-base-stars").bounds();
+            let mods = w.find("practice-mods").bounds();
+            assert!(stars.right() < mods.left() && mods.size.width > px(24.));
             w.click(("practice-choice", Menu::Result as usize), cx);
             w.click(("practice-option", WITH_CLIPS), cx);
         })

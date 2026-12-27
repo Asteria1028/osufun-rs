@@ -65,7 +65,7 @@ impl Studio {
         let badge = if map.key == 0 {
             "缺图".into()
         } else {
-            format!("★ {:.2}", map.stars)
+            map_rating(map.stars, false)
         };
         div()
             .h(px(66.))

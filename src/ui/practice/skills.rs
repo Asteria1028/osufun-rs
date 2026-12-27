@@ -72,7 +72,7 @@ fn summary(data: &Skills, account: String) -> impl IntoElement {
             row()
                 .w_full()
                 .gap(px(9.))
-                .child(tag(format!("★ {:.2}", map.stars), GOLD).flex_shrink_0())
+                .child(tag(map_rating(map.stars, false), GOLD).flex_shrink_0())
                 .child(
                     strong(format!("{}   [{}]", map.title, map.version), 17., INK)
                         .flex_1()
@@ -229,7 +229,7 @@ fn suggestion(i: usize, pick: &Pick, original: &Map, cx: &mut Context<Studio>) -
             col()
                 .flex_shrink_0()
                 .items_end()
-                .child(strong(format!("★ {:.2}", map.stars), 13.5, GOLD))
+                .child(strong(map_rating(map.stars, false), 13.5, GOLD))
                 .child(text(
                     format!("{:+.2} ★", map.stars - original.stars),
                     11.5,
