@@ -150,6 +150,18 @@ fn with_scrollbar(
 fn space() -> Div {
     div().flex_1()
 }
+
+/// 图片和覆盖它的渐变需要共用父容器的四条边。嵌套的百分比高度在
+/// 150% 缩放下会独立取整，滚动到半像素时可能多画一行未遮暗的原图。
+fn cover_image(image: std::sync::Arc<RenderImage>, top: f32, bottom: f32) -> Img {
+    img(image)
+        .absolute()
+        .inset_0()
+        .size_full()
+        .rounded_t(px(top))
+        .rounded_b(px(bottom))
+        .object_fit(ObjectFit::Cover)
+}
 fn text(value: impl Into<SharedString>, sz: f32, hex: u32) -> Div {
     div()
         .text_size(px(sz))
@@ -621,16 +633,7 @@ impl Studio {
                     .child(icon(I::Music2, 32., FAINT)),
             )
             .when_some(self.images.cover(sid, class, online), |el, p| {
-                el.child(fade(
-                    ("art", sid as usize),
-                    div().absolute().inset_0().child(
-                        img(p)
-                            .size_full()
-                            .rounded_t(px(top))
-                            .rounded_b(px(bottom))
-                            .object_fit(ObjectFit::Cover),
-                    ),
-                ))
+                el.child(fade(("art", sid as usize), cover_image(p, top, bottom)))
             })
     }
 

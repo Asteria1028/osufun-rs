@@ -250,15 +250,9 @@ impl Studio {
             .overflow_hidden()
             .relative();
         let cover = if let Some(image) = art {
-            cover.bg(rgb(CARD)).child(fade(
-                ("sleeve", image.id.0),
-                div().absolute().inset_0().child(
-                    img(image)
-                        .size_full()
-                        .rounded(px(17.))
-                        .object_fit(ObjectFit::Cover),
-                ),
-            ))
+            cover
+                .bg(rgb(CARD))
+                .child(fade(("sleeve", image.id.0), cover_image(image, 17., 17.)))
         } else {
             let (tone, accent) = palette(None);
             cover

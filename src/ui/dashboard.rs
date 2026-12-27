@@ -616,7 +616,7 @@ impl Studio {
         a: Option<&Analysis>,
         small: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> impl IntoElement + use<> {
         let b = &p.beatmap;
         let m = &p.beatmapset;
         let (letter, color) = grade(p);
@@ -683,39 +683,45 @@ impl Studio {
                     }),
             );
         let h = if small { 155. } else { 171. };
+        let local = self
+            .dashboard
+            .background
+            .as_deref()
+            .and_then(|path| self.images.local_background(path));
         div()
+            .id("score-hero")
+            .test_support()
             .relative()
             .flex_shrink_0()
             .rounded(px(15.))
             .overflow_hidden()
             .h(px(h))
-            .child(self.cover(sid, SizeClass::Detail, self.web_cover(p), 15., 15.))
-            .when_some(
-                self.dashboard
-                    .background
-                    .as_deref()
-                    .and_then(|p| self.images.local_background(p)),
-                |el, image| {
-                    el.child(
-                        img(image)
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .rounded(px(15.))
-                            .object_fit(ObjectFit::Cover),
-                    )
-                },
+            .map(|el| match local {
+                Some(image) => el.child(cover_image(image, 15., 15.)),
+                None => el.child(self.cover(sid, SizeClass::Detail, self.web_cover(p), 15., 15.)),
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(15.))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(rgba(0x0c0e1ce6), 0.),
+                        linear_color_stop(rgba(0x100e1b45), 1.),
+                    )),
             )
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                90.,
-                linear_color_stop(rgba(0x0c0e1ce6), 0.),
-                linear_color_stop(rgba(0x100e1b45), 1.),
-            )))
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                180.,
-                linear_color_stop(rgba(0x100e1b12), 0.),
-                linear_color_stop(rgba(0x10101bdc), 1.),
-            )))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(15.))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgba(0x100e1b12), 0.),
+                        linear_color_stop(rgba(0x10101bdc), 1.),
+                    )),
+            )
             .child(
                 row()
                     .relative()

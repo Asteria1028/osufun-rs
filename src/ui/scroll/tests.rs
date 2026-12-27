@@ -102,6 +102,68 @@ fn lines(n: f32) -> ScrollDelta {
 }
 
 #[gpui_kit::test]
+fn cover_and_tint_keep_the_same_edges_while_scrolling(cx: &mut TestAppContext) {
+    use gpui_kit::*;
+    use std::sync::Arc;
+    struct Banner(ScrollHandle, Arc<RenderImage>);
+    impl Render for Banner {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let art = super::super::cover_image(self.1.clone(), 15., 15.)
+                .id("artwork")
+                .test_support();
+            div()
+                .id("scores")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.0)
+                .child(
+                    div().h(px(1200.)).child(
+                        div()
+                            .h(px(171.))
+                            .relative()
+                            .rounded(px(15.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .overflow_hidden()
+                                    .child(super::super::fade("reveal", art)),
+                            )
+                            .child(div().id("tint").absolute().inset_0().test_support()),
+                    ),
+                )
+        }
+    }
+    cx.update(gpui_kit::init);
+    let scroll = ScrollHandle::new();
+    let window = cx.open_window(size(px(857.), px(480.)), |_, _| {
+        Banner(
+            scroll.clone(),
+            Arc::new(RenderImage::new(vec![::image::Frame::new(
+                ::image::RgbaImage::from_pixel(320, 80, ::image::Rgba([245, 32, 255, 255])),
+            )])),
+        )
+    });
+    cx.update_window(window.into(), |_, w, cx| {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            w.set_scale_factor(scale);
+            w.render_frame(cx);
+            for offset in [0., 1., 4., 11., 13.5, 17., 17.125, 17.5, 17.875] {
+                scroll.set_offset(point(px(0.), px(-offset)));
+                w.refresh();
+                w.render_frame(cx);
+                let art = w.find("artwork").bounds();
+                assert_eq!(art, w.find("tint").bounds(), "缩放 {scale}，滚动 {offset}");
+                assert!(art.top() <= px(0.5 - offset) && art.size.height > px(160.));
+            }
+        }
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn frame_timing_virtual_list_and_native_input(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let h = cx.open_window(size(px(800.), px(300.)), |_, _| Panes::default());

@@ -307,17 +307,7 @@ impl Studio {
                                 .collection
                                 .as_ref()
                                 .and_then(|c| self.images.jacket(c, index)),
-                            |el, art| {
-                                el.child(fade(
-                                    ("cover-in", index),
-                                    div().absolute().inset_0().child(
-                                        img(art)
-                                            .size_full()
-                                            .rounded(px(8.))
-                                            .object_fit(ObjectFit::Cover),
-                                    ),
-                                ))
-                            },
+                            |el, art| el.child(fade(("cover-in", index), cover_image(art, 8., 8.))),
                         ),
                 )
                 .child(
