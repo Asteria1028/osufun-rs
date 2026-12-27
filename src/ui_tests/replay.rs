@@ -1344,9 +1344,12 @@ fn compare_replay_drag_seek_shortcuts_and_release(cx: &mut TestAppContext) {
             w.render_frame(cx);
             let current = view.read(cx).preview.playback().unwrap().read(cx);
             let race = current.comparison.as_ref().unwrap().race().unwrap();
-            assert_eq!(race.group.len(), 2);
-            assert_eq!(race.skipped, 2);
-            let weak = Arc::downgrade(race);
+            assert_eq!(race.data.group.len(), 2);
+            assert_eq!(race.rows.len(), 2);
+            assert_ne!(race.rows[0].player, race.rows[1].player);
+            assert!(race.rows[0].result.contains(" 分"));
+            assert_eq!(race.data.skipped, 2);
+            let weak = Arc::downgrade(&race.data);
             assert!(w.find(("race-runner", 1usize)).visible());
             w.click("race-back", cx);
             w.render_frame(cx);

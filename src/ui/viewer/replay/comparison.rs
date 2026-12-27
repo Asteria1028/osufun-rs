@@ -439,7 +439,8 @@ impl Playback {
             .gap(px(5.))
             .flex_shrink_0()
             .child(icon(I::Layers, 16., BLUE))
-            .child(strong("同步对比", 15., INK))
+            .child(strong(if c.race().is_some() { "失误淘汰" } else { "同步对比" }, 15., INK))
+            .when(c.race().is_some(), |r| r.child(info_tip("race-info", "首次 Miss、滑条漏点或提前结束时隐藏对应光标。\n分数、判定和视频导出只保留本局。")))
             .child(space());
         let mut body = col()
             .flex_shrink_0()
@@ -447,38 +448,103 @@ impl Playback {
             .pl(px(12.))
             .pr(px(16.))
             .pb(px(8.));
-        if let Some(race) = c.race() {
+        if let Some(roster) = c.race() {
+            let race = &roster.data;
             let alive = race.group.iter().filter(|p| p.active(ms)).count();
-            top = top.child(
-                button("race-back")
-                    .h(px(28.))
-                    .px(px(9.))
-                    .bg(rgb(CARD))
-                    .child(text("重新选择", 12., BLUE))
-                    .on_click(cx.listener(|s, _, _, cx| s.choose_again(cx)))
-                    .test_support(),
-            );
-            body=body.child(row().child(strong("失误淘汰",16.,INK)).child(space())
-                .child(strong(format!("剩余  {alive} / {}",race.group.len()),13.,MINT)))
-                .child(text("观赏规则 · 首次 Miss、滑条漏点或提前结束时移除光标。分数和判定仍显示本局数据。",12.,MUTED))
-                .when(race.skipped>0,|r|r.child(text(format!("跳过 {} 局不匹配、重复或不可读取的录像",race.skipped),12.,GOLD)))
-                .children(race.group.iter().enumerate().map(|(i,runner)|{
-                    let on=runner.active(ms);
-                    let label=if i==0{format!("{}  ·  本局",player_label(&runner.input.player))}else{player_label(&runner.input.player)};
-                    let exit=runner.exit.map(|(t,why)|format!("{}  {why}",timestamp(t))).unwrap_or_else(||"无淘汰记录".to_owned());
-                    let when=runner.exit.and_then(|(t,_)|race.nearest(t,0.));
-                    button(("race-runner",i)).h_auto().flex_col().items_stretch().bg(rgb(CARD)).p(px(8.)).gap(px(3.))
-                        .child(row().gap(px(7.))
-                            .child(div().size(px(9.)).rounded_full().bg(rgb(runner.color)).flex_shrink_0())
-                            .child(strong(label,13.,runner.color).flex_1().min_w_0().truncate())
-                            .child(text(if on{"在场"}else{"已离场"},12.,if on{MINT}else{FAINT})))
-                        .child(row().child(text(runner.label.clone(),11.,MUTED).truncate()).child(space()).child(text(exit,11.,MUTED)))
-                        .when_some(when,|b,i|b.on_click(cx.listener(move|s,_,w,cx|{
-                            w.focus(&s.focus,cx);s.locate_difference(i,true,cx);
-                        }))).test_support()
-                }))
-                .child(text("点玩家循环回看离场片段。多人观赏仅在本窗口显示，导出时只保留本局。",11.,MUTED))
-                .child(self.replay_rates(track.data.rate_at(ms),cx))
+            top = top
+                .child(strong(
+                    format!("剩余 {alive} / {}", race.group.len()),
+                    12.,
+                    MINT,
+                ))
+                .child(
+                    button("race-back")
+                        .h(px(28.))
+                        .px(px(9.))
+                        .bg(rgb(CARD))
+                        .child(text("重新选择", 12., BLUE))
+                        .on_click(cx.listener(|s, _, _, cx| s.choose_again(cx)))
+                        .test_support(),
+                );
+            body = body
+                .when(race.skipped > 0, |r| {
+                    r.child(text(
+                        format!("已跳过 {} 局重复、不匹配或无法读取的录像", race.skipped),
+                        12.,
+                        GOLD,
+                    ))
+                })
+                .children(race.group.iter().zip(&roster.rows).enumerate().map(
+                    |(i, (runner, row_info))| {
+                        let on = runner.active(ms);
+                        let name = row_info.player.clone();
+                        let result = row_info.result.clone();
+                        button(("race-runner", i))
+                            .h_auto()
+                            .flex_col()
+                            .items_stretch()
+                            .bg(rgb(CARD))
+                            .p(px(8.))
+                            .gap(px(3.))
+                            .child(
+                                row()
+                                    .gap(px(7.))
+                                    .child(
+                                        div()
+                                            .size(px(9.))
+                                            .rounded_full()
+                                            .bg(rgb(runner.color))
+                                            .flex_shrink_0(),
+                                    )
+                                    .child(
+                                        strong(name.clone(), 13., runner.color)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        text(
+                                            if on { "在场" } else { "已离场" },
+                                            12.,
+                                            if on { MINT } else { FAINT },
+                                        )
+                                        .flex_shrink_0(),
+                                    ),
+                            )
+                            .child(
+                                row()
+                                    .gap(px(5.))
+                                    .child(
+                                        text(result.clone(), 11.5, MUTED)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate(),
+                                    )
+                                    .when(row_info.marker.is_some(), |r| {
+                                        r.child(icon(I::Repeat, 12., BLUE))
+                                    })
+                                    .child(
+                                        text(row_info.departure.clone(), 11.5, MUTED)
+                                            .flex_shrink_0(),
+                                    ),
+                            )
+                            .tooltip(move |w, cx| {
+                                Tooltip::new(format!("{name}  ·  {result}")).build(w, cx)
+                            })
+                            .when(row_info.marker.is_none(), |b| b.cursor_default())
+                            .when_some(row_info.marker, |b, i| {
+                                b.on_click(cx.listener(move |s, _, w, cx| {
+                                    w.focus(&s.focus, cx);
+                                    s.locate_difference(i, true, cx);
+                                }))
+                            })
+                            .test_support()
+                    },
+                ))
+                .when(!race.moments.is_empty(), |b| {
+                    b.child(text("点击带循环标记的玩家，回看离场片段", 11.5, MUTED))
+                })
+                .child(self.replay_rates(track.data.rate_at(ms), cx))
                 .child(self.replay_loop(cx));
         } else if c.companion().is_some() || c.lanes().is_some() {
             if c.selected_range().is_some() {

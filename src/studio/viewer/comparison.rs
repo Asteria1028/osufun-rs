@@ -1,5 +1,6 @@
 //! 两次游玩共用主局的播放器和谱面时间。副局只加载输入、判定与计分，
 //! 不启动音频、视频或故事板。关闭面板、切换录像和拖入新文件都会使旧请求失效。
+mod roster;
 use super::{Playback, replay::read_recording};
 use crate::playfield::Spectators;
 use crate::preview::recording::judgement::segment::Segment;
@@ -15,6 +16,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use gpui_kit::{Context, PathPromptOptions, ScrollHandle};
+pub(crate) use roster::Roster;
 use std::{
     path::PathBuf,
     sync::{
@@ -44,7 +46,7 @@ impl Input {
 enum Loaded {
     Standard(Box<Companion>),
     Lanes(Box<Pair>),
-    Race(Arc<Match>),
+    Race(Roster),
 }
 
 /// 两类回放都以谱面时间缓存 A/B。即使某段在对照局里没有记录，
@@ -141,7 +143,7 @@ impl Session {
         }
     }
 
-    pub fn race(&self) -> Option<&Arc<Match>> {
+    pub fn race(&self) -> Option<&Roster> {
         if let Loaded::Race(c) = self.loaded.as_ref()? {
             Some(c)
         } else {
@@ -163,7 +165,7 @@ impl Session {
 
     pub fn spectators(&self) -> Option<Spectators> {
         self.race()
-            .map(|r| Spectators::Group(r.clone()))
+            .map(|r| Spectators::Group(r.data.clone()))
             .or_else(|| self.ghost().map(Spectators::Duel))
     }
 
@@ -171,7 +173,7 @@ impl Session {
         match &self.loaded {
             Some(Loaded::Standard(c)) => c.markers.clone(),
             Some(Loaded::Lanes(c)) => c.markers.clone(),
-            Some(Loaded::Race(r)) => r.markers.clone(),
+            Some(Loaded::Race(r)) => r.data.markers.clone(),
             None => Arc::default(),
         }
     }
@@ -180,7 +182,7 @@ impl Session {
         match self.loaded.as_ref()? {
             Loaded::Standard(c) => c.nearest(ms, radius),
             Loaded::Lanes(c) => c.nearest(ms, radius),
-            Loaded::Race(r) => r.nearest(ms, radius),
+            Loaded::Race(r) => r.data.nearest(ms, radius),
         }
     }
 
@@ -188,7 +190,7 @@ impl Session {
         match self.loaded.as_ref()? {
             Loaded::Standard(c) => Some(c.differences.get(i)?.ms),
             Loaded::Lanes(c) => Some(c.differences.get(i)?.ms),
-            Loaded::Race(r) => r.moments.get(i).copied(),
+            Loaded::Race(r) => r.data.moments.get(i).copied(),
         }
     }
 
@@ -203,7 +205,7 @@ impl Session {
             .or_else(|| match self.loaded.as_ref()? {
                 Loaded::Standard(c) => c.differences.partition_point(|d| d.ms <= ms).checked_sub(1),
                 Loaded::Lanes(c) => c.differences.partition_point(|d| d.ms <= ms).checked_sub(1),
-                Loaded::Race(r) => r.moments.partition_point(|&t| t <= ms).checked_sub(1),
+                Loaded::Race(r) => r.data.moments.partition_point(|&t| t <= ms).checked_sub(1),
             })
     }
 }
@@ -494,7 +496,7 @@ impl Playback {
         };
         let ms = self.player.position();
         let at = match &c.loaded {
-            Some(Loaded::Race(r)) => r.adjacent(ms, forward),
+            Some(Loaded::Race(r)) => r.data.adjacent(ms, forward),
             Some(Loaded::Standard(other)) => other.adjacent(ms, c.selected_at(ms), forward),
             Some(Loaded::Lanes(other)) => other.adjacent(ms, c.selected_at(ms), forward),
             None => None,
@@ -620,7 +622,7 @@ impl Playback {
                 c.pending_group.clear();
                 match group {
                     Ok(race) => {
-                        c.loaded = Some(Loaded::Race(Arc::new(race)));
+                        c.loaded = Some(Loaded::Race(Roster::new(race)));
                         v.player.clear_loop();
                         if v.player.playing {
                             v.player.toggle_play()
