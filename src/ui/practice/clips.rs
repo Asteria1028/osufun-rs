@@ -2,11 +2,6 @@
 use super::*;
 use crate::{lazer::practice::clips::Row, studio::practice::clips::Manager};
 
-fn stamp(ms: f32) -> String {
-    let ms = ms.round() as u32;
-    format!("{}.{:03}", timer(ms / 1000), ms % 1000)
-}
-
 impl Studio {
     pub(super) fn manage_clips_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         button("practice-manage-clips")
@@ -181,7 +176,7 @@ fn clip_row(panel: &Manager, item: &Row, i: usize, cx: &Context<Studio>) -> AnyE
                 .flex_shrink_0()
                 .gap(px(3.))
                 .child(strong(
-                    format!("{} – {}", stamp(clip.start), stamp(clip.end)),
+                    format!("{} – {}", timestamp(clip.start), timestamp(clip.end)),
                     13.,
                     INK,
                 ))

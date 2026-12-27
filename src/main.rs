@@ -11,6 +11,7 @@ mod batch;
 mod beatmap;
 mod cache;
 mod diagnostics;
+mod display;
 mod download;
 mod lazer;
 mod lyrics;

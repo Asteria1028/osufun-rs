@@ -14,11 +14,6 @@ use crate::{
 };
 use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
-fn time(ms: f32) -> String {
-    let t = ms.round() as u32;
-    format!("{}:{:02}.{:03}", t / 60000, t % 60000 / 1000, t % 1000)
-}
-
 fn group(title: impl Into<SharedString>) -> Div {
     col()
         .flex_shrink_0()

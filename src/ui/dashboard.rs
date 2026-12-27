@@ -11,17 +11,6 @@ use crate::{
     profile::{Overview, Play, Source},
 };
 
-fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut s = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i != 0 && (digits.len() - i).is_multiple_of(3) {
-            s.push(',')
-        }
-        s.push(c);
-    }
-    s
-}
 fn grade(play: &Play) -> (&'static str, u32) {
     grade_style(if play.passed { &play.rank } else { "F" })
 }

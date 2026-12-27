@@ -1,4 +1,5 @@
 use super::{Card, Layout, Palette, Play, Template, WIDTH, art::AVATAR};
+use crate::display::grouped;
 use anyhow::{Context, Result, ensure};
 use std::fmt::Write;
 
@@ -120,18 +121,6 @@ fn acc(p: &Play) -> String {
     } else {
         "—".into()
     }
-}
-
-fn grouped(n: u64) -> String {
-    let num = n.to_string();
-    let mut out = String::with_capacity(26);
-    for (i, c) in num.chars().enumerate() {
-        if i > 0 && (num.len() - i).is_multiple_of(3) {
-            out.push(',')
-        }
-        out.push(c);
-    }
-    out
 }
 
 fn mode(p: &Play) -> &'static str {

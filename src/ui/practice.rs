@@ -10,6 +10,7 @@ mod results;
 mod skills;
 mod stats;
 use crate::{
+    display::grouped as number,
     lazer::practice::{
         compare::Attempt,
         query::{self, Entry, Page},
@@ -17,20 +18,6 @@ use crate::{
     studio::{ReplayStart, practice::Menu},
 };
 use std::ops::Range;
-
-const MODES: [&str; 4] = ["osu!", "taiko", "catch", "mania"];
-
-fn number(n: u64) -> String {
-    let s = n.to_string();
-    let mut output = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            output.push(',');
-        }
-        output.push(c);
-    }
-    output
-}
 
 fn stat(label: &str, value: impl Into<SharedString>, color: u32) -> Div {
     col()

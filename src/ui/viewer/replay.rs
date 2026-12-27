@@ -15,11 +15,6 @@ use crate::{
 };
 use std::sync::Arc;
 
-fn timestamp(ms: f32) -> String {
-    let ticks = ms.round() as u32;
-    format!("{}.{:03}", timer(ticks / 1000), ticks % 1000)
-}
-
 impl Playback {
     fn replay_key_available(&self, key: &str, cx: &App) -> bool {
         // 自定义的预览快捷键优先，避免给同一个按键显示两种用途。

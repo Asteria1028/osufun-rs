@@ -196,7 +196,7 @@ fn map_details(c: &mut Canvas, card: &Card<'_>) {
         }
     };
     let length = if seconds > 0 && rate.is_finite() && rate > 0. {
-        format!("{}:{:02}", seconds / 60, seconds % 60)
+        crate::display::timer(seconds)
     } else {
         "—".into()
     };

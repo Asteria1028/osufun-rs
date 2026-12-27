@@ -28,7 +28,7 @@ impl Studio {
                 )
                 .child(text(h.note.clone(), 12., MUTED))
                 .child(text(
-                    format!("{}  –  {}", time(clip.start), time(clip.end)),
+                    format!("{}  –  {}", timestamp(clip.start), timestamp(clip.end)),
                     11.,
                     FAINT,
                 ))
@@ -221,7 +221,7 @@ impl Studio {
                         .px(px(5.))
                         .bg(rgb(CARD))
                         .child(text(
-                            format!("{}  {}", if left { "起点" } else { "终点" }, time(ms)),
+                            format!("{}  {}", if left { "起点" } else { "终点" }, timestamp(ms)),
                             12.,
                             if left { MINT } else { GOLD },
                         ))
@@ -276,7 +276,7 @@ impl Studio {
                         )
                     })
                     .when(w >= 420. || full || ab || e.ab.is_none(), |r| {
-                        r.child(text(time(e.playhead), 12., MUTED))
+                        r.child(text(timestamp(e.playhead), 12., MUTED))
                     })
                     .child(space())
                     .child(strong(format!("{:.2} 秒", e.length()), 13., MINT)),

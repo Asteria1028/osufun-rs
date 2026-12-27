@@ -23,6 +23,7 @@ mod viewer;
 
 use crate::{
     api::{self, MODES, Set},
+    display::{grouped, timer, timestamp},
     download::{Package, Status},
     studio::{SizeClass, Studio, Tab},
 };
@@ -207,9 +208,6 @@ fn rule() -> Div {
 }
 fn divider() -> Div {
     div().h(px(19.)).w(px(1.)).bg(rgb(LINE)).flex_shrink_0()
-}
-fn timer(s: u32) -> String {
-    format!("{}:{:02}", s / 60, s % 60)
 }
 fn count(n: u64) -> String {
     if n >= 1_000_000 {
