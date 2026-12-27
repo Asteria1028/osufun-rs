@@ -83,6 +83,8 @@ fn scorecard_editor_isolated_export_and_release(cx: &mut TestAppContext) {
         Root::new(content, w, cx)
     });
     let view = view.unwrap();
+    // GPUI 默认测试屏为 2×。先在 1× 小窗验证缩略图，后面单独覆盖高 DPI。
+    cx.simulate_window_scale_factor_change(handle.into(), 1.);
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         w.click("open-card", cx);
@@ -137,6 +139,63 @@ fn scorecard_editor_isolated_export_and_release(cx: &mut TestAppContext) {
         w.render_frame(cx);
         assert!(enlarged.upgrade().is_none());
         assert!(view.read(cx).cards.as_ref().unwrap().view == CardView::Edit);
+    })
+    .unwrap();
+    let original_png = cx.update(|cx| {
+        let output = view
+            .read(cx)
+            .cards
+            .as_ref()
+            .unwrap()
+            .output
+            .as_ref()
+            .unwrap();
+        std::sync::Arc::downgrade(&output.png)
+    });
+    // 同一个编辑器跨大窗口和高 DPI 屏幕，图片应按需升级，缩回后不再持有原尺寸纹理。
+    for (width, height, dpi) in [(1420., 908., 1.), (930., 600., 2.)] {
+        cx.simulate_window_resize(handle.into(), size(px(width), px(height)));
+        cx.simulate_window_scale_factor_change(handle.into(), dpi);
+        cx.update_window(handle.into(), |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        wait_render(cx, &view, true);
+        let texture = cx
+            .update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                let c = view.read(cx).cards.as_ref().unwrap();
+                assert!(c.view == CardView::Edit);
+                assert!(std::sync::Arc::ptr_eq(
+                    &c.output.as_ref().unwrap().png,
+                    &original_png.upgrade().unwrap()
+                ));
+                let img = c.preview().unwrap();
+                assert_eq!(img.size(0).width.0, 1600);
+                std::sync::Arc::downgrade(img)
+            })
+            .unwrap();
+        cx.simulate_window_resize(handle.into(), size(px(930.), px(600.)));
+        cx.simulate_window_scale_factor_change(handle.into(), 1.);
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.render_frame(cx);
+            assert!(texture.upgrade().is_none());
+            assert_eq!(
+                view.read(cx)
+                    .cards
+                    .as_ref()
+                    .unwrap()
+                    .preview()
+                    .unwrap()
+                    .size(0)
+                    .width
+                    .0,
+                800
+            );
+        })
+        .unwrap();
+    }
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
         w.click(("card-color", 2usize), cx);
         let c = view.read(cx).cards.as_ref().unwrap();
         assert!(c.preview().is_some() && !c.ready() && c.output.is_none());

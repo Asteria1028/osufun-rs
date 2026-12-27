@@ -225,7 +225,7 @@ pub(super) fn background(pixmap: &mut Pixmap, path: Option<&Path>, cache: Option
 
 // 一行预览像素对应两行原图，按 2×2 求平均。无需复制整张画布或重新解码 PNG。
 pub(super) fn downsample(pixels: &Pixmap) -> RgbaImage {
-    let mut image = RgbaImage::new(WIDTH / 2, HEIGHT / 2);
+    let mut image = RgbaImage::new(super::PREVIEW_WIDTH, HEIGHT / 2);
     let stride = WIDTH as usize * 4;
     for (rows, output) in pixels.data().chunks_exact(stride * 2).zip(image.rows_mut()) {
         let (a, b) = rows.split_at(stride);

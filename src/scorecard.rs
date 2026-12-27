@@ -21,6 +21,7 @@ use std::path::Path;
 
 const WIDTH: u32 = 1600;
 const HEIGHT: u32 = 900;
+pub(crate) const PREVIEW_WIDTH: u32 = WIDTH / 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Template {
@@ -114,8 +115,15 @@ pub struct Card<'a> {
     pub daily: &'a [Play],
 }
 
-/// 同一帧生成原尺寸 PNG 和半尺寸预览。第三项表示自选或本机背景实际读入成功。
-pub fn preview(card: &Card<'_>) -> Result<(Vec<u8>, image::RgbaImage, bool)> {
+pub struct Rendered {
+    pub png: Vec<u8>,
+    pub thumbnail: image::RgbaImage,
+    pub original: Option<image::RgbaImage>,
+    pub has_background: bool,
+}
+
+/// 缩略图用于小窗口和转场。大画布直接接管原始像素，避免每次修改都重新解码 PNG。
+pub fn preview(card: &Card<'_>, full_size: bool) -> Result<Rendered> {
     let mut pixels = Pixmap::new(WIDTH, HEIGHT).context("无法创建成绩卡画布")?;
     let has_background = art::background(&mut pixels, card.background, card.cache);
     let svg = layout::compose(card, has_background)?;
@@ -160,11 +168,24 @@ pub fn preview(card: &Card<'_>) -> Result<(Vec<u8>, image::RgbaImage, bool)> {
         HEIGHT,
         ExtendedColorType::Rgba8,
     )?;
-    let preview = art::downsample(&pixels);
-    Ok((png, preview, has_background))
+    let thumbnail = art::downsample(&pixels);
+    let original = if full_size {
+        Some(
+            image::RgbaImage::from_raw(WIDTH, HEIGHT, pixels.take())
+                .context("成绩卡像素尺寸不匹配")?,
+        )
+    } else {
+        None
+    };
+    Ok(Rendered {
+        png,
+        thumbnail,
+        original,
+        has_background,
+    })
 }
 
 #[cfg(test)]
 fn render(card: &Card<'_>) -> Result<Vec<u8>> {
-    Ok(preview(card)?.0)
+    Ok(preview(card, false)?.png)
 }

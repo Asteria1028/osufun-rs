@@ -1,4 +1,4 @@
-//! 成绩卡工作区。画布和设置分开布局，放大预览时继续使用同一张纹理。
+//! 成绩卡工作区。布局和图片清晰度使用同一套宽高约束，缩放比例按当前窗口取值。
 //! 只将导出动作绑定到渲染完成的版本，调整选项不会让过期结果写入剪贴板。
 use super::*;
 use crate::{
@@ -65,11 +65,25 @@ fn toolbar(c: &Editor, cx: &mut Context<Studio>) -> Div {
         )
 }
 
-fn preview(c: &Editor, width: f32, height: f32, cx: &mut Context<Studio>) -> Div {
+fn panel_width(width: f32) -> f32 {
+    if width < 960. { 278. } else { 312. }
+}
+
+fn canvas_width(width: f32, height: f32, zoom: bool) -> f32 {
+    // 扣除应用和编辑器标题栏、选项栏与内边距，以较短一边限制 16:9 画布。
+    let available_w = width
+        - 32.
+        - if zoom {
+            4.
+        } else {
+            panel_width(width) + 14. + 30.
+        };
+    let available_h = height - 138. - if zoom { 4. } else { 68. };
+    available_w.min(available_h * 16. / 9.).max(1.)
+}
+
+fn preview(c: &Editor, w: f32, cx: &mut Context<Studio>) -> Div {
     let zoom = c.view == CardView::Preview;
-    let w = (width - if zoom { 4. } else { 30. })
-        .min((height - if zoom { 4. } else { 68. }).max(1.) * 16. / 9.)
-        .max(1.);
     let frame = if let Some(image) = c.preview() {
         div()
             .id("card-preview")
@@ -236,6 +250,16 @@ fn compare_list(s: &Studio, c: &Editor, cx: &mut Context<Studio>) -> Div {
 }
 
 impl Studio {
+    pub(super) fn editor_pixels(&self, window: &Window) -> f32 {
+        let viewport = window.viewport_size();
+        let width = f32::from(viewport.width);
+        canvas_width(
+            width - self.nav_width(width),
+            f32::from(viewport.height),
+            false,
+        ) * window.scale_factor()
+    }
+
     pub(super) fn card_page(
         &self,
         c: &Editor,
@@ -243,11 +267,9 @@ impl Studio {
         height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let panel_width = if width < 960. { 278. } else { 312. };
+        let panel_width = panel_width(width);
         let zoom = c.view == CardView::Preview;
-        // 预留标题栏、编辑器工具栏以及内边距，让 16:9 画布同时受宽高约束。
-        let available = width - 32. - if zoom { 0. } else { panel_width + 14. };
-        let stage = preview(c, available, height - 138., cx);
+        let stage = preview(c, canvas_width(width, height, zoom), cx);
         col()
             .flex_1()
             .min_w_0()

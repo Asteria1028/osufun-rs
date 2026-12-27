@@ -225,7 +225,7 @@ impl Studio {
                                     })
                                     .on_click(cx.listener(|s, _, w, cx| {
                                         w.focus(&s.focus, cx);
-                                        s.open_cards(cx);
+                                        s.open_cards(s.editor_pixels(w), cx);
                                     }))
                                     .test_support(),
                             )

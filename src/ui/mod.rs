@@ -351,6 +351,9 @@ impl Render for Studio {
         let width = viewport - rail;
         let height = f32::from(window.viewport_size().height);
         self.sync_music_controls(window, animate, cx);
+        if self.cards.is_some() {
+            self.resize_card(self.editor_pixels(window), cx);
+        }
         let body = self.active_page(width, height, window, cx);
         col()
             .size_full()
