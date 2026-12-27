@@ -95,6 +95,10 @@ internal static class Program
     {
         if (input.TryGetProperty("timeline", out _))
             return ReplayScore.Run(directory, input);
+        if (input.TryGetProperty("mania", out _))
+            return ManiaReplayScore.Run(directory, input);
+        if (input.TryGetProperty("other", out _))
+            return OtherReplayScore.Run(directory,input);
         if (input.TryGetProperty("modes", out var modes))
             return Stars(directory, modes, input.GetProperty("mods"));
         var ruleset = CreateRuleset(input.GetProperty("ruleset_id").GetInt32());

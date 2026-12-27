@@ -29,6 +29,7 @@ internal static class ReplayScore
         var mods = Program.DecodeMods(ruleset, settings.RootElement);
         if (mods.Any(m => m is UnknownMod))
             throw new InvalidDataException("Unsupported mod");
+        bool strict = mods.Any(m => m.Acronym == "ST");
 
         var working = new FlatWorkingBeatmap(Path.Combine(directory, "beatmap.osu"));
         var beatmap = working.GetPlayableBeatmap(ruleset.RulesetInfo, mods);
@@ -67,6 +68,8 @@ internal static class ReplayScore
                 Part.Spinner when parent is Spinner => parent,
                 Part.Slider when parent is Slider { ClassicSliderBehaviour: true } => parent,
                 Part.Spin when parent is Spinner => parent.NestedHitObjects[nested[index]++],
+                // ST 断跟时尾判可早于折返与刻度。直接取尾部，不占用下一个刻度的序号。
+                Part.Tail when strict && parent is Slider slider => slider.TailCircle,
                 Part.Head or Part.Tick or Part.Repeat or Part.Tail when parent is Slider =>
                     parent.NestedHitObjects[nested[index]++],
                 _ => throw new InvalidDataException("Incompatible replay object")

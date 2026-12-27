@@ -49,6 +49,8 @@ fn main() {
         println!("cargo:rerun-if-env-changed=OSUFUN_REQUIRE_ADAPTERS");
         let required = std::env::var_os("OSUFUN_REQUIRE_ADAPTERS").is_some();
         println!("cargo:rerun-if-changed=tools/LazerPerformance/ReplayScore.cs");
+        println!("cargo:rerun-if-changed=tools/LazerPerformance/ManiaReplayScore.cs");
+        println!("cargo:rerun-if-changed=tools/LazerPerformance/OtherReplayScore.cs");
         if !build_adapter("LazerLibrary", "lazer_library", root.as_deref()) {
             assert!(!required, "Release requires the lazer library adapter");
             println!(
