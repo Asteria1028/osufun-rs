@@ -579,7 +579,7 @@ fn compare_parts(
 }
 
 #[test]
-#[ignore = "只读指定的 .osr 样本，或显式启用的本机标准模式录像。每局启动临时的无界面官方回放"]
+#[ignore = "只读指定的 .osr 样本，或显式启用的本机原生录像。每局启动临时的无界面官方回放"]
 fn local_replay_check_frames() -> Result<()> {
     let flag = AtomicBool::new(false);
     let mut summary = Summary::default();
@@ -594,8 +594,8 @@ fn local_replay_check_frames() -> Result<()> {
         folder.is_some() || std::env::var_os("OSUFUN_FIXTURE_LOCAL").is_some(),
         "请指定样本目录或显式选择本机曲库"
     );
-    let host = Host::build()?;
     if let Some(folder) = folder {
+        let host = Host::build()?;
         for path in fixtures::files(Path::new(&folder))? {
             let osr = fixtures::read_bytes(&path)?;
             let r = read_replay(&osr, &flag)?;
@@ -611,7 +611,31 @@ fn local_replay_check_frames() -> Result<()> {
     } else {
         let root = crate::lazer::Location::default().resolve()?;
         let failed_only = std::env::var("OSUFUN_CHECK_FAILED_ONLY").as_deref() == Ok("1");
-        for p in crate::lazer::scores::regression_candidates::<1000>(&root)? {
+        let mode = std::env::var("OSUFUN_CHECK_MODE")
+            .ok()
+            .map(|v| v.parse::<u8>())
+            .transpose()?
+            .unwrap_or(0);
+        let candidates = crate::lazer::scores::mode_candidates::<1000>(&root, mode)?;
+        let available = candidates.iter().filter(|p| {
+            p.local
+                .as_ref()
+                .is_some_and(|s| !s.legacy && s.has_replay())
+        });
+        let count = available.clone().count();
+        let adaptive = available
+            .filter(|p| p.mods.iter().any(|m| m["acronym"] == "AS"))
+            .count();
+        println!(
+            "模式 {mode}，最近 {} 局中有本机原生回放 {count} 局，含 AS {adaptive} 局",
+            candidates.len()
+        );
+        if count == 0 {
+            println!("跳过该模式，没有可读的原生回放");
+            return Ok(());
+        }
+        let host = Host::build()?;
+        for p in candidates {
             if failed_only && p.passed {
                 continue;
             }
@@ -625,6 +649,7 @@ fn local_replay_check_frames() -> Result<()> {
                 continue;
             };
             if r.is_lazer
+                && r.mode == mode
                 && let Ok(raw) = local.bytes()
             {
                 summary.check(&host, &osr, &raw, r);

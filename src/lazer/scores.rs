@@ -311,9 +311,16 @@ fn load<const ROWS: usize>(
 /// 离线回归只读成绩关联，不额外加载数百张谱面的展示元数据。正常界面仍只取最近 100 条。
 #[cfg(test)]
 pub(crate) fn regression_candidates<const ROWS: usize>(root: &Path) -> Result<Vec<Play>> {
+    mode_candidates::<ROWS>(root, 0)
+}
+
+#[cfg(test)]
+pub(crate) fn mode_candidates<const ROWS: usize>(root: &Path, mode: u8) -> Result<Vec<Play>> {
+    ensure!(mode <= 3, "未知玩法");
     snapshot(root, |file, header| {
-        let (_, scores) = load::<ROWS>(file, header, root, "", 0, None, &AtomicBool::new(false))?
-            .context("没有可复核的成绩")?;
+        let (_, scores) =
+            load::<ROWS>(file, header, root, "", mode, None, &AtomicBool::new(false))?
+                .context("没有可复核的成绩")?;
         Ok(scores)
     })
 }
