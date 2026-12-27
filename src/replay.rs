@@ -1,4 +1,4 @@
-//! osu!standard 回放只读时间轴。输入帧、谱面物件和播放器共用谱面毫秒。
+//! 录像只读时间轴。输入帧、谱面物件和播放器共用谱面毫秒。
 //! 原局时钟负责画面推进和真实时间换算，观看时慢放不改变统计。
 
 mod decode;
@@ -7,23 +7,52 @@ mod rate;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub use tests::{test_modded_osr, test_osr};
+pub(crate) use tests::{
+    test_frames_osr, test_modded_frames, test_modded_osr, test_osr, test_stable_spinner,
+};
+#[cfg(all(test, feature = "ui-tests"))]
+pub(crate) use tests::{
+    test_health_osr, test_input_osr, test_mania_regrab, test_mania_rounded_releases,
+};
 
 use anyhow::Result;
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 
 pub const MAX_REPLAY_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MOD_REBALANCE: i32 = 30_000_017;
+/// ManiaRuleset 最多双舞台，每个舞台 10 键。所有合法按键掩码均能在 f32 中精确表示。
+pub(crate) const MAX_COLUMNS: usize = 20;
+
+/// 谱面的精确门槛是 f64，播放器按 f32 毫秒查询。向前取最近可用时刻，
+/// 使播放头满足 t >= 门槛才触发，不把整数毫秒之后的事件舍入到该整数上。
+pub(crate) fn first_time_at_or_after(ms: f64) -> f32 {
+    let t = ms as f32;
+    if f64::from(t) < ms { t.next_up() } else { t }
+}
 
 #[derive(Debug)]
 pub struct Replay {
+    /// 录像自身的玩法。转谱时它和原始 .osu 文件的模式不同。
+    pub(crate) mode: u8,
+    /// 匹配本机 .osr 的内容标识，列出同图候选时无须逐一解压。
+    pub(crate) file_hash: [u8; 32],
     pub beatmap_md5: String,
     pub player: String,
     pub version: i32,
+    rebalanced_client: bool,
+    /// 原生标准模式、太鼓和 mania 在 2025 年 7 月前使用连续命中窗口。
+    pub(crate) original_hit_windows: bool,
+    /// 此原生回放早于判定额外录帧机制。
+    pub(crate) sparse_judgements: bool,
+    /// 原生 ST 早期把滑条尾当作独立的 300 / Miss。
+    pub(crate) graded_strict_tails: bool,
     pub is_lazer: bool,
     pub max_combo: u32,
     /// 只用来核对重演结果，不能根据总数反推某次点击是否命中。
     pub(crate) recorded: crate::profile::Judgments,
+    /// 旧头部没有分开记录接水果的香蕉等奖励。缺少扩展区时不能把缺失当成零。
+    pub(crate) has_statistics: bool,
     health: Vec<(f32, f32)>,
     pub score: u64,
     pub mods: Vec<Value>,
@@ -41,7 +70,7 @@ pub(crate) struct Frame {
     pub x: f32,
     pub y: f32,
     pub buttons: u8,
-    raw_actions: u8,
+    pub(crate) raw_actions: u8,
 }
 
 impl Frame {
@@ -82,13 +111,28 @@ pub struct Sample {
 }
 
 impl Replay {
+    /// 有些线上录像的容器版本仍是 30000016，实际录制客户端已经启用新版倍率。
+    /// 只修正这一处已知冲突。物件规则、文件解析与日志仍保留原始版本。
+    pub(crate) fn multiplier_version(&self) -> i32 {
+        if self.version == MOD_REBALANCE - 1 && self.rebalanced_client {
+            MOD_REBALANCE
+        } else {
+            self.version
+        }
+    }
+
     #[cfg(test)]
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Self::parse_with_cancel(bytes, &AtomicBool::new(false))
     }
 
     pub fn parse_with_cancel(bytes: &[u8], cancel: &AtomicBool) -> Result<Self> {
-        decode::parse(bytes, cancel)
+        // 判定重演、双局比较等入口只允许标准模式，其他模式有独立的操作分析。
+        decode::parse(bytes, 0, cancel)
+    }
+
+    pub(crate) fn for_mode(bytes: &[u8], mode: u8, cancel: &AtomicBool) -> Result<Self> {
+        decode::parse(bytes, mode, cancel)
     }
 
     pub fn frame_count(&self) -> usize {
