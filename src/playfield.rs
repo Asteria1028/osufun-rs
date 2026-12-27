@@ -126,25 +126,17 @@ fn scene(
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
-            // 布局完成后才知道画布的实际大小。取较小的缩放比例保持纵横比，
-            // 以画布中心为原点定位物件，调整窗口尺寸时无需重新解析谱面。
             let skin = recording.as_ref().and_then(|r| r.skin.as_deref());
-            let stage = if chart.mode == 0 && recording.as_ref().is_some_and(|r| r.hud) {
-                skin.and_then(|s| s.framed_field(bounds)).unwrap_or(bounds)
-            } else {
-                bounds
-            };
-            let scale =
-                (f32::from(stage.size.width) / 640.).min(f32::from(stage.size.height) / 480.);
-            if scale <= 0. {
+            let hud_skin =
+                skin.filter(|_| chart.mode == 0 && recording.as_ref().is_some_and(|r| r.hud));
+            let Some(field) = FieldTransform::new(bounds, hud_skin) else {
                 return;
-            }
+            };
             let mut painter = Painter {
                 win: window,
                 cx,
-                center: stage.center(),
+                field,
                 bounds,
-                scale,
                 ms,
                 mods,
                 recording: recording.as_ref(),
@@ -161,12 +153,36 @@ fn scene(
     .size_full()
 }
 
+/// 物件、光标和复盘标记共用同一坐标系。整屏皮肤会改变游戏区的中心和尺寸，
+/// 需在布局完成后用本帧的画布计算，不能缓存窗口缩放前的坐标。
+#[derive(Clone, Copy)]
+pub(crate) struct FieldTransform {
+    center: Point<Pixels>,
+    pub(crate) scale: f32,
+}
+
+impl FieldTransform {
+    pub(crate) fn new(bounds: Bounds<Pixels>, hud_skin: Option<&Skin>) -> Option<Self> {
+        let stage = hud_skin
+            .and_then(|skin| skin.framed_field(bounds))
+            .unwrap_or(bounds);
+        let scale = (f32::from(stage.size.width) / 640.).min(f32::from(stage.size.height) / 480.);
+        (scale.is_finite() && scale > 0.).then_some(Self {
+            center: stage.center(),
+            scale,
+        })
+    }
+
+    pub(crate) fn point(self, p: P) -> Point<Pixels> {
+        self.center + point(px((p.0 - 256.) * self.scale), px((p.1 - 192.) * self.scale))
+    }
+}
+
 struct Painter<'a> {
     win: &'a mut Window,
     cx: &'a mut App,
-    center: Point<Pixels>,
+    field: FieldTransform,
     bounds: Bounds<Pixels>,
-    scale: f32,
     ms: f32,
     mods: Mods,
     recording: Option<&'a Recording>,
@@ -252,17 +268,17 @@ fn combo_burst(chart: &Chart, judgements: &Judgements, event: &Event) -> Option<
 }
 
 impl Painter<'_> {
-    fn point(&self, p: P) -> Point<Pixels> {
-        self.center + point(px((p.0 - 256.) * self.scale), px((p.1 - 192.) * self.scale))
-    }
     fn rect(&mut self, p: P, w: f32, h: f32, r: f32, fill: Hsla) {
         if w <= 0. || h <= 0. {
             return;
         }
-        let bounds = Bounds::new(self.point(p), size(px(w * self.scale), px(h * self.scale)));
+        let bounds = Bounds::new(
+            self.field.point(p),
+            size(px(w * self.field.scale), px(h * self.field.scale)),
+        );
         self.win.paint_quad(quad(
             bounds,
-            px(r * self.scale),
+            px(r * self.field.scale),
             fill,
             px(0.),
             transparent_black(),
@@ -270,13 +286,16 @@ impl Painter<'_> {
         ));
     }
     fn circle(&mut self, p: P, r: f32, fill: Hsla, line: f32, stroke: Hsla) {
-        let rad = px(r * self.scale);
-        let bounds = Bounds::new(self.point(P(p.0 - r, p.1 - r)), size(rad * 2., rad * 2.));
+        let rad = px(r * self.field.scale);
+        let bounds = Bounds::new(
+            self.field.point(P(p.0 - r, p.1 - r)),
+            size(rad * 2., rad * 2.),
+        );
         self.win.paint_quad(quad(
             bounds,
             rad,
             fill,
-            px(line * self.scale),
+            px(line * self.field.scale),
             stroke,
             BorderStyle::default(),
         ));
@@ -299,12 +318,12 @@ impl Painter<'_> {
             strikethrough: None,
             background_color: None,
         };
-        let height = px(sz * self.scale);
+        let height = px(sz * self.field.scale);
         let line = self
             .win
             .text_system()
             .shape_line(text.into(), height, &[run], None);
-        let origin = self.point(p) - point(line.width() / 2., height / 2.);
+        let origin = self.field.point(p) - point(line.width() / 2., height / 2.);
         let _ = line.paint(origin, height, TextAlign::Left, None, self.win, self.cx);
     }
 
@@ -314,7 +333,7 @@ impl Painter<'_> {
         let Some(frame) = skin.frame(name, ms) else {
             return false;
         };
-        let center = self.point(pos);
+        let center = self.field.point(pos);
         let style = SpriteStyle {
             guard_edges: matches!(
                 name,
@@ -322,7 +341,7 @@ impl Painter<'_> {
             ),
             ..style
         };
-        skin.paint(self.win, frame, center, scale * self.scale, style)
+        skin.paint(self.win, frame, center, scale * self.field.scale, style)
     }
 
     fn digits(&mut self, face: Typeface, text: &str, pos: P, scale: f32, opacity: f32) -> bool {
@@ -339,12 +358,12 @@ impl Painter<'_> {
         let mut x = pos.0 - width * scale * 0.5;
         for c in text.chars() {
             let glyph = font.glyph(c).unwrap();
-            let center = self.point(P(x + glyph.width * scale * 0.5, pos.1));
+            let center = self.field.point(P(x + glyph.width * scale * 0.5, pos.1));
             skin.paint(
                 self.win,
                 glyph,
                 center,
-                scale * self.scale,
+                scale * self.field.scale,
                 tint(WHITE, opacity),
             );
             x += (glyph.width - font.overlap) * scale;
@@ -593,12 +612,12 @@ impl Painter<'_> {
             let progress = 1. - (1. - t).powi(3);
             let x = 256. + side * (320. + (0.5 - progress) * frame.width * scale);
             let y = 422. - frame.height * scale * 0.5;
-            let center = self.point(P(x, y));
+            let center = self.field.point(P(x, y));
             let style = SpriteStyle {
                 flip_x: side > 0.,
                 ..tint(WHITE, ((740. - elapsed) / 340.).min(0.88))
             };
-            skin.paint(self.win, frame, center, scale * self.scale, style);
+            skin.paint(self.win, frame, center, scale * self.field.scale, style);
             break;
         }
     }
@@ -636,14 +655,14 @@ impl Painter<'_> {
             }
         });
         for (rad, fill) in [(r, color(border, 0.81 * a)), (r - 2.8, color(track, a))] {
-            let mut path = PathBuilder::stroke(px(rad * 2. * self.scale));
+            let mut path = PathBuilder::stroke(px(rad * 2. * self.field.scale));
             if let PathStyle::Stroke(opts) = &mut path.style {
                 opts.line_join = LineJoin::Round;
                 opts.line_cap = LineCap::Round;
             }
-            path.move_to(self.point(n.pos.flip(self.mods)));
+            path.move_to(self.field.point(n.pos.flip(self.mods)));
             for p in n.path.iter().skip(1) {
-                path.line_to(self.point(p.flip(self.mods)))
+                path.line_to(self.field.point(p.flip(self.mods)))
             }
             if let Ok(path) = path.build() {
                 self.win.paint_path(path, fill)
@@ -770,14 +789,21 @@ impl Painter<'_> {
                     let fill = (rpm as f32 / 400.).min(1.);
                     let h = meter.height * 0.625;
                     let w = meter.width * 0.625;
-                    let center = self.point(pos);
+                    let center = self.field.point(pos);
                     let bounds = Bounds::new(
-                        self.point(P(pos.0 - w * 0.5, pos.1 + h * (0.5 - fill))),
-                        size(px(w * self.scale), px(h * fill * self.scale)),
+                        self.field
+                            .point(P(pos.0 - w * 0.5, pos.1 + h * (0.5 - fill))),
+                        size(px(w * self.field.scale), px(h * fill * self.field.scale)),
                     );
                     self.win
                         .with_content_mask(Some(ContentMask { bounds }), |win| {
-                            skin.paint(win, meter, center, 0.625 * self.scale, tint(WHITE, a));
+                            skin.paint(
+                                win,
+                                meter,
+                                center,
+                                0.625 * self.field.scale,
+                                tint(WHITE, a),
+                            );
                         });
                 }
                 self.sprite(
@@ -986,24 +1012,30 @@ impl Painter<'_> {
             } else {
                 p
             };
-            let center = self.point(anchor);
+            let center = self.field.point(anchor);
             let bounds = Bounds::new(
-                self.point(P(left - 5., p.1 - 12.)),
-                size(px((width + 10.) * self.scale), px(24. * self.scale)),
+                self.field.point(P(left - 5., p.1 - 12.)),
+                size(
+                    px((width + 10.) * self.field.scale),
+                    px(24. * self.field.scale),
+                ),
             );
             self.win
                 .with_content_mask(Some(ContentMask { bounds }), |win| {
-                    skin.paint(win, bg, center, factor * self.scale, tint(WHITE, 1.));
+                    skin.paint(win, bg, center, factor * self.field.scale, tint(WHITE, 1.));
                 });
         }
         let bounds = Bounds::new(
-            self.point(P(left, p.1 - 10.)),
-            size(px(width * fraction * self.scale), px(20. * self.scale)),
+            self.field.point(P(left, p.1 - 10.)),
+            size(
+                px(width * fraction * self.field.scale),
+                px(20. * self.field.scale),
+            ),
         );
-        let center = self.point(p);
+        let center = self.field.point(p);
         self.win
             .with_content_mask(Some(ContentMask { bounds }), |win| {
-                skin.paint(win, bar, center, factor * self.scale, tint(WHITE, 1.));
+                skin.paint(win, bar, center, factor * self.field.scale, tint(WHITE, 1.));
             });
         let mark = P(left + fraction * width, p.1);
         let danger = if fraction < 0.2 {

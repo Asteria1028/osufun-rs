@@ -350,6 +350,11 @@ impl Playback {
             .aim
             .detail(event_id, &track.data, &track.judgements)?;
         let replay = track.data.clone();
+        let hud_skin = track
+            .skin
+            .as_ref()
+            .filter(|_| track.options.skin_hud)
+            .cloned();
         Some(
             div()
                 .absolute()
@@ -384,14 +389,13 @@ impl Playback {
                     canvas(
                         |_, _, _| (),
                         move |bounds, _, window, _| {
-                            // 与游戏区使用完全相同的 640 × 480 坐标变换。HR/MR 已由判定层处理。
-                            let scale = (f32::from(bounds.size.width) / 640.)
-                                .min(f32::from(bounds.size.height) / 480.);
-                            let pos = |p: Point2| {
-                                bounds.center()
-                                    + point(px((p.0 - 256.) * scale), px((p.1 - 192.) * scale))
+                            // 判定层已经应用 HR/MR，这里仅将谱面坐标投到皮肤内的游戏区。
+                            let Some(field) =
+                                playfield::FieldTransform::new(bounds, hud_skin.as_deref())
+                            else {
+                                return;
                             };
-                            let center = pos(d.center);
+                            let center = field.point(d.center);
                             let circle = |window: &mut Window,
                                           p: Point<Pixels>,
                                           r: f32,
@@ -414,7 +418,7 @@ impl Playback {
                             circle(
                                 window,
                                 center,
-                                d.radius.map_or(6., |v| v * scale),
+                                d.radius.map_or(6., |v| v * field.scale),
                                 MINT,
                                 0.12,
                             );
@@ -429,13 +433,13 @@ impl Playback {
                             }
                             if let Some(cursor) = d.cursor {
                                 let at = d.press_ms.unwrap_or(event.ms);
-                                let p = pos(cursor);
+                                let p = field.point(cursor);
                                 let color = if d.matched { ACCENT } else { GOLD };
                                 let mut trail = PathBuilder::stroke(px(2.));
                                 for n in (1..=24).rev() {
                                     let t = replay.advance(at, -6. * n as f32).max(replay.first_ms);
                                     let (x, y) = replay.cursor(t);
-                                    let pt = pos(Point2(x, y));
+                                    let pt = field.point(Point2(x, y));
                                     if n == 24 {
                                         trail.move_to(pt);
                                     } else {

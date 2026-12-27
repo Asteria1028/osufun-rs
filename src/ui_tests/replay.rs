@@ -811,6 +811,96 @@ fn mistake_navigation_and_marker_review_do_not_toggle_the_stage_twice(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn review_crosshair_stays_on_the_note_when_the_skin_frames_the_field(cx: &mut TestAppContext) {
+    use crate::skin::Skin;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    cx.update(gpui_kit::init);
+    let dir = tempfile::tempdir().unwrap();
+    let osr = dir.path().join("test.osr");
+    let osz = dir.path().join("map.osz");
+    std::fs::write(&osr, fixture(&osz)).unwrap();
+    std::fs::write(
+        dir.path().join("MainHUDComponents.json"),
+        br#"[{"Type":"LegacyHealthDisplay","Anchor":9,"Origin":9}]"#,
+    )
+    .unwrap();
+    image::RgbaImage::from_pixel(1366, 786, image::Rgba([23, 42, 99, 90]))
+        .save(dir.path().join("scorebar-bg.png"))
+        .unwrap();
+    let skin = Arc::new(Skin::load(dir.path(), &AtomicBool::new(false)).unwrap());
+
+    // 分别让宽度和高度限制装饰框的尺寸。切换 HUD 后必须按当前实际游戏区重新定位。
+    for (width, height) in [(930., 850.), (1240., 725.)] {
+        let (handle, view) = profile(cx, width, height);
+        drop_files(cx, handle, vec![osr.clone(), osz.clone()]);
+        wait_for_load(cx, &view);
+        let playback = cx
+            .update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                w.click("replay-play", cx);
+                w.click("replay-analysis", cx);
+                view.read(cx).preview.playback().unwrap().clone()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.click(("review-filter", 3usize), cx);
+            for hud in [false, true, false] {
+                playback.update(cx, |s, cx| {
+                    let track = s.player.replay.as_mut().unwrap();
+                    track.skin = Some(skin.clone());
+                    track.options.skin_hud = hud;
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                let bounds = w.find("replay-field").bounds();
+                assert_eq!(bounds, w.find("review-aim-overlay").bounds());
+                let stage = if hud {
+                    skin.framed_field(bounds).unwrap()
+                } else {
+                    bounds
+                };
+                let s = playback.read(cx);
+                let track = s.player.replay.as_ref().unwrap();
+                let index = s.review.ordinal(track, s.player.position()).unwrap();
+                let note = s
+                    .review
+                    .data
+                    .as_ref()
+                    .unwrap()
+                    .aim
+                    .detail(s.review.indices()[index], &track.data, &track.judgements)
+                    .unwrap()
+                    .center;
+                let scale =
+                    (f32::from(stage.size.width) / 640.).min(f32::from(stage.size.height) / 480.);
+                let center = stage.center()
+                    + point(px((note.0 - 256.) * scale), px((note.1 - 192.) * scale));
+                // 检查实际绘制的十字线，而非只比较两个图层的外框。
+                let quads = w.painted_quads();
+                let dpi = w.scale_factor();
+                for (x, y) in [(13., 1.7), (1.7, 13.)] {
+                    assert!(
+                        quads.iter().any(|q| {
+                            // GPUI 对每条边独立取整，宽高可能相差一个物理像素。
+                            (q.bounds.size.width.0 - x * dpi).abs() <= 1.
+                                && (q.bounds.size.height.0 - y * dpi).abs() <= 1.
+                                && q.bounds.contains(&center.scale(dpi))
+                        }),
+                        "{width}×{height}, hud={hud}, expected {center:?}"
+                    );
+                }
+            }
+            w.click("replay-back", cx);
+            w.remove_window();
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn review_tabs_filters_seek_and_zoom_share_the_replay_clock(cx: &mut TestAppContext) {
     use crate::preview::recording::{aim::Filter, analysis::Metric};
     cx.update(gpui_kit::init);
