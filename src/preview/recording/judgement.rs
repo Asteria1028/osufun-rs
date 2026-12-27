@@ -2,10 +2,11 @@
 //! 规则参照 ppy/osu 的 OsuHitWindows、StartTimeOrderedHitPolicy、SliderInputManager
 //! 和 ScoreProcessor。回放有输入帧和判定总数，没有每一击的判定记录。
 mod objects;
+pub(crate) mod segment;
 mod slider;
 
 pub(super) use objects::{scoring_end, spinner_turns};
-pub(super) use slider::nested_count;
+pub(super) use slider::{catch_path, nested_count};
 
 #[cfg(test)]
 mod tests;
@@ -46,6 +47,16 @@ impl Grade {
     }
 }
 
+/// ST 的尾判在丢失跟随时立即生效。新旧两种原生规则都会断连，
+/// 但早期算独立主判定，当前按滑条尾分值计算。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Strict {
+    #[default]
+    Off,
+    Tail,
+    Graded,
+}
+
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub struct Event {
@@ -56,6 +67,9 @@ pub struct Event {
     pub part: Part,
     pub result: Grade,
     pub sound: bool,
+    /// stable 的末刻度可能与提前尾判在同一帧到期。只调整该刻度的分值，
+    /// 仍按 Tick 处理判定、漏点、采样音和连击，不能把它改成第二个尾判。
+    pub(crate) legacy_end_value: bool,
     /// 仅实际命中的圆圈和滑条头有时间偏差，单位为谱面毫秒，负值为早打。
     pub offset_ms: Option<f32>,
     pub pos: Point2,
@@ -84,12 +98,18 @@ pub(super) struct ScoredEvent {
 #[derive(Default)]
 pub struct Judgements {
     classic: bool,
+    pub(super) strict: Strict,
     /// Great / Ok / Meh 的单侧判定窗口，单位为谱面毫秒。
     pub windows: [f32; 3],
     pub events: Vec<Event>,
+    /// 旧版转盘奖励与普通判定分开。计分结束后即释放，回拖只用分数时间线。
+    pub(super) legacy_bonus: Vec<(f32, u32)>,
     pub aligned: bool,
-    /// stable 录像只有基础判定总数，没有可以单独核对的滑条明细。
+    /// stable 和未附扩展统计的早期 lazer 录像只有基础判定，不能核对滑条明细。
     pub slider_differences: Option<Vec<(&'static str, u32, u32)>>,
+    // 只有原生早期录像的判定档位不符时才建立，用于在面板里逐处复查。
+    // 只保留录帧时间，不对实际判定、回放分数或 PP 做任何反向修正。
+    boundaries: Box<[f32]>,
     /// 主判定索引。提前失败时后续物件没有判定，不应补成 Miss。
     pub objects: Vec<Option<usize>>,
     first: Vec<u32>,
@@ -127,6 +147,7 @@ impl Judgements {
         let rules = objects::Rules::new(map, chart, mods, replay);
         let mut result = Self {
             classic: rules.classic,
+            strict: rules.strict,
             windows: rules.windows(),
             objects: vec![None; len],
             first: vec![u32::MAX; len],
@@ -134,6 +155,11 @@ impl Judgements {
             ..Default::default()
         };
         objects::judge(map, chart, replay, &rules, &mut result, cancel)?;
+        if !result.legacy_bonus.is_sorted_by(|a, b| a.0 <= b.0) {
+            result
+                .legacy_bonus
+                .sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        }
         result.order_events();
         Ok(result)
     }
@@ -177,7 +203,9 @@ impl Judgements {
                 }
             }
             let first = &mut self.first[event.object];
-            if *first == u32::MAX {
+            // 旧版短滑条可能先出现刻度或尾判，再结算头。绘制头部和瞄准分析
+            // 都要取头本身的按键、位置和误差，不能用最早出现的节点代替。
+            if *first == u32::MAX || event.part == Part::Head {
                 *first = i as u32;
             }
             if !matches!(event.result, Grade::Hit | Grade::Drop) {
@@ -186,7 +214,7 @@ impl Judgements {
             if !event.result.hit() {
                 self.mistakes.push(i);
             }
-            totals.apply(event, self.classic, replay.is_lazer, official);
+            totals.apply(event, self.classic, self.strict, replay.is_lazer, official);
             if event.offset_ms.is_some() {
                 // 动态变速期间需分别换算两个时间点，不能用某个瞬时倍率除以误差。
                 let ideal = chart.notes[event.object].start;
@@ -196,9 +224,44 @@ impl Judgements {
             }
             self.snapshots.push((totals.state, totals.timing.ur()));
         }
-        self.slider_differences = replay.is_lazer.then(|| totals.slider_differences(replay));
+        self.slider_differences =
+            (replay.is_lazer && replay.has_statistics).then(|| totals.slider_differences(replay));
         self.aligned = totals.matches_primary(replay) && self.sliders_aligned().unwrap_or(true);
+        let end = totals.state;
+        let scores = &replay.recorded;
+        if replay.is_lazer
+            && replay.original_hit_windows
+            && [end.great, end.ok, end.meh, end.miss]
+                != [scores.great, scores.ok, scores.meh, scores.miss]
+        {
+            // 旧的连续判定窗口可能穿过录制时间取整后的 ±0.5 ms 区间。
+            // 未按下、转盘和只记接住与否的节点没有可归因的击打偏差。
+            let mut times = Vec::new();
+            for (i, event) in self.events.iter().enumerate() {
+                if i.is_multiple_of(2048) {
+                    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+                }
+                if let Some(offset) = event.offset_ms
+                    && matches!(event.result, Grade::Great | Grade::Ok | Grade::Meh)
+                    && self.windows.iter().any(|&t| (t - offset.abs()).abs() < 0.5)
+                    && times.last() != Some(&event.ms)
+                {
+                    times.push(event.ms);
+                }
+            }
+            self.boundaries = times.into_boxed_slice();
+        }
         Ok(())
+    }
+
+    /// 仅提示可能受毫秒取整影响的位置，不声称这些物件必然是产生差异的物件。
+    pub fn next_boundary(&self, ms: f32) -> Option<(f32, usize)> {
+        let next = self.boundaries.partition_point(|&t| t <= ms);
+        let at = self
+            .boundaries
+            .get(next)
+            .or_else(|| self.boundaries.first())?;
+        Some((*at, self.boundaries.len()))
     }
 
     pub fn first_event(&self, object: usize) -> Option<&Event> {
@@ -278,19 +341,28 @@ struct Totals {
     large_hit: u32,
     large_miss: u32,
     tail_hit: u32,
+    strict_miss: u32,
     small_hit: u32,
     small_miss: u32,
     timing: Timing,
 }
 
 impl Totals {
-    fn apply(&mut self, event: &Event, classic: bool, lazer: bool, official: Option<&ScoredEvent>) {
+    fn apply(
+        &mut self,
+        event: &Event,
+        classic: bool,
+        strict: Strict,
+        lazer: bool,
+        official: Option<&ScoredEvent>,
+    ) {
         let state = &mut self.state;
         let hit = event.result.hit();
         // Judgement.MinResult 对普通尾返回 IgnoreMiss。掉尾降低准度，
         // 但不打断连击。CL 尾是小 tick，由滑条总判定负责加连击。
         let small = event.part == Part::Tail && classic;
-        let lost_tail = event.part == Part::Tail && !hit;
+        let tail = event.part == Part::Tail;
+        let lost_tail = tail && !hit && strict == Strict::Off;
         let combo_part = if lazer {
             !small
         } else {
@@ -303,7 +375,13 @@ impl Totals {
             state.combo = if hit { state.combo + 1 } else { 0 };
             state.max_combo = state.max_combo.max(state.combo);
         }
-        let (points, max) = match event.result {
+        // 主物件索引仍指向滑条头。只有计数和准确率需要把早期 ST 尾算作 300 / Miss。
+        let grade = if tail && strict == Strict::Graded {
+            if hit { Grade::Great } else { Grade::Miss }
+        } else {
+            event.result
+        };
+        let (points, max) = match grade {
             Grade::Great => {
                 state.great += 1;
                 (300, 300)
@@ -328,6 +406,7 @@ impl Totals {
                     10
                 } else if event.part == Part::Tail {
                     self.tail_hit += u32::from(hit);
+                    self.strict_miss += u32::from(!hit && strict == Strict::Tail);
                     150
                 } else {
                     self.large_hit += u32::from(hit);
@@ -368,7 +447,11 @@ impl Totals {
         let r = &replay.recorded;
         [
             ("大刻度命中", r.large_tick_hit, self.large_hit),
-            ("大刻度漏击", r.large_tick_miss, self.large_miss),
+            (
+                "大刻度漏击",
+                r.large_tick_miss,
+                self.large_miss + self.strict_miss,
+            ),
             ("滑条尾命中", r.slider_tail_hit, self.tail_hit),
             ("小刻度命中", r.small_tick_hit, self.small_hit),
             ("小刻度漏击", r.small_tick_miss, self.small_miss),

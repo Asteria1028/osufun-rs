@@ -6,7 +6,7 @@ use super::{
 };
 
 /// 非等间隔的三次 Hermite 插值。用前后帧的时间差求切线，避免直线插值
-/// 切过弯道。原始端点不变，缺帧、同毫秒输入和 stable 仍用直线。
+/// 切过弯道。原始端点不变，lazer 缺帧或同毫秒输入仍用直线。
 pub(super) struct Segment {
     from: Point2,
     to: Point2,
@@ -14,13 +14,7 @@ pub(super) struct Segment {
 }
 
 impl Segment {
-    pub(super) fn new(
-        frames: &[Frame],
-        index: usize,
-        start: f32,
-        from: Point2,
-        smooth: bool,
-    ) -> Self {
+    pub(super) fn new(frames: &[Frame], index: usize, start: f32, from: Point2) -> Self {
         let f = frames[index];
         let to = Point2(f.x, f.y);
         let mut segment = Self {
@@ -28,7 +22,7 @@ impl Segment {
             to,
             bends: None,
         };
-        if !smooth || index < 2 || index + 1 >= frames.len() || frames[index - 1].ms != start {
+        if index < 2 || index + 1 >= frames.len() || frames[index - 1].ms != start {
             return segment;
         }
         let a = frames[index - 2];
@@ -180,7 +174,7 @@ mod tests {
     fn interpolation_preserves_samples_and_falls_back_across_gaps() {
         let at_middle = |gap| {
             let r = recorded(&format!("0|0|0|0,17|17|20|1,17|34|20|1,{gap}|51|0|0,"));
-            let segment = Segment::new(r.frames(), 2, 17., Point2(17., 20.), true);
+            let segment = Segment::new(r.frames(), 2, 17., Point2(17., 20.));
             assert_eq!(segment.at(0.), Point2(17., 20.));
             assert_eq!(segment.at(1.), Point2(34., 20.));
             segment.at(0.5)

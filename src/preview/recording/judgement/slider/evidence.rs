@@ -2,7 +2,7 @@
 //! 会额外录帧。这里仅消解贴近跟随圈边界时的插值歧义，不使用录像结算值。
 
 use super::{
-    Budget, FOLLOW_SCALE, Input, MAX_FRAME_GAP, Result, Schedule, TAIL_LENIENCY, TrackingFrames,
+    Budget, FOLLOW_SCALE, Input, Result, Schedule, TAIL_LENIENCY, TrackingFrames, sample_gap,
 };
 use crate::replay::Frame;
 use rosu_map::section::hit_objects::{SliderEvent, SliderEventType};
@@ -15,6 +15,7 @@ struct TailWindow {
     gate: f64,
     first: usize,
     last: usize,
+    rate: f32,
 }
 
 impl Input<'_> {
@@ -32,7 +33,7 @@ impl Input<'_> {
         };
 
         // 最后一颗刻度或折返也会产生额外录帧，甚至推迟尾判窗口。
-        let margin = 1. + f64::from(self.replay.clock_rate);
+        let margin = 1. + f64::from(window.rate);
         for e in schedule.events(ticks) {
             budget.spend()?;
             if matches!(e.kind, SliderEventType::Tick | SliderEventType::Repeat)
@@ -55,7 +56,6 @@ impl Input<'_> {
         let end = schedule.end();
         let gate = end - TAIL_LENIENCY;
         if !self.replay.is_lazer
-            || self.replay.is_variable()
             || self.overlaps
             || f64::from(self.action.ms.max(self.note.start)) >= gate
             || end > f64::from(self.rules.end)
@@ -66,13 +66,15 @@ impl Input<'_> {
         let first = frames.partition_point(|f| f.ms < gate.round_ties_even() as f32);
         let prev = frames.get(first.checked_sub(1)?)?;
         let frame = frames.get(first)?;
-        let rate = self.replay.clock_rate;
+        let rate = self
+            .rules
+            .sample_rate(self.replay, prev.ms, end as f32 + 3.)?;
         let gap = frame.ms - prev.ms;
         let delay = frame.ms - gate as f32;
         if first < self.action.frame
             || frame.buttons == 0
             || !frame.same_actions(prev)
-            || gap > MAX_FRAME_GAP + 1.
+            || gap > sample_gap(rate)
         {
             return None;
         }
@@ -82,7 +84,7 @@ impl Input<'_> {
             if frame.forced_after(prev, rate)
                 || !held.get(first - 1)
                 || f64::from(prev.ms) + 0.5 >= gate
-                || !self.possible_gap(schedule, first, gate, delay)
+                || !self.possible_gap(schedule, first, gate, delay, rate)
             {
                 return None;
             }
@@ -99,10 +101,22 @@ impl Input<'_> {
         {
             return None;
         }
-        Some(TailWindow { gate, first, last })
+        Some(TailWindow {
+            gate,
+            first,
+            last,
+            rate,
+        })
     }
 
-    fn possible_gap(&self, schedule: &Schedule<'_>, first: usize, gate: f64, delay: f32) -> bool {
+    fn possible_gap(
+        &self,
+        schedule: &Schedule<'_>,
+        first: usize,
+        gate: f64,
+        delay: f32,
+        rate: f32,
+    ) -> bool {
         let frames = self.replay.frames();
         let Some(next) = frames.get(first + 1) else {
             return false;
@@ -110,10 +124,19 @@ impl Input<'_> {
         let frame = &frames[first];
         let prev = &frames[first - 1];
         let gap = frame.ms - prev.ms;
-        let cadence = Frame::sample_interval(self.replay.clock_rate);
+        let cadence = Frame::sample_interval(rate);
 
-        // 给时钟推进和帧间隔取整留出余量，不能把偶发掉帧当成断跟。
-        if delay > 1. + (gap - cadence).max(self.replay.clock_rate) {
+        // 60 Hz 是录制上限，实际场地可能在一次更新里越过窗口好几毫秒。
+        // 用窗口前连续同键的短采样估计波动，而非假定相邻两次更新间隔相等。
+        let mut longest = gap;
+        for pair in frames[first.saturating_sub(4)..first].windows(2).rev() {
+            let dt = pair[1].ms - pair[0].ms;
+            if !pair[0].same_actions(&pair[1]) || dt < cadence - 1. || dt > sample_gap(rate) {
+                break;
+            }
+            longest = longest.max(dt);
+        }
+        if delay > 1. + (longest - cadence).max(rate) {
             return true;
         }
         // 若下一帧符合普通轨迹的采样间隔，可反推当前采样最晚可能发生的时刻。
@@ -139,10 +162,22 @@ impl Input<'_> {
         }
         let earlier = self.at(schedule, f64::from(frame.ms) - 0.5);
         let diameter_sq = (2. * self.rules.radius).powi(2);
+        // 普通轨迹帧可能恰好向下取整到门槛前。只有同键的两次常规采样
+        // 连续向外移动、后一帧明显越过外圈，才进一步检查尾窗内是否另有判定。
+        let previous = self.distance_squared(schedule, prev);
+        if delay < 0.
+            && next.same_actions(frame)
+            && (cadence - 1. ..=sample_gap(rate)).contains(&(next.ms - frame.ms))
+            && previous > self.rules.radius.powi(2)
+            && previous < d
+            && self.distance_squared(schedule, next)
+                > (self.rules.radius * (FOLLOW_SCALE + 1.)).powi(2)
+        {
+            return true;
+        }
         !super::inside(earlier, frame.x, frame.y, self.rules.radius * FOLLOW_SCALE)
             || d >= diameter_sq
-                && (self.distance_squared(schedule, prev) >= diameter_sq
-                    || !self.action.grade.hit() && delay <= 0.5)
+                && (previous >= diameter_sq || !self.action.grade.hit() && delay <= 0.5)
     }
 
     fn distance_squared(&self, schedule: &Schedule<'_>, f: &Frame) -> f32 {
@@ -158,7 +193,12 @@ impl Input<'_> {
         held: &mut TrackingFrames,
         budget: &mut Budget<'_>,
     ) -> Result<()> {
-        let TailWindow { first, last, gate } = window;
+        let TailWindow {
+            first,
+            last,
+            gate,
+            rate,
+        } = window;
         let frames = self.replay.frames();
         let inner = self.rules.radius.powi(2);
         if interval.1 > frames[first - 1].ms || interval.2 < frames[first].ms {
@@ -169,8 +209,8 @@ impl Input<'_> {
         for i in first..=last {
             budget.spend()?;
             let f = &frames[i];
-            if f.ms - frames[i - 1].ms > MAX_FRAME_GAP + 1.
-                || (i < last && f.forced_after(&frames[i - 1], self.replay.clock_rate))
+            if f.ms - frames[i - 1].ms > sample_gap(rate)
+                || (i < last && f.forced_after(&frames[i - 1], rate))
                 || self.distance_squared(schedule, f) <= inner
             {
                 return Ok(());
@@ -195,7 +235,7 @@ impl Input<'_> {
         }
         let first_frame = frames[first];
         let early_sample = f64::from(first_frame.ms) < gate;
-        let delayed = f64::from(first_frame.ms) - gate > 1. + f64::from(self.replay.clock_rate);
+        let delayed = f64::from(first_frame.ms) - gate > 1. + f64::from(rate);
         // 若采样恰好落在窗口附近，以光标和滑条球的速度估算取整期间的最大位移。
         let speed = |a: Frame, b: Frame| {
             ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt() / (b.ms - a.ms).max(1.)
@@ -204,7 +244,14 @@ impl Input<'_> {
             speed(frames[first - 1], first_frame).max(speed(first_frame, frames[first + 1]));
         let margin = (movement + schedule.velocity as f32) * SAMPLE_UNCERTAINTY;
         let near_edge = farthest.sqrt() + margin >= self.rules.radius * FOLLOW_SCALE;
-        let late_outside = delayed && farthest >= (2. * self.rules.radius).powi(2);
+        // 若场地更新恰好跟随普通的采样节奏，窗口开启后过几毫秒才录到下一帧
+        // 也可能一直在跟随。只凭这一帧偏远不能推断断跟。还要有窗口前的
+        // 远距离采样，或在滑条结束时看到独立于常规采样的额外判定帧。
+        let diameter_sq = (2. * self.rules.radius).powi(2);
+        let late_outside = delayed
+            && farthest >= diameter_sq
+            && (frames[last].forced_after(&frames[last - 1], rate)
+                || self.distance_squared(schedule, &frames[first - 1]) >= diameter_sq);
         loss = loss.min(first_frame.ms);
         if (early_sample || late_outside || near_edge) && loss > interval.1 {
             let from = frames.partition_point(|f| f.ms < loss).max(held.first);
@@ -222,7 +269,9 @@ impl Input<'_> {
         held: &mut TrackingFrames,
         budget: &mut Budget<'_>,
     ) -> Result<()> {
-        let TailWindow { first, last, gate } = window;
+        let TailWindow {
+            first, last, gate, ..
+        } = window;
         let frames = self.replay.frames();
         let frame = &frames[first];
         let earlier = intervals.last().filter(|i| i.0 == self.object);
@@ -242,7 +291,7 @@ impl Input<'_> {
             continuous &= f.buttons;
             if begin <= held.first
                 || continuous == 0
-                || f.ms - frames[begin - 1].ms > MAX_FRAME_GAP + 1.
+                || f.ms - frames[begin - 1].ms > sample_gap(window.rate)
             {
                 return Ok(());
             }

@@ -102,6 +102,7 @@ pub(super) fn apply(
         }
     }
     for (note, level) in chart.notes.iter_mut().zip(levels) {
+        note.positive_stack = level > 0;
         if level == 0 && !layout.vertical {
             continue;
         }
@@ -140,6 +141,8 @@ mod tests {
             warning: None,
         };
         apply(&mut chart, &layout, 14, 0.7, &cancel).unwrap();
+        assert!(chart.notes[0].positive_stack && chart.notes[1].positive_stack);
+        assert!(!chart.notes[2].positive_stack && !chart.notes[4].positive_stack);
         let visible = |i: usize| chart.notes[i].pos.flip(mods);
         assert!(visible(0).0 < visible(1).0 && visible(1).0 < visible(2).0);
         assert!(visible(0).1 < visible(1).1 && visible(1).1 < visible(2).1);

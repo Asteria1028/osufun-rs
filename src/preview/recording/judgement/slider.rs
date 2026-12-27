@@ -1,6 +1,7 @@
 //! 滑条逐段重演。判定时间来自 rosu-map 的滑条事件，跟随位置取自已叠打的轨迹。
 //! 只有进入 / 离开跟随圈的时间需要保存，播放时无需回扫输入帧。
 mod evidence;
+mod legacy;
 mod motion;
 
 use super::{
@@ -21,6 +22,12 @@ const TAIL_LENIENCY: f64 = 36.;
 // FrameStabilityContainer 把跨越超过 1.2 个 60Hz 帧的推进拆分为小步。
 pub(super) const MAX_FRAME_GAP: f32 = 20.;
 
+/// 场地时钟按谱面时间补帧，录像则按真实时间限频。DT 的连续录帧通常
+/// 相隔 25 ms，不能把有效的 60 Hz 记录当成丢帧。保留取整和一次更新的余量。
+fn sample_gap(rate: f32) -> f32 {
+    (MAX_FRAME_GAP + 1.).max(Frame::sample_interval(rate) + rate + 1.)
+}
+
 #[derive(Default)]
 pub(super) struct Scratch {
     curve: CurveBuffers,
@@ -34,6 +41,7 @@ pub(super) struct Scratch {
 struct TrackingFrames {
     first: usize,
     state: Vec<bool>,
+    first_loss: Option<NodeTime>,
 }
 
 /// SliderInputManager 在上一帧已松开另一键后才记下切换时刻。
@@ -60,6 +68,7 @@ impl TrackingKeys {
 
 struct Schedule<'map> {
     curve: BorrowedCurve<'map>,
+    legacy: Option<rosu_map::section::hit_objects::Curve>,
     start: f64,
     span_ms: f64,
     velocity: f64,
@@ -106,6 +115,7 @@ impl<'map> Schedule<'map> {
         );
         Ok(Self {
             curve,
+            legacy: None,
             start,
             span_ms,
             velocity,
@@ -132,7 +142,28 @@ impl<'map> Schedule<'map> {
     }
 }
 
-/// 整张图的节点数与回放使用同一套生成参数。各段的 tick 数相同，
+/// 果汁流与标准模式共用时刻生成器。保留提前尾判事件，它本身不生成水果，
+/// 但决定最后一串小水滴的间距。复用调用方的曲线和刻度缓冲区。
+pub(in crate::preview::recording) fn catch_path<'a, 'b>(
+    map: &'a Beatmap,
+    index: usize,
+    curves: &'a mut CurveBuffers,
+    ticks: &'b mut Vec<SliderEvent>,
+) -> Result<(BorrowedCurve<'a>, SliderEventsIter<'b>)> {
+    let obj = &map.hit_objects[index];
+    let HitObjectKind::Slider(s) = &obj.kind else {
+        anyhow::bail!("接取对象不是果汁流");
+    };
+    ensure!(
+        s.path.control_points().len() <= 4096 && s.span_count() <= 1024,
+        "果汁流过于复杂"
+    );
+    let path = s.path.borrowed_curve(curves);
+    let plan = Schedule::new(map, obj.start_time, path, s.span_count())?;
+    let events = plan.events(ticks);
+    Ok((plan.curve, events))
+}
+
 /// 只展开第一段，折返每次另算一个节点，头尾均不计入。
 pub(in crate::preview::recording) fn nested_count(
     map: &Beatmap,
@@ -224,8 +255,17 @@ impl Scratch {
             return Ok(());
         }
         let curve = slider.path.borrowed_curve(&mut self.curve);
-        let schedule = Schedule::new(map, raw.start_time, curve, note.spans)?;
-        let late = input.late_nodes(&schedule, &mut self.ticks, budget)?;
+        let mut schedule = Schedule::new(map, raw.start_time, curve, note.spans)?;
+        if !replay.is_lazer {
+            // 只有旧版判定需要逐段访问顶点和弧长，借用视图不公开这两组数据。
+            // 这一份临时折线只服务于当前滑条，判完即释放。
+            schedule.legacy = Some(schedule.curve.to_owned_curve());
+        }
+        let late = if replay.is_lazer {
+            input.late_nodes(&schedule, &mut self.ticks, budget)?
+        } else {
+            None
+        };
         let start = output.tracking.len();
         input.track(
             output,
@@ -242,9 +282,52 @@ impl Scratch {
             &mut self.held,
             budget,
         )?;
-        let mut last = action.ms;
+        let mut last = if replay.is_lazer {
+            action.ms
+        } else {
+            note.start
+        };
+        let mut applied = last;
         let mut hit = usize::from(action.grade.hit());
         let mut total = 1;
+        let nodes_start = output.events.len();
+        // Strict Tracking 在第一次断跟时就结算滑条尾。尾判可以先于折返和
+        // 中间刻度，也可能在失败之前已经发生，不能等到整条滑条结束才补判。
+        let mut tail_lost = false;
+        if let Some((loss, frame)) = self.held.first_loss {
+            let end = schedule.end();
+            let paid = if f64::from(loss) < end - TAIL_LENIENCY {
+                false
+            } else {
+                input
+                    .judge_at(
+                        &output.tracking[start..],
+                        &self.held,
+                        Part::Tail,
+                        end,
+                        last,
+                        budget,
+                    )?
+                    .0
+                    .is_some_and(|time| time <= (loss, frame))
+            };
+            if !paid && loss <= rules.end {
+                ensure!(output.events.len() < MAX_EVENTS, "回放判定数量过多");
+                output.events.push(Event {
+                    ms: loss,
+                    frame,
+                    object,
+                    part: Part::Tail,
+                    result: Grade::Drop,
+                    sound: false,
+                    legacy_end_value: false,
+                    offset_ms: None,
+                    pos: input.at(&schedule, end),
+                    node: note.spans as usize,
+                });
+                tail_lost = true;
+            }
+        }
         for event in schedule.events(&mut self.ticks) {
             budget.spend()?;
             let (part, node) = match event.kind {
@@ -254,12 +337,12 @@ impl Scratch {
                     Part::Repeat(event.span_idx as u32 + 1),
                     event.span_idx as usize + 1,
                 ),
+                SliderEventType::Tail if tail_lost => continue,
                 SliderEventType::Tail => (Part::Tail, note.spans as usize),
             };
             let expected = event.time;
             let pos = input.at(&schedule, expected);
-            // 滑条头未判定时不判后面的 tick。尾部可提前 36 ms 获得，
-            // 但不能早于最后一个 tick / 折返，未跟随时仍可在结束前重新接住。
+            // lazer 等待头判定，stable 在预定时刻检查跟随状态。
             let (ms, deadline) = input.judge_at(
                 &output.tracking[start..],
                 &self.held,
@@ -278,14 +361,38 @@ impl Scratch {
             {
                 success = group_hit;
             }
+            // 录像把输入取整到毫秒，能证明当时是否在跟随圈内；节点本身却可落在
+            // 两个整数毫秒之间。沿用原帧判定，但计分不能早于实际门槛和前一个节点。
+            // 掉尾要等到结束，只有命中才能提前 36 ms。最后一帧已经截断时不延长录像。
+            applied = if replay.is_lazer {
+                let due = if part == Part::Tail && success {
+                    expected - TAIL_LENIENCY
+                } else {
+                    expected
+                };
+                applied
+                    .max(at)
+                    .max(crate::replay::first_time_at_or_after(due))
+                    .min(rules.end)
+            } else {
+                at
+            };
             ensure!(output.events.len() < MAX_EVENTS, "回放判定数量过多");
+            if part == Part::Tail
+                && !replay.is_lazer
+                && !rules.legacy_v2
+                && replay.version >= 20190506
+            {
+                legacy::mark_end_value(&mut output.events[nodes_start..], at, replay);
+            }
             output.events.push(Event {
-                ms: at,
+                ms: applied,
                 frame,
                 object,
                 part,
                 result: if success { Grade::Hit } else { Grade::Drop },
                 sound: success || (part == Part::Tail && rules.always_tail),
+                legacy_end_value: false,
                 offset_ms: None,
                 pos,
                 node,
@@ -294,9 +401,9 @@ impl Scratch {
             hit += usize::from(success);
             total += 1;
         }
-        if rules.classic && note.end.max(last) <= rules.end {
+        if rules.classic && note.end.max(applied) <= rules.end {
             ensure!(output.events.len() < MAX_EVENTS, "回放判定数量过多");
-            let result = if hit == total {
+            let completion = if hit == total {
                 Grade::Great
             } else if hit == 0 {
                 Grade::Miss
@@ -305,13 +412,20 @@ impl Scratch {
             } else {
                 Grade::Meh
             };
+            // stable 的 ScoreV2 仍只有一次滑条总判定，但头部时机限制总评价。
+            let result = match (rules.legacy_v2, action.grade, completion) {
+                (true, Grade::Ok, Grade::Great) => Grade::Ok,
+                (true, Grade::Meh | Grade::Miss, Grade::Great | Grade::Ok) => Grade::Meh,
+                _ => completion,
+            };
             output.events.push(Event {
-                ms: note.end.max(last),
+                ms: note.end.max(applied),
                 frame: u32::MAX,
                 object,
                 part: Part::Slider,
                 result,
                 sound: false,
+                legacy_end_value: false,
                 offset_ms: None,
                 pos: input.at(&schedule, schedule.end()),
                 node: note.spans as usize,
@@ -381,44 +495,54 @@ impl Input<'_> {
         last: f32,
         budget: &mut Budget<'_>,
     ) -> Result<(Option<NodeTime>, NodeTime)> {
+        if !self.replay.is_lazer {
+            return Ok(self.legacy_node(tracking, held, part, expected, last));
+        }
         let gate = if part == Part::Tail {
             expected - TAIL_LENIENCY
         } else {
             expected
         };
         let deadline = (expected as f32).max(last);
-        if self.replay.is_lazer {
-            let start = (gate.round_ties_even() as f32).max(last);
-            let end = (expected.round_ties_even() as f32).max(last);
-            let frames = self.replay.frames();
-            let first = frames
-                .partition_point(|f| f.ms < start)
-                .max(self.action.frame);
-            let last = frames
-                .partition_point(|f| f.ms < end)
-                .max(self.action.frame);
-            // 录制在尾部容错区内结束时没有“到期帧”。此时只认实际记录到的
-            // 跟随帧，不能拿插值虚构一个命中，也不能给尚未到期的尾部补 Miss。
-            if end > self.rules.end {
-                let until = frames.partition_point(|f| f.ms <= self.rules.end);
-                return Ok((
-                    held.first_active(first, until, self.replay, budget)?,
-                    (end, until as u32),
-                ));
-            }
-            if let Some(f) = frames.get(last)
-                && (f.ms == end
-                    || (f.ms - end <= MAX_FRAME_GAP
-                        && last > 0
-                        && f.ms - frames[last - 1].ms <= MAX_FRAME_GAP + 1.))
-            {
-                return Ok((
-                    held.first_active(first, last + 1, self.replay, budget)?,
-                    (f.ms, last as u32),
-                ));
-            }
+        if self.replay.sparse_judgements {
+            // 无逐判定录帧时，尾判窗口可能落在两个采样之间。只检查已经由实际操作
+            // 重建的连续跟随区间，不能把下一帧的松手提前到窗口起点。
+            let at = crate::replay::first_time_at_or_after(gate).max(last);
+            return Ok((
+                first_tracking(tracking, at, deadline.min(self.rules.end)).map(|t| (t, u32::MAX)),
+                (deadline, u32::MAX),
+            ));
         }
-        // stable 和缺帧的录像未必保留判定帧，只能在已录制输入中插值。
+        let start = (gate.round_ties_even() as f32).max(last);
+        let end = (expected.round_ties_even() as f32).max(last);
+        let frames = self.replay.frames();
+        let first = frames
+            .partition_point(|f| f.ms < start)
+            .max(self.action.frame);
+        let last_frame = frames
+            .partition_point(|f| f.ms < end)
+            .max(self.action.frame);
+        // 录制在尾部容错区内结束时没有“到期帧”。此时只认实际记录到的
+        // 跟随帧，不能拿插值虚构一个命中，也不能给尚未到期的尾部补 Miss。
+        if end > self.rules.end {
+            let until = frames.partition_point(|f| f.ms <= self.rules.end);
+            return Ok((
+                held.first_active(first, until, self.replay, budget)?,
+                (end, until as u32),
+            ));
+        }
+        if let Some(f) = frames.get(last_frame)
+            && (f.ms == end
+                || (f.ms - end <= MAX_FRAME_GAP
+                    && last_frame > 0
+                    && f.ms - frames[last_frame - 1].ms <= sample_gap(self.replay.rate_at(end))))
+        {
+            return Ok((
+                held.first_active(first, last_frame + 1, self.replay, budget)?,
+                (f.ms, last_frame as u32),
+            ));
+        }
+        // 缺帧时只能在已录制输入中插值。
         Ok((
             first_tracking(tracking, (gate as f32).max(last), deadline).map(|t| (t, u32::MAX)),
             (deadline, u32::MAX),
@@ -428,17 +552,19 @@ impl Input<'_> {
     /// 判定直接借用谱面解析器的折线和累计弧长。从原始曲线上取点，
     /// 避免画布的等距采样削平尖角，或在超长滑条上改变跟随范围。
     fn at(&self, schedule: &Schedule<'_>, ms: f64) -> Point2 {
-        let x = if schedule.span_ms > 0. {
-            ((ms - schedule.start) / schedule.span_ms).clamp(0., f64::from(schedule.spans))
-        } else {
-            0.
-        };
-        let progress = if (x as i32) % 2 == 0 {
-            x.fract()
-        } else {
-            1. - x.fract()
-        };
-        let p = schedule.curve.position_at(progress);
+        let p = schedule.legacy_position(ms).unwrap_or_else(|| {
+            let x = if schedule.span_ms > 0. {
+                ((ms - schedule.start) / schedule.span_ms).clamp(0., f64::from(schedule.spans))
+            } else {
+                0.
+            };
+            let progress = if (x as i32) % 2 == 0 {
+                x.fract()
+            } else {
+                1. - x.fract()
+            };
+            schedule.curve.position_at(progress)
+        });
         let origin = self.note.pos;
         Point2(
             origin.0 + p.x,
@@ -493,15 +619,16 @@ impl Input<'_> {
     ) -> Result<()> {
         let frames = self.replay.frames();
         saved.state.clear();
-        let start = self
-            .action
-            .ms
-            .min(self.note.start)
-            .max(self.replay.first_ms);
-        let mut end = (schedule.end() as f32)
-            .max(self.action.ms)
-            .min(self.rules.end);
+        saved.first_loss = None;
+        let start = if self.replay.is_lazer {
+            self.action.ms.min(self.note.start)
+        } else {
+            self.note.start
+        }
+        .max(self.replay.first_ms);
+        let mut end = (schedule.end() as f32).min(self.rules.end);
         if self.replay.is_lazer {
+            end = end.max(self.action.ms);
             let end_frame = (schedule.end().round_ties_even() as f32)
                 .max(self.action.ms)
                 .min(self.rules.end);
@@ -519,7 +646,7 @@ impl Input<'_> {
         // 入场后、到达起点前已经可以跟随。漏头时若另一键始终按住，
         // 需从最后一次开始按住的位置重演进入跟随圈的过程。
         let mut begin = start;
-        if !self.action.grade.hit() {
+        if self.replay.is_lazer && !self.action.grade.hit() {
             let visible = self.note.start - self.rules.preempt;
             while first > 0 && frames[first - 1].buttons != 0 && begin > visible {
                 budget.spend()?;
@@ -537,24 +664,31 @@ impl Input<'_> {
             previous: held,
             ..Default::default()
         };
+        if !self.replay.is_lazer {
+            self.early_keys(frames, first, &mut keys, budget)?;
+        }
         let mut motion = motion::Motion::default();
         let watch_peaks = self.replay.is_lazer
-            && !self.replay.is_variable()
             && !self.overlaps
             && (schedule.spans > 1
                 || schedule.distance < schedule.length
-                || self.action.ms >= self.note.end);
+                || self.action.ms >= self.note.end)
+            && self
+                .rules
+                .sample_rate(self.replay, self.note.start, self.note.end)
+                .is_some();
         let mut following = false;
         let mut audible = false;
         let mut update =
             |ms: f32, x: f32, y: f32, pressed: u8, index: Option<usize>| -> Result<bool> {
                 budget.spend()?;
                 let head_press = index == Some(self.action.frame) && self.action.key != 0;
-                let just_hit = head_press && self.action.grade.hit();
+                let just_hit = self.replay.is_lazer && head_press && self.action.grade.hit();
                 if head_press {
                     keys.head = self.action.key;
-                    // HitReceptor 在调用 Hit() 后才赋 HitAction。有效补判会
-                    // 在赋值前更新一次跟随状态，此时按键已经是当前输入。
+                    // HitReceptor 在命中后才赋 HitAction。头判补判时只知道已分发的键。
+                    // 同一帧的两次新按下按左、右顺序处理；第一键命中时，第二键
+                    // 尚未按下。只有此前一直按着的另一键才需要先松开再接管。
                     if just_hit
                         && inside(
                             self.at(schedule, ms.into()),
@@ -563,7 +697,8 @@ impl Input<'_> {
                             self.rules.radius * FOLLOW_SCALE,
                         )
                     {
-                        keys.previous = pressed;
+                        let dispatched = if self.action.key == 1 { 1 } else { 3 };
+                        keys.previous = pressed & (keys.previous | dispatched);
                     }
                 }
                 let valid = keys.accepts(ms, pressed);
@@ -622,10 +757,34 @@ impl Input<'_> {
                     audible = now;
                 }
                 // 换指时保留外圈资格，松键帧本身仍不能用于命中。
-                following = now
+                let still_tracking = now
                     || following && pressed == 0 && index.is_some_and(|i| self.swapped_in_place(i));
+                if following
+                    && !still_tracking
+                    && ms >= self.note.start
+                    && self.rules.strict != super::Strict::Off
+                    && saved.first_loss.is_none()
+                {
+                    saved.first_loss = Some((ms, index.map_or(u32::MAX, |i| i as u32)));
+                }
+                following = still_tracking;
                 Ok(now)
             };
+        if !self.replay.is_lazer {
+            // stable 在收到实际输入帧时更新。两帧之间穿过内圈不能自动获得
+            // 跟随，同一毫秒按下和松开仍依照原始顺序处理。
+            for (index, f) in frames
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take_while(|(_, f)| f.ms <= end)
+            {
+                saved
+                    .state
+                    .push(update(f.ms, f.x, f.y, f.buttons, Some(index))?);
+            }
+            return Ok(());
+        }
         // cursor(t) 给绘制用，返回同一毫秒的最后一个位置。若起点已有
         // 录制帧，直接按原始顺序处理，不能提前把末帧位置喂给跟随状态。
         let mut pos = if let Some(f) = frames.get(first).filter(|f| f.ms == begin) {
@@ -647,7 +806,7 @@ impl Input<'_> {
             if held != 0 && f.ms > prev {
                 let inv = 1. / (f.ms - prev);
                 let until = f.ms.min(end);
-                let segment = motion::Segment::new(frames, index, prev, pos, self.replay.is_lazer);
+                let segment = motion::Segment::new(frames, index, prev, pos);
                 for tick in (prev.floor() as i32 + 1)..(until.ceil() as i32) {
                     let ms = tick as f32;
                     let p = segment.at((ms - prev) * inv);
@@ -678,6 +837,68 @@ mod tests {
     use super::{Grade, Part};
 
     const SLIDER: &str = "100,50,500,2,0,L|200:50,1,100";
+
+    #[test]
+    fn before_lazer_recorded_each_result_a_release_can_follow_the_tail_gate() {
+        let mut replay = recorded(
+            "0|0|0|0,500|100|50|1,17|117|50|1,17|134|50|1,17|151|50|1,18|169|50|0,17|186|50|0,15|201|50|0,",
+        );
+        // 新格式在 564 ms 有实际命中时会保留额外的判定帧，这份输入没有。
+        let tail = |r: &crate::replay::Replay| {
+            let j = run(r, SLIDER);
+            let hit = j.events.iter().find(|e| e.part == Part::Tail).unwrap();
+            (hit.result, hit.ms)
+        };
+        assert_eq!(tail(&replay).0, Grade::Drop);
+        replay.sparse_judgements = true;
+        assert_eq!(tail(&replay), (Grade::Hit, 564.));
+        let mut early = recorded(
+            "0|0|0|0,500|100|50|1,17|117|50|1,17|134|50|1,17|151|50|1,13|164|50|0,17|181|50|0,19|200|50|0,",
+        );
+        early.sparse_judgements = true;
+        assert_eq!(tail(&early).0, Grade::Drop);
+    }
+
+    #[test]
+    fn dt_whole_sample_does_not_fabricate_a_slider_tail_contact() {
+        let mut replay = recorded(
+            "0|0|0|0,500|100|50|1,25|125|50|1,25|150|50|1,25|275|50|1,26|326|50|1,25|326|50|0,",
+        );
+        replay.clock_rate = 1.5;
+        let j = run(&replay, SLIDER);
+        let tail = j.events.iter().find(|e| e.part == Part::Tail).unwrap();
+        assert_eq!((tail.result, tail.ms), (Grade::Drop, 601.));
+        assert_eq!(super::sample_gap(1.), 21.);
+        assert!(super::sample_gap(1.5) >= 26.);
+    }
+
+    #[test]
+    fn tail_observation_accounts_for_surrounding_frame_pacing() {
+        // 先出现 21、18、18、17 ms 的采样间隔。窗口刚开 4 ms 才有第一帧，
+        // 这一次的偏迟仍在邻近采样的波动内，不应把随后出圈提前到开窗之前。
+        let replay = recorded(
+            "0|0|0|0,494|100|50|1,21|146|50|1,18|175|50|1,18|220|50|1,17|252|50|1,18|276|50|1,15|286|50|1,18|315|50|0,",
+        );
+        let j = run(&replay, SLIDER);
+        let tail = j.events.iter().find(|e| e.part == Part::Tail).unwrap();
+        assert_eq!((tail.result, tail.ms), (Grade::Hit, 568.));
+    }
+
+    #[test]
+    fn rounded_normal_frame_needs_an_outward_path_and_no_additional_hit_frame() {
+        let chart = "100,50,500,2,0,L|210:50,1,100.4";
+        let check = |middle: &str| {
+            let replay = recorded(&format!(
+                "0|0|0|0,500|100|50|1,13|120|50|1,17|151|50|1,17|187|50|1,17|234|50|1,{middle}17|360|50|1,3|360|50|1,10|360|50|0,"
+            ));
+            run(&replay, chart).events.last().unwrap().result
+        };
+        // 564 ms 的普通采样恰好早于 564.4 ms，下一帧光标已远离。
+        assert_eq!(check("17|320|50|1,"), Grade::Drop);
+        // 保留额外判定帧或只在圈边移动时，不能只凭采样早半毫秒就判掉尾。
+        assert_eq!(check("1|235|50|1,16|320|50|1,"), Grade::Hit);
+        assert_eq!(check("17|244|50|1,"), Grade::Hit);
+    }
 
     #[test]
     fn other_finger_must_be_released_before_taking_over() {
@@ -817,6 +1038,13 @@ mod tests {
         r.mods = vec![serde_json::json!({"acronym":"WU"})];
         r.configure_ramp(500., 600.);
         assert!(r.is_variable());
+        assert_eq!(run(&r, SLIDER).events[2].result, Grade::Hit);
+        // 同一段轨迹，位于 WU 长图的第一个恒速区间时应当和 NM 一样核对尾判。
+        r.configure_ramp(500., 180500.);
+        assert_eq!(run(&r, SLIDER).events[2].result, Grade::Drop);
+        // AS 的时钟是由重演结果估算，不能反过来充当额外录帧证据。
+        r.mods = vec![serde_json::json!({"acronym":"AS"})];
+        r.configure_adaptive(std::iter::empty());
         assert_eq!(run(&r, SLIDER).events[2].result, Grade::Hit);
         let stopped = recorded(&format!("{begin}17|120|50|1,"));
         assert_eq!(run(&stopped, SLIDER).events[2].result, Grade::Hit);

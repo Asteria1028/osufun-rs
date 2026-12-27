@@ -46,18 +46,27 @@ impl Sweep {
     }
 
     /// 按下前可能带入一截松键移动，松开前也可能少记一截按住时的角度。
-    /// 只有剔除或补回整段位移后恰在额外录帧跨圈，才采纳该种解释。
+    /// 先保留按键边界最后一毫秒的位移，再尝试完整位移。只有修正后恰在
+    /// 同键额外录帧跨圈才采纳，不能把每次按下都视作漏记了一个采样周期。
     fn reconcile(
         &mut self,
-        entry: (f32, f32),
-        released: f32,
+        entry: (f32, [f32; 2]),
+        released: [f32; 2],
         before: f32,
         ms: f32,
         delta: f32,
     ) -> bool {
-        let (pressed_at, onset) = entry;
+        let (pressed_at, [onset, adjusted]) = entry;
+        let [release, adjusted_release] = released;
         let after = self.offset();
-        for correction in [onset, onset - released, -released] {
+        for correction in [
+            adjusted,
+            adjusted - adjusted_release,
+            -adjusted_release,
+            onset,
+            onset - release,
+            -release,
+        ] {
             let a = before - correction;
             let b = after - correction;
             // 已经记下的那一圈只是过早结算，此时修正时刻而不重复计分。
@@ -143,8 +152,9 @@ pub(super) fn progress(
     let begin = frames.partition_point(|f| f.ms < note.start);
     let mut sweep = Sweep::default();
     let (mut entry, mut wrapped) = (None, None);
-    let mut release_motion = 0.;
+    let mut release_motion = [0.; 2];
     let mut previous_step = 0.;
+    let mut saw_regular_frame = false;
     let mut prev = begin
         .checked_sub(1)
         .map(|i| angle(frames[i].x, frames[i].y));
@@ -158,12 +168,32 @@ pub(super) fn progress(
         let now = angle(frame.x, frame.y);
         let delta = signed_angle(now - prev.unwrap_or(now));
         prev = Some(now);
-        let rate = replay.rate_at(frame.ms);
+        let clock_rate = replay.rate_at(frame.ms);
         let gap = frame.ms - prior.ms;
+        // 60 Hz 按实际时间限频，DT 的正常间隔换算成谱面时间已达 25 ms。
+        // 仅放宽首尾运动估计的间隔，不扩大穿过圆心等方向歧义的窗口。
+        let period = Frame::sample_interval(clock_rate);
         let sampled = replay.is_lazer && gap > 0. && gap <= MAX_FRAME_GAP + 1.;
+        let edge_sample = replay.is_lazer && gap > 1. && gap <= MAX_FRAME_GAP.max(period) + 1.;
+        saw_regular_frame |= edge_sample && gap + 1. >= period;
+        // 变速跨档时，一段录帧之间可能经历多次场地更新。按实际经过的时间
+        // 平均这段运动的倍率，不能直接用末尾倍率放大全段角位移。
+        let rate = if edge_sample && replay.is_variable() && replay.rate_at(prior.ms) != clock_rate
+        {
+            let elapsed = replay.real_time(frame.ms.into()) - replay.real_time(prior.ms.into());
+            (f64::from(gap) / elapsed) as f32
+        } else {
+            clock_rate
+        };
+        // 录帧最多精确到 1 ms。逐毫秒输入本身已经给出按下前的位置，没有
+        // 额外的整段位移可扣。稀疏采样的首尾则保留两种候选，不改变普通轨迹。
+        let edge = |fraction: f32| {
+            let step = delta * rate;
+            [step * fraction, step * (fraction - 1. / gap).max(0.)]
+        };
         if frame.buttons == 0 {
             if prior.buttons != 0 {
-                release_motion = if sampled { delta * rate } else { 0. };
+                release_motion = if edge_sample { edge(1.) } else { [0.; 2] };
             }
             entry = None;
             wrapped = None;
@@ -176,12 +206,12 @@ pub(super) fn progress(
         if prior.buttons == 0 || index == begin {
             let fraction = if prior.buttons == 0 {
                 1.
-            } else if gap > 0. && frame.ms > note.start {
+            } else if gap > 0. && frame.ms >= note.start {
                 ((note.start - prior.ms) / gap).clamp(0., 1.)
             } else {
                 0.
             };
-            entry = (sampled && fraction > 0.).then_some((frame.ms, delta * rate * fraction));
+            entry = (edge_sample && fraction > 0.).then(|| (frame.ms, edge(fraction)));
             wrapped = None;
             previous_step = 0.;
         }
@@ -193,7 +223,7 @@ pub(super) fn progress(
         if reversing {
             let extra = -delta.signum() * 360. * rate;
             if sweep.turns == 0
-                && entry.is_some_and(|(at, d)| at == prior.ms && d * delta < 0.)
+                && entry.is_some_and(|(at, d)| at == prior.ms && d[0] * delta < 0.)
                 && frames
                     .get(index + 1)
                     .is_some_and(|&n| crosses_centre(prior, frame, n, delta, rate))
@@ -205,7 +235,7 @@ pub(super) fn progress(
             }
         }
         sweep.total += delta * rate;
-        let forced = replay.is_lazer && frame.forced_after(&prior, rate);
+        let forced = replay.is_lazer && frame.forced_after(&prior, clock_rate);
         if forced {
             if let Some(extra) = wrapped.take() {
                 // 翻转本帧即可跨圈，或者先前的歧义在本帧及紧邻的采样步被证实。
@@ -219,11 +249,12 @@ pub(super) fn progress(
                 {
                     sweep.total += extra;
                 }
-            } else if let Some(start) = entry
+            } else if saw_regular_frame
+                && let Some(start) = entry
                 && sweep.reconcile(start, release_motion, before, frame.ms, delta)
             {
                 entry = None;
-                release_motion = 0.;
+                release_motion = [0.; 2];
             }
         }
         previous_step = if forced || prior.buttons != frame.buttons {
