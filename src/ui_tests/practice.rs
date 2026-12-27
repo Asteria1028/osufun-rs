@@ -348,6 +348,12 @@ fn skills_does_not_lose_selected_difficulty_to_search_clear(cx: &mut TestAppCont
                 s.practice.filter.actor = "id:42".into();
                 s.practice.filter.page = Page::Library;
                 s.practice.filter.text = "northern lights".into();
+                s.library.tapping.history.push(crate::tapping::Record {
+                    seconds: 5,
+                    total: 2,
+                    peak: 1,
+                    ..Default::default()
+                });
                 s.practice
                     .search
                     .update(cx, |f, cx| f.set_value("northern lights", w, cx));
@@ -369,8 +375,22 @@ fn skills_does_not_lose_selected_difficulty_to_search_clear(cx: &mut TestAppCont
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
+            let data = view.read(cx).practice.skills.as_ref().unwrap();
+            assert_eq!(data.peak, Some(1.));
+            assert!(data.picks.is_empty());
+            let retry = w.find("skills-chart-speed");
+            assert!(retry.visible() && retry.bounds().bottom() <= px(height));
+            w.click("skills-chart-speed", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
             let p = &view.read(cx).practice;
             let data = p.skills.as_ref().unwrap();
+            assert_eq!(view.read(cx).library.tapping.history[0].peak, 1);
+            assert_eq!(data.peak, None);
+            assert!(w.try_find("skills-chart-speed").is_none());
             assert_eq!(data.picks.len(), 3);
             assert!(w.find("skills-back").visible());
             assert!(w.find("skills-summary").visible());

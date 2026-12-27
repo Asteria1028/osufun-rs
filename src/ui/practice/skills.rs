@@ -293,18 +293,34 @@ impl Studio {
         }
         body = body.child(heading.test_support());
         if data.picks.is_empty() {
+            let limited = data.adjustment == Some(Adjustment::Speed) && data.verified > 0;
             let reason = if data.focus.is_none() {
                 "没有识别到足够连续的配置，暂不推荐。"
             } else if data.map.stars <= 0. {
                 "本机尚无这张谱面的星数，无法匹配相近难度。"
+            } else if limited {
+                "按最近一次手速测试的峰值，未找到合适的练习谱面。"
             } else {
                 "已检查的本机难度中，暂无配置和速度都合适的谱面。"
             };
             body = body.child(
-                text(reason, 12.5, MUTED)
+                row()
+                    .gap(px(10.))
                     .p(px(12.))
                     .rounded(px(10.))
-                    .bg(rgb(PANEL)),
+                    .bg(rgb(PANEL))
+                    .child(text(reason, 12.5, MUTED).flex_1().min_w_0())
+                    .when(limited, |r| {
+                        r.child(
+                            action("skills-chart-speed", I::RefreshCw, "按原谱速度重试", false)
+                                .text_color(rgb(ACCENT))
+                                .tooltip(|w, cx| {
+                                    Tooltip::new("仅本次忽略手速峰值，保留测试记录").build(w, cx)
+                                })
+                                .on_click(cx.listener(|s, _, _, cx| s.retry_at_chart_speed(cx)))
+                                .test_support(),
+                        )
+                    }),
             );
         } else {
             let why = match data.adjustment {

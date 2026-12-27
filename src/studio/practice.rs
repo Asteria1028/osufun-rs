@@ -940,6 +940,23 @@ impl Studio {
     }
 
     pub(crate) fn analyze_practice(&mut self, key: i64, cx: &mut Context<Self>) {
+        let peak = self
+            .library
+            .tapping
+            .history
+            .first()
+            .map(|test| test.peak as f32);
+        self.load_practice_skills(key, peak, cx);
+    }
+
+    pub(crate) fn retry_at_chart_speed(&mut self, cx: &mut Context<Self>) {
+        if let Some(skills) = self.practice.skills.as_ref() {
+            // 只改变本次推荐的速度上限，保留测试历史和下一张谱面的默认行为。
+            self.load_practice_skills(skills.map.key, None, cx);
+        }
+    }
+
+    fn load_practice_skills(&mut self, key: i64, peak: Option<f32>, cx: &mut Context<Self>) {
         let p = &mut self.practice;
         if p.analyzing
             || p.searching
@@ -955,12 +972,6 @@ impl Studio {
         let Some(db) = p.db.as_ref().map(Arc::downgrade) else {
             return;
         };
-        let peak = self
-            .library
-            .tapping
-            .history
-            .first()
-            .map(|test| test.peak as f32);
         // 分析页仍然属于选中的同一条成绩。保留对照录像并允许已发起的 PP 查询完成，
         // 选中其他成绩、重建列表或离开练习室时再由 choose / invalidate 统一取消。
         p.stop_skills();
