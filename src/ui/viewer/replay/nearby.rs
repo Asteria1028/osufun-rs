@@ -44,7 +44,7 @@ struct Nearby {
 
 pub(super) fn mistakes(
     track: &ReplayTrack,
-    ms: f32,
+    count: usize,
     window: &mut Window,
     cx: &mut Context<Playback>,
 ) -> Option<impl IntoElement + use<>> {
@@ -54,9 +54,7 @@ pub(super) fn mistakes(
     {
         return None;
     }
-    let current = indices
-        .partition_point(|&i| track.judgements.events[i].ms <= ms)
-        .saturating_sub(1);
+    let current = count.saturating_sub(1);
     panel(track, Scope::Mistakes, indices, current, window, cx)
 }
 
@@ -162,7 +160,6 @@ impl Render for Nearby {
                 let (grade, color) = category(Filter::classify(event).unwrap_or(Filter::Miss));
                 let player = self.player.clone();
                 let selected = s.current == i;
-                let ms = event.ms;
                 button((id, i))
                     .w_full()
                     .h(px(30.))
@@ -196,7 +193,10 @@ impl Render for Nearby {
                             }
                             Scope::Mistakes if !p.review.open => {
                                 w.focus(&p.focus, cx);
-                                p.inspect_ms(ms, cx);
+                                p.scrub = None;
+                                p.review.dragging = false;
+                                p.review.locate_mistake(&mut p.player, i);
+                                cx.notify();
                             }
                             _ => {}
                         });

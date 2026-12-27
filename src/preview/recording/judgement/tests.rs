@@ -95,9 +95,12 @@ fn timing_grades_misses_and_seeking_use_prefixes() {
     assert_eq!(j.first_event(1).unwrap().offset_ms, Some(-50.));
     assert!(j.ur(500.).is_none());
     assert!((j.ur(800.).unwrap() - 495.).abs() < 0.01);
-    assert_eq!(j.next_mistake(0., true).unwrap().object, 3);
-    assert_eq!(j.next_mistake(2000., false).unwrap().object, 3);
-    assert!(j.next_mistake(2000., true).is_none());
+    assert_eq!(j.events[j.next_mistake(0., true, None).unwrap()].object, 3);
+    assert_eq!(
+        j.events[j.next_mistake(2000., false, None).unwrap()].object,
+        3
+    );
+    assert!(j.next_mistake(2000., true, None).is_none());
     replay.recorded.great = 1;
     replay.recorded.ok = 1;
     replay.recorded.meh = 1;

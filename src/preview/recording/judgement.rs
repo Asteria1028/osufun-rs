@@ -291,15 +291,38 @@ impl Judgements {
         &self.mistakes
     }
 
-    pub fn next_mistake(&self, ms: f32, forward: bool) -> Option<&Event> {
-        let next = if forward {
-            self.mistakes.partition_point(|&i| self.events[i].ms <= ms)
+    /// 失误和复盘筛选都保存原判定数组的下标。仅在播放头仍指向该事件时沿用显式选择。
+    pub fn selected_at(&self, ms: f32, selected: Option<usize>) -> Option<usize> {
+        selected.filter(|&id| self.events.get(id).is_some_and(|event| event.ms == ms))
+    }
+
+    /// 返回列表内序号。同一帧可能同时结算前一物件的 Miss 和下一次击打，按事件顺序逐个查看。
+    pub fn adjacent_index(
+        &self,
+        list: &[usize],
+        ms: f32,
+        selected: Option<usize>,
+        forward: bool,
+    ) -> Option<usize> {
+        let current = self.selected_at(ms, selected);
+        let split = if let Some(id) = current {
+            list.partition_point(|&i| if forward { i <= id } else { i < id })
         } else {
-            self.mistakes
-                .partition_point(|&i| self.events[i].ms < ms)
-                .checked_sub(1)?
+            list.partition_point(|&i| {
+                let at = self.events[i].ms;
+                if forward { at <= ms } else { at < ms }
+            })
         };
-        self.events.get(*self.mistakes.get(next)?)
+        if forward {
+            (split < list.len()).then_some(split)
+        } else {
+            split.checked_sub(1)
+        }
+    }
+
+    pub fn next_mistake(&self, ms: f32, forward: bool, selected: Option<usize>) -> Option<usize> {
+        let index = self.adjacent_index(&self.mistakes, ms, selected, forward)?;
+        Some(self.mistakes[index])
     }
 
     pub fn tracking(&self, object: usize, ms: f32) -> bool {

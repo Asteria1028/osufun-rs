@@ -31,6 +31,7 @@ pub(crate) struct Review {
     pub pending: bool,
     pressure_pending: bool,
     pub failed: bool,
+    /// 原始判定序号，普通回放和不同筛选列表里的行号不能互换。
     selected: Option<usize>,
     cancel: Arc<AtomicBool>,
 }
@@ -225,10 +226,8 @@ impl Review {
         if list.is_empty() {
             return None;
         }
-        if let Some(i) = self.selected
-            && list
-                .get(i)
-                .is_some_and(|&idx| track.judgements.events[idx].ms == ms)
+        if let Some(id) = self.selected_at(track, ms)
+            && let Ok(i) = list.binary_search(&id)
         {
             return Some(i);
         }
@@ -241,33 +240,64 @@ impl Review {
 
     pub fn select(&mut self, player: &mut Player, filter: Filter) {
         self.filter = filter;
-        self.selected = None;
         let Some(track) = player.replay.as_ref() else {
             return;
         };
         let list = self.indices();
-        let i = list.partition_point(|&n| track.judgements.events[n].ms < player.position());
+        let i = self
+            .selected_at(track, player.position())
+            .and_then(|id| list.binary_search(&id).ok())
+            .unwrap_or_else(|| {
+                list.partition_point(|&n| track.judgements.events[n].ms < player.position())
+            });
         self.locate(player, i.min(list.len().saturating_sub(1)));
     }
 
     pub fn adjacent(&self, track: &ReplayTrack, ms: f32, forward: bool) -> Option<usize> {
-        let list = self.indices();
-        let at = |idx: usize| track.judgements.events[idx].ms;
-        // 精确选中时按序号移动，使同毫秒叠打的两个节点也能分别查看。
-        if let Some(i) = self.selected
-            && list.get(i).is_some_and(|&n| at(n) == ms)
-        {
-            return if forward {
-                (i + 1 < list.len()).then_some(i + 1)
-            } else {
-                i.checked_sub(1)
-            };
-        }
-        if forward {
-            let i = list.partition_point(|&n| at(n) <= ms);
-            (i < list.len()).then_some(i)
+        track
+            .judgements
+            .adjacent_index(self.indices(), ms, self.selected, forward)
+    }
+
+    pub fn selected_at(&self, track: &ReplayTrack, ms: f32) -> Option<usize> {
+        track.judgements.selected_at(ms, self.selected)
+    }
+
+    pub fn mistake_count(&self, track: &ReplayTrack, ms: f32) -> usize {
+        let j = &track.judgements;
+        if let Some(id) = self.selected_at(track, ms) {
+            j.mistakes().partition_point(|&i| i <= id)
         } else {
-            list.partition_point(|&n| at(n) < ms).checked_sub(1)
+            j.mistakes().partition_point(|&i| j.events[i].ms <= ms)
+        }
+    }
+
+    pub fn jump_mistake(&mut self, player: &mut Player, forward: bool) {
+        if let Some(id) = player.jump_mistake(forward, self.selected) {
+            self.remember_mistake(player, id);
+        }
+    }
+
+    pub fn locate_mistake(&mut self, player: &mut Player, index: usize) {
+        if let Some(track) = &player.replay
+            && let Some(&id) = track.judgements.mistakes().get(index)
+        {
+            self.inspect(player, track.judgements.events[id].ms);
+            self.remember_mistake(player, id);
+        }
+    }
+
+    fn remember_mistake(&mut self, player: &Player, id: usize) {
+        self.first_break = false;
+        self.selected = Some(id);
+        // 用户在普通回放主动选了失误，重新进入复盘时不能让旧筛选遮住它。
+        if !self.open
+            && let Some(track) = &player.replay
+        {
+            self.keys = false;
+            if Filter::classify(&track.judgements.events[id]) != Some(self.filter) {
+                self.filter = Filter::All;
+            }
         }
     }
 
@@ -284,12 +314,13 @@ impl Review {
             && let Some(&id) = self.indices().get(i)
         {
             let ms = track.judgements.events[id].ms;
-            self.selected = Some(i);
             self.inspect(player, ms);
+            self.selected = Some(id);
         }
     }
 
     pub fn inspect(&mut self, player: &mut Player, ms: f32) {
+        self.selected = None;
         if player.playing {
             player.toggle_play();
         }

@@ -213,7 +213,12 @@ impl Playback {
             .child(rule())
             .child(keys)
             .child(interval_card(data, sample.press_count()))
-            .children(nearby::mistakes(track, position, window, cx))
+            .children(nearby::mistakes(
+                track,
+                self.review.mistake_count(track, position),
+                window,
+                cx,
+            ))
             .child(rule())
             .child(self.replay_rates(data.rate_at(position), cx))
             .child(self.replay_loop(cx))

@@ -56,7 +56,7 @@ fn terminal_zero_health_keeps_the_last_hit_but_not_the_animation() {
     let final_state = j.at(r.last_ms);
     assert_eq!((final_state.combo, final_state.miss), (2, 0));
     assert_eq!(j.objects, [Some(0), Some(1), None, None]);
-    assert!(j.next_mistake(0., true).is_none());
+    assert!(j.next_mistake(0., true, None).is_none());
 
     // NF 允许在血量归零后继续。历史上曾归零、结尾却已回复，也不是提前失败。
     r.mods = vec![json!({"acronym":"NF"})];
@@ -284,8 +284,14 @@ fn missing_samples_and_non_play_actions_cannot_create_a_new_press() {
     assert_eq!(j.at(949.).combo, 1);
     assert_eq!(j.at(950.).combo, 0);
     assert_eq!(j.at(1600.).combo, 1);
-    assert_eq!(j.next_mistake(950., true).unwrap().object, 2);
-    assert_eq!(j.next_mistake(1250., false).unwrap().object, 1);
+    assert_eq!(
+        j.events[j.next_mistake(950., true, None).unwrap()].object,
+        2
+    );
+    assert_eq!(
+        j.events[j.next_mistake(1250., false, None).unwrap()].object,
+        1
+    );
 }
 
 #[test]

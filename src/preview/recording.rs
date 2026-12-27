@@ -635,10 +635,8 @@ impl Player {
     }
 
     /// 暂停在重演出现失误的时刻，方便继续逐帧检查。
-    pub fn jump_mistake(&mut self, forward: bool) {
-        let Some(track) = self.replay.as_ref() else {
-            return;
-        };
+    pub fn jump_mistake(&mut self, forward: bool, selected: Option<usize>) -> Option<usize> {
+        let track = self.replay.as_ref()?;
         if let Some(inputs) = &track.lanes {
             let idx = inputs.missed.partition_point(|&(t, _)| {
                 if forward {
@@ -659,19 +657,17 @@ impl Player {
                 }
                 self.seek(ms);
             }
-            return;
+            return None;
         }
-        let Some(target) = track
+        let id = track
             .judgements
-            .next_mistake(self.position(), forward)
-            .map(|e| e.ms)
-        else {
-            return;
-        };
+            .next_mistake(self.position(), forward, selected)?;
+        let target = track.judgements.events[id].ms;
         if self.playing {
             self.toggle_play();
         }
         self.seek(target);
+        Some(id)
     }
 
     pub fn nearest_mistake(&self, ms: f32, radius: f32) -> Option<usize> {
@@ -1201,7 +1197,7 @@ Sprite,Overlay,Centre,"hitcircle.png",320,240
             ensure!(checks >= 8 && p.position() > 1600., "{id} 音效时钟未推进");
             p.toggle_play();
             p.seek(0.);
-            p.jump_mistake(true);
+            p.jump_mistake(true, None);
             ensure!(p.position() > 3900. && !p.playing);
         }
         Ok(())
@@ -1212,7 +1208,7 @@ Sprite,Overlay,Centre,"hitcircle.png",320,240
         for name in ["DT", "HT", "AS", "WD", "WU"] {
             let mut p = dynamic_recording(name)?.into_player(true, true);
             p.set_watch_rate(0.5);
-            p.jump_mistake(true);
+            p.jump_mistake(true, None);
             let at = p.position();
             assert_eq!(p.nearest_mistake(at - 5., 4.), None);
             assert_eq!(p.nearest_mistake(at + 2., 4.), Some(0));

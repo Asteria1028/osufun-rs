@@ -187,7 +187,7 @@ fn an_unreachable_tick_breaks_backfill_and_requires_inner_reentry_for_the_tail()
         assert_eq!(j.events[2].ms, 940.);
         assert!(!j.tracking(0, 950.));
         assert_eq!(j.tracking(0, 970.), tail == Hit);
-        assert_eq!(j.next_mistake(940., true).unwrap().ms, 950.);
+        assert_eq!(j.events[j.next_mistake(940., true, None).unwrap()].ms, 950.);
     }
 }
 

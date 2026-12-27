@@ -375,8 +375,9 @@ impl Playback {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let judges = &track.judgements;
+        let selected = self.review.selected_at(track, ms);
         let jump = |forward: bool| {
-            let enabled = judges.next_mistake(ms, forward).is_some();
+            let enabled = judges.next_mistake(ms, forward, selected).is_some();
             let btn = if forward {
                 tool("replay-mistake-next", I::ChevronRight, "下一处失误")
             } else {
@@ -389,15 +390,13 @@ impl Playback {
                     w.focus(&s.focus, cx);
                     if enabled {
                         s.scrub = None;
-                        s.player.jump_mistake(forward);
+                        s.review.jump_mistake(&mut s.player, forward);
                         cx.notify();
                     }
                 }))
                 .test_support()
         };
-        let count = judges
-            .mistakes()
-            .partition_point(|&i| judges.events[i].ms <= ms);
+        let count = self.review.mistake_count(track, ms);
         let mut hint = "包含 Miss 和滑条漏点。点击箭头定位，点击金色标记循环回看".to_owned();
         if self.replay_key_available("j", cx) && self.replay_key_available("k", cx) {
             hint.push_str("  ·  J / K");
@@ -405,9 +404,8 @@ impl Playback {
         let mistake = count
             .checked_sub(1)
             .map(|index| (index, &judges.events[judges.mistakes()[index]]));
-        let idx = judges.events.partition_point(|e| e.ms <= ms);
-        let timing = idx
-            .checked_sub(1)
+        let timing = selected
+            .or_else(|| judges.events.partition_point(|e| e.ms <= ms).checked_sub(1))
             .and_then(|i| judges.events.get(i))
             .and_then(|e| {
                 let offset = e.offset_ms?;
@@ -431,16 +429,7 @@ impl Playback {
             ))
             .child(jump(true))
             .when_some(mistake, |r, (index, event)| {
-                use crate::preview::recording::judgement::Part;
-                let part = match event.part {
-                    Part::Circle => "圆圈",
-                    Part::Head => "滑条头",
-                    Part::Tick => "滑条刻度",
-                    Part::Repeat(_) => "折返",
-                    Part::Tail => "滑条尾",
-                    Part::Slider => "滑条",
-                    Part::Spinner => "转盘",
-                };
+                let part = part_name(event.part);
                 let label = format!(
                     "{}  ·  第 {} 个物件  ·  {part}\n从失误前 3 秒开始循环，可在右栏清除",
                     timestamp(event.ms),

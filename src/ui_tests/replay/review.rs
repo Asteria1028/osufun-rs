@@ -80,6 +80,78 @@ fn mistake_navigation_and_marker_review_do_not_toggle_the_stage_twice(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn selection_survives_coincident_judgements_and_review_filters(cx: &mut TestAppContext) {
+    use md5::{Digest, Md5};
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let map = temp.path().join("overlap.osu");
+    let replay = temp.path().join("overlap.osr");
+    // 1020 ms 点中第二个圆，第一拍同时判 Miss。后面两个圆又在同一时刻超时。
+    let raw = b"osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Overlap\nArtist:Example\nVersion:A\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n96,100,1000,1,0\n256,100,1100,1,0\n160,100,1500,1,0\n360,100,1500,1,0\n";
+    std::fs::write(&map, raw).unwrap();
+    std::fs::write(
+        &replay,
+        crate::replay::test_frames_osr(
+            &format!("{:x}", Md5::digest(raw)),
+            "0|0|0|0,1020|256|100|1,30|256|100|0,1200|100|100|0,",
+        ),
+    )
+    .unwrap();
+    let (handle, view) = profile(cx, 1180., 1000.);
+    drop_files(cx, handle, vec![replay, map]);
+    wait_for_load(cx, &view);
+    let child = cx
+        .update_window(handle.into(), |_, w, cx| {
+            let child = view.read(cx).preview.playback().unwrap().clone();
+            w.render_frame(cx);
+            w.click(("mistake-jump", 0usize), cx);
+            let p = &child.read(cx).player;
+            assert!(!p.playing && p.position() == 1020.);
+            let j = &p.replay.as_ref().unwrap().judgements;
+            assert_eq!(j.events[0].ms, j.events[1].ms);
+            assert_eq!(j.events[2].ms, j.events[3].ms);
+            w.click("replay-analysis", cx);
+            child
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        let check = |cx: &gpui_kit::App, object| {
+            let s = child.read(cx);
+            let track = s.player.replay.as_ref().unwrap();
+            let ms = s.player.position();
+            let id = s.review.selected_at(track, ms).unwrap();
+            assert_eq!(track.judgements.events[id].object, object);
+            if s.review.open {
+                let index = s.review.ordinal(track, ms).unwrap();
+                assert_eq!(s.review.indices()[index], id);
+            }
+        };
+        w.render_frame(cx);
+        check(cx, 0);
+        w.click("review-next", cx);
+        check(cx, 1);
+        w.click(("review-filter", 1usize), cx);
+        check(cx, 1);
+        w.click(("review-filter", 0usize), cx);
+        check(cx, 1);
+        w.click(("review-filter", 1usize), cx);
+        w.click("replay-analysis", cx);
+        w.click("replay-mistake-next", cx);
+        check(cx, 2);
+        w.click("replay-mistake-next", cx);
+        check(cx, 3);
+        w.click("replay-mistake-prev", cx);
+        check(cx, 2);
+        w.click("replay-analysis", cx);
+        check(cx, 2);
+        w.click("replay-back", cx);
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn review_crosshair_stays_on_the_note_when_the_skin_frames_the_field(cx: &mut TestAppContext) {
     use crate::skin::Skin;
     use std::sync::{Arc, atomic::AtomicBool};

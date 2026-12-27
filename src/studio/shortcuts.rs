@@ -250,7 +250,7 @@ impl Studio {
                         Some(1) => p.seek_by(-5000.),
                         Some(2) => p.seek_by(5000.),
                         Some(3) if !ev.is_held => p.toggle_mute(),
-                        None if key == "j" || key == "k" => p.jump_mistake(key == "k"),
+                        None if key == "j" || key == "k" => v.review.jump_mistake(p, key == "k"),
                         None if key == "," => p.step_frame(false),
                         None if key == "." => p.step_frame(true),
                         None if key == "[" && !ev.is_held => p.mark_a(),
