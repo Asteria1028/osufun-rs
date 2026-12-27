@@ -685,7 +685,8 @@ fn replay_storyboard_reloads_only_visuals_and_discards_late_frames(cx: &mut Test
 
 #[gpui_kit::test]
 fn replay_skin_drop_preserves_paused_time_and_loop(cx: &mut TestAppContext) {
-    use std::io::Write;
+    use crate::preview::recording::{aim::Filter, analysis::Metric};
+    use std::{io::Write, sync::Arc};
     cx.update(gpui_kit::init);
     let temp = tempfile::tempdir().unwrap();
     let osr = temp.path().join("test.osr");
@@ -712,8 +713,20 @@ fn replay_skin_drop_preserves_paused_time_and_loop(cx: &mut TestAppContext) {
             p.seek(2500.);
             p.mark_b();
             p.seek(1900.);
+            v.toggle_review(cx);
+            v.choose_metric(Metric::Stability, cx);
+            v.review.filter = Filter::Miss;
+            v.review.zoom = 2;
+            v.options_open = true;
             cx.notify()
         });
+    });
+    cx.run_until_parked();
+    let (old_data, cache) = cx.update(|cx| {
+        let v = view.read(cx).preview.playback().unwrap().read(cx);
+        let t = v.player.replay.as_ref().unwrap();
+        assert!(v.review.data.is_some());
+        (Arc::downgrade(&t.data), Arc::downgrade(&t.pp_cache))
     });
     drop_files(cx, handle, vec![osk.clone()]);
     wait_for_load(cx, &view);
@@ -732,10 +745,22 @@ fn replay_skin_drop_preserves_paused_time_and_loop(cx: &mut TestAppContext) {
         );
         let track = p.replay.as_ref().unwrap();
         assert_eq!(track.skin.as_ref().unwrap().name, "Timing Test");
+        let playback = s.preview.playback().unwrap().read(cx);
+        assert!(playback.options_open && playback.review.open);
+        assert_eq!(playback.review.metric, Metric::Stability);
+        assert!(playback.review.filter == Filter::Miss);
+        assert_eq!(playback.review.zoom, 2);
+        assert!(Arc::ptr_eq(&cache.upgrade().unwrap(), &track.pp_cache));
+        assert!(old_data.upgrade().is_none());
+        w.click("replay-stats-back", cx);
+        w.render_frame(cx);
+        assert!(w.find("review-trends").visible());
         w.click("replay-back", cx);
         w.remove_window();
     })
     .unwrap();
+    cx.run_until_parked();
+    assert!(cache.upgrade().is_none());
 }
 
 #[gpui_kit::test]
@@ -1025,6 +1050,34 @@ fn compare_replay_drag_seek_shortcuts_and_release(cx: &mut TestAppContext) {
         });
         drop_files(cx, handle, vec![b.clone()]);
         cx.run_until_parked();
+        let previous = cx.update(|cx| {
+            child.update(cx, |v, _| {
+                let c = v.comparison.as_mut().unwrap();
+                c.trail = false;
+                v.options_open = true;
+                Arc::downgrade(&c.companion().unwrap().data)
+            })
+        });
+        drop(child);
+        cx.update(|cx| {
+            view.update(cx, |s, cx| {
+                s.apply_skin(crate::preferences::ReplaySkin::Native, cx)
+            })
+        });
+        wait_for_load(cx, &view);
+        let child = cx.update(|cx| view.read(cx).preview.playback().unwrap().clone());
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(child.read(cx).options_open);
+            let session = child.read(cx).comparison.as_ref().unwrap();
+            assert!(!session.trail);
+            assert!(Arc::ptr_eq(
+                &previous.upgrade().unwrap(),
+                &session.companion().unwrap().data
+            ));
+            w.click("replay-stats-back", cx);
+        })
+        .unwrap();
         let (weak, primary_curve, when) = cx
             .update_window(handle.into(), |_, w, cx| {
                 w.render_frame(cx);
@@ -1101,6 +1154,9 @@ fn compare_replay_drag_seek_shortcuts_and_release(cx: &mut TestAppContext) {
             assert!(w.find("compare-segment").visible());
             if width > 1000. {
                 w.click("compare-visible", cx);
+                // 换肤后保留了关闭的拖尾。先打开验证响应，再关闭。
+                w.click("compare-trail", cx);
+                assert!(child.read(cx).comparison.as_ref().unwrap().trail);
                 w.click("compare-trail", cx);
                 w.click(("cursor-b", 2usize), cx);
                 let s = child.read(cx).comparison.as_ref().unwrap();

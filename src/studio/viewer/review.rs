@@ -193,6 +193,23 @@ impl Playback {
 }
 
 impl Review {
+    /// 复盘任务只会回写原来的播放实体。已完成的曲线可直接转移，
+    /// 未完成的任务由旧实体取消，只把用户的筛选和缩放交给新实体。
+    pub(super) fn take_for_skin(&mut self) -> Self {
+        let mut next = std::mem::take(self);
+        if next.pending || next.pressure_pending {
+            next.cancel.store(true, Ordering::Release);
+            next.cancel = Default::default();
+            next.pending = false;
+            next.pressure_pending = false;
+            next.data = None;
+            next.trace = None;
+        }
+        next.hover = None;
+        next.dragging = false;
+        next
+    }
+
     pub fn active_aim(&self) -> bool {
         self.open && !self.keys && self.data.is_some()
     }

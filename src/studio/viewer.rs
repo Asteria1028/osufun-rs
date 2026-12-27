@@ -73,6 +73,7 @@ pub(crate) struct Preview {
     pub(crate) allow_input_only: bool,
     // 补谱失败时只保留书签和文件标识，重试不必持有上一局的帧或图片。
     pending_bookmark: Option<([u8; 32], crate::preview::recording::Resume)>,
+    skin_view: Option<Box<replay::SkinView>>,
     pub(crate) replay_start: ReplayStart,
     state: PreviewState,
     recording: Option<replay::Request>,
@@ -167,6 +168,7 @@ impl Preview {
         self.recording = None;
         self.allow_input_only = false;
         self.pending_bookmark = None;
+        self.skin_view = None;
         self.replay_start = ReplayStart::Beginning;
         self.state = PreviewState::Closed;
     }

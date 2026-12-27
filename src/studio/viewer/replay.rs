@@ -1,5 +1,9 @@
 //! 只在打开回放时解压操作帧。加载和重试绑定当前会话，旧任务不能重新打开已关闭的回放。
-use super::{PreviewState, ReplayStart, Studio, comparison::Input};
+use super::{
+    Playback, PreviewState, ReplayStart, Studio,
+    comparison::{Input, Session},
+    review::Review,
+};
 use crate::{
     lazer::{Location, scores::Local},
     preferences::ReplaySkin,
@@ -26,7 +30,49 @@ enum Origin {
 enum Load {
     Start,
     Resume,
+    Skin,
     Inputs,
+}
+
+/// 换皮肤仍需重建打击音和故事板，但复盘结果、对照局及面板选择都与皮肤无关。
+/// 只在同一份回放的换肤期间转移所有权，关闭窗口或加载失败会立即丢弃。
+pub(super) struct SkinView {
+    options: bool,
+    clip_at: Option<f32>,
+    review: Review,
+    comparison: Option<Box<Session>>,
+    pp: std::sync::Arc<crate::preview::recording::pp::TimelineCache>,
+}
+
+impl SkinView {
+    fn take(v: &mut Playback) -> Option<Box<Self>> {
+        let pp = v.player.replay.as_ref()?.pp_cache.clone();
+        Some(Box::new(Self {
+            options: v.options_open,
+            clip_at: v.clips.as_ref().and_then(|c| c.opened_at),
+            review: v.review.take_for_skin(),
+            comparison: v.comparison.take(),
+            pp,
+        }))
+    }
+
+    fn restore(self, v: &mut Playback, cx: &mut Context<Playback>) {
+        if let Some(track) = &mut v.player.replay {
+            track.pp_cache = self.pp;
+        }
+        v.review = self.review;
+        if let Some(session) = self.comparison {
+            v.restore_comparison(session, cx);
+        } else if v.review.open && v.review.data.is_none() {
+            v.review.open = false;
+            v.toggle_review(cx);
+        }
+        if let Some(clips) = &mut v.clips {
+            clips.opened_at = self.clip_at;
+        }
+        v.options_open = self.options;
+        cx.notify();
+    }
 }
 
 #[derive(Clone)]
@@ -226,7 +272,7 @@ impl Studio {
         };
         self.library.settings.replay.skin = skin;
         self.save(cx);
-        self.start_recording(request, Load::Resume, cx);
+        self.start_recording(request, Load::Skin, cx);
     }
 
     pub fn drop_replay(
@@ -355,6 +401,13 @@ impl Studio {
         if self.practice.clips.is_some() {
             self.close_practice_clips(cx);
         }
+        let skin_view = if load == Load::Skin {
+            self.preview
+                .playback()
+                .and_then(|v| v.update(cx, |v, _| SkinView::take(v)))
+        } else {
+            None
+        };
         let resume = if load == Load::Start {
             None
         } else {
@@ -372,8 +425,11 @@ impl Studio {
         self.images.end_preview(cx);
         self.preview.begin(cx);
         self.preview.ratings.clear();
+        self.preview.skin_view = skin_view;
         self.preview.state = PreviewState::Loading(
-            if load == Load::Inputs {
+            if load == Load::Skin {
+                "正在应用皮肤…"
+            } else if load == Load::Inputs {
                 "正在读取操作轨迹…"
             } else {
                 "正在解析回放并核对谱面版本…"
@@ -384,7 +440,7 @@ impl Studio {
         let token = self.preview.token;
         let cancel = self.preview.cancel.clone();
         let location = self.location();
-        let other = if load == Load::Inputs {
+        let other = if load == Load::Inputs || self.preview.skin_view.is_some() {
             None
         } else {
             request.other.clone()
@@ -411,6 +467,7 @@ impl Studio {
                 if !s.preview.loading(token) || !s.preview.is_replay() {
                     return;
                 }
+                let skin_view = s.preview.skin_view.take();
                 match outcome {
                     Ok(recording) => {
                         // 重新选择原谱时保留当前时刻，期间录像文件若被替换则从头播放。
@@ -423,6 +480,7 @@ impl Studio {
                         let hold = pause || start == ReplayStart::SavedClips || s.images.hidden;
                         let mut p =
                             recording.into_player(s.preview.muted, hold || resume.is_some());
+                        let same_replay = resume.is_some();
                         if let Some((_, state)) = resume {
                             p.restore(state, hold);
                         }
@@ -433,6 +491,13 @@ impl Studio {
                         let can_compare =
                             !inputs || p.replay.as_ref().is_some_and(|t| t.clip_key.is_some());
                         s.install_player(p, cx);
+                        if let Some(saved) = skin_view
+                            && same_replay
+                            && !inputs
+                            && let Some(playback) = s.preview.playback()
+                        {
+                            playback.update(cx, |v, cx| saved.restore(v, cx));
+                        }
                         if start == ReplayStart::SavedClips
                             && let Some(playback) = s.preview.playback()
                         {

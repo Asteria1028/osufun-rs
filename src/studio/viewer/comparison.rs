@@ -61,6 +61,7 @@ pub(crate) struct InputSegment {
 
 pub(crate) struct Session {
     pub(super) input: Option<Input>,
+    pending_group: Vec<Input>,
     location: Location,
     cancel: Arc<AtomicBool>,
     pub busy: Option<&'static str>,
@@ -94,6 +95,7 @@ impl Session {
         self.selection = None;
         self.cumulative = false;
         self.input = None;
+        self.pending_group.clear();
         self.scroll = ScrollHandle::new();
         self.cancel.clone()
     }
@@ -272,6 +274,7 @@ impl Playback {
         self.comparison = Some(Box::new(Session {
             location,
             input: None,
+            pending_group: vec![],
             cancel: Default::default(),
             busy: None,
             error: None,
@@ -287,6 +290,24 @@ impl Playback {
             color: 0x67e4ff,
         }));
         if let Some(input) = other {
+            self.load_companion(input, cx);
+        } else {
+            self.load_candidates(cx);
+        }
+    }
+
+    pub(super) fn restore_comparison(&mut self, mut session: Box<Session>, cx: &mut Context<Self>) {
+        // 副局不使用主局的皮肤。已算好的对照结果可转移，仍在加载的只重发输入请求。
+        let pending = session.busy.is_some();
+        let group = std::mem::take(&mut session.pending_group);
+        let input = if pending { session.input.take() } else { None };
+        self.comparison = Some(session);
+        if !pending {
+            return;
+        }
+        if !group.is_empty() {
+            self.load_knockout(group, cx);
+        } else if let Some(input) = input {
             self.load_companion(input, cx);
         } else {
             self.load_candidates(cx);
@@ -333,6 +354,7 @@ impl Playback {
             c.selection = None;
             c.cumulative = false;
             c.input = None;
+            c.pending_group.clear();
             c.busy = None;
             c.error = None;
             c.selected = None;
@@ -558,6 +580,7 @@ impl Playback {
         self.scrub = None;
         self.options_open = false;
         let ticket = c.begin("正在按顺序核对各局录像…");
+        c.pending_group.clone_from(&inputs);
         let cancel = ticket.clone();
         let exe = c.location.exe.clone();
         let replay = track.data.clone();
@@ -594,6 +617,7 @@ impl Playback {
                     return;
                 };
                 c.busy = None;
+                c.pending_group.clear();
                 match group {
                     Ok(race) => {
                         c.loaded = Some(Loaded::Race(Arc::new(race)));

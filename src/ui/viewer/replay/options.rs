@@ -291,7 +291,17 @@ impl Playback {
                         button("replay-stats-back")
                             .px(px(8.))
                             .child(icon(I::ChartLine, 15., ACCENT))
-                            .child(strong("查看统计", 12., ACCENT))
+                            .child(strong(
+                                if self.comparison.is_some() {
+                                    "返回对比"
+                                } else if self.review.open {
+                                    "返回复盘"
+                                } else {
+                                    "查看统计"
+                                },
+                                12.,
+                                ACCENT,
+                            ))
                             .on_click(cx.listener(|s, _, w, cx| {
                                 w.focus(&s.focus, cx);
                                 s.options_open = false;
