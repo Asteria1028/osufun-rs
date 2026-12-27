@@ -48,27 +48,26 @@ impl Studio {
         });
         let sound = |music: bool| {
             let checked = if music { o.music } else { o.hits };
-            option(
-                if music { "movie-music" } else { "movie-hits" },
-                match (music, checked) {
-                    (true, true) => "✓ 音乐",
-                    (true, false) => "音乐关",
-                    (false, true) => "✓ 打击音",
-                    (false, false) => "打击音关",
-                },
-                checked,
-            )
-            .on_click(cx.listener(move |s, _, _, cx| {
-                if let Some(e) = &mut s.preview.editor {
-                    if music {
-                        e.config.music = !e.config.music
-                    } else {
-                        e.config.hits = !e.config.hits
+            button(if music { "movie-music" } else { "movie-hits" })
+                .px(px(10.))
+                .h(px(33.))
+                .flex_1()
+                .min_w_0()
+                .bg(rgb(CARD))
+                .child(strong(if music { "音乐" } else { "打击音" }, 12., INK))
+                .child(space())
+                .child(motion::toggle(checked))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if let Some(e) = &mut s.preview.editor {
+                        if music {
+                            e.config.music = !e.config.music
+                        } else {
+                            e.config.hits = !e.config.hits
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
-                }
-            }))
-            .test_support()
+                }))
+                .test_support()
         };
         col()
             .gap(px(15.))
@@ -102,37 +101,46 @@ impl Studio {
                             .test_support(),
                     ),
             )
-            .child(
-                group("原局声音").child(row().gap(px(6.)).child(sound(true)).child(sound(false))),
-            )
+            .child(group("音轨").child(row().gap(px(6.)).child(sound(true)).child(sound(false))))
             .child(text(
-                "导出遵循原局速度，忽略观看倍速。音乐和音效来自本机文件，分享前请确认使用授权。",
+                if o.music || o.hits {
+                    "按原局速度导出，分享前请确认音轨授权。"
+                } else {
+                    "将以原局速度导出无声视频。"
+                },
                 12.,
                 MUTED,
             ))
-            .child(text(
-                "需要 FFmpeg。可将可执行文件放在程序旁，或加入系统 PATH。",
-                12.,
-                MUTED,
-            ))
+            .when(!e.preparing && !e.ffmpeg_available, |v| {
+                v.child(text(
+                    "请将 FFmpeg 放到程序所在目录，或加入系统 PATH 后重新检测。",
+                    12.,
+                    GOLD,
+                ))
+            })
     }
 
     pub(super) fn movie_visuals(&self, e: &Editor, cx: &Context<Self>) -> Div {
         let style = &e.config.style;
         let toggles = [
-            ("原局皮肤", style.skin, e.has_skin),
-            ("光标拖尾", style.trail, true),
-            ("故事板", style.story, e.has_story),
-            ("背景视频", style.video, e.has_video),
-            ("开场曲名", style.intro, true),
-            ("结束小结", style.outro, true),
-            ("匿名展示", style.anonymous, true),
-            ("对照光标", e.include_guest, e.input.ghost.is_some()),
+            ("回放皮肤", style.skin, e.has_skin, "默认外观"),
+            ("光标拖尾", style.trail, true, ""),
+            ("故事板", style.story, e.has_story, "未载入"),
+            ("背景视频", style.video, e.has_video, "无本机视频"),
+            ("开场曲名", style.intro, true, ""),
+            ("结束小结", style.outro, true, ""),
+            ("隐藏玩家信息", style.anonymous, true, ""),
+            (
+                "对照光标",
+                e.include_guest,
+                e.input.ghost.is_some(),
+                "未添加对照",
+            ),
         ];
         let choices = toggles
             .into_iter()
             .enumerate()
-            .map(|(i, (label, on, enabled))| {
+            .map(|(i, (label, on, enabled, reason))| {
                 button(("movie-visual", i))
                     .w_full()
                     .h(px(30.))
@@ -140,19 +148,13 @@ impl Studio {
                     .bg(rgb(CARD))
                     .child(text(label, 12., INK))
                     .child(space())
-                    .child(text(
-                        if !enabled {
-                            "不可用"
-                        } else if on {
-                            "已开启"
-                        } else {
-                            "关闭"
-                        },
-                        12.,
-                        if on { MINT } else { MUTED },
-                    ))
-                    .opacity(if enabled { 1. } else { 0.58 })
+                    .when(!enabled, |r| {
+                        r.cursor_default()
+                            .opacity(0.75)
+                            .child(text(reason, 12., MUTED))
+                    })
                     .when(enabled, |b| {
+                        let b = b.child(motion::toggle(on));
                         b.on_click(cx.listener(move |s, _, _, cx| {
                             s.edit_movie(
                                 |e| {
@@ -239,10 +241,13 @@ impl Studio {
                     })),
             )
             .children(choices)
-            .child(text(
-                "皮肤自带的光标使用原有配色。背景视频仅在导出时解码。",
-                11.5,
-                MUTED,
-            ))
+            .when(style.skin || style.video, |r| {
+                let hint = match (style.skin, style.video) {
+                    (true, true) => "皮肤光标沿用原色。背景视频仅在导出时显示。",
+                    (true, false) => "皮肤光标沿用原色。",
+                    _ => "背景视频仅在导出时显示。",
+                };
+                r.child(text(hint, 11.5, MUTED))
+            })
     }
 }

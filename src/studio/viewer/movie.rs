@@ -90,6 +90,7 @@ pub(crate) struct Editor {
     pub preparing: bool,
     pub rendering: bool,
     pub include_guest: bool,
+    pub ffmpeg_available: bool,
     pub has_video: bool,
     pub has_story: bool,
     pub has_skin: bool,
@@ -360,6 +361,7 @@ impl Studio {
             trim: None,
             scroll: Default::default(),
             preparing: true,
+            ffmpeg_available: false,
             rendering: true,
             loading: false,
             include_guest,
@@ -373,7 +375,7 @@ impl Studio {
         self.preview.release_replay_images(cx);
         cx.spawn(async move |view, cx| {
             let flag = cancel.clone();
-            let (pp, clips) = cx
+            let (pp, clips, ffmpeg_available) = cx
                 .background_executor()
                 .spawn(async move {
                     let pp = input.estimate(&flag);
@@ -385,7 +387,7 @@ impl Studio {
                     {
                         clips.insert(0, high);
                     }
-                    (pp, clips)
+                    (pp, clips, export::ffmpeg().is_ok())
                 })
                 .await;
             if cancel.load(Ordering::Acquire) {
@@ -401,6 +403,7 @@ impl Studio {
                     return;
                 };
                 e.preparing = false;
+                e.ffmpeg_available = ffmpeg_available;
                 e.pp = pp;
                 e.suggestions = clips;
                 s.refresh_movie(cx);
@@ -578,11 +581,56 @@ impl Studio {
         .detach();
     }
 
+    // 桌面版可能在运行期间补装 FFmpeg。按需检查，避免每次渲染都遍历 PATH。
+    pub(crate) fn retry_ffmpeg(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self
+            .preview
+            .editor
+            .as_mut()
+            .filter(|e| !e.loading && !e.preparing)
+        else {
+            return;
+        };
+        e.loading = true;
+        let cancel = e.cancel.clone();
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async { export::ffmpeg().is_ok() })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                let Some(e) = s
+                    .preview
+                    .editor
+                    .as_mut()
+                    .filter(|e| Arc::ptr_eq(&e.cancel, &cancel))
+                else {
+                    return;
+                };
+                e.loading = false;
+                e.ffmpeg_available = found;
+                if found {
+                    cx.notify();
+                } else {
+                    s.movie_page(Page::Output, cx);
+                    s.message("未找到 FFmpeg，请将它放入程序所在目录", cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn save_movie(&mut self, cx: &mut Context<Self>) {
         if self.movies.active() >= 8 {
             return self.message("队列已有 8 项，请等待导出完成", cx);
         }
-        let Some(e) = self.preview.editor.as_mut().filter(|e| e.ready()) else {
+        let Some(e) = self
+            .preview
+            .editor
+            .as_mut()
+            .filter(|e| e.ready() && e.ffmpeg_available)
+        else {
             return;
         };
         if let Err(err) = e

@@ -9,18 +9,18 @@ impl Studio {
                 row()
                     .gap(px(5.))
                     .children(Layout::NAMES.iter().enumerate().map(|(i, name)| {
-                        button(("movie-preset", i))
-                            .h(px(29.))
-                            .flex_1()
-                            .bg(rgb(CARD))
-                            .child(text(*name, 12., MUTED))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.edit_movie(|e| e.config.style.overlay = Layout::preset(i), cx)
-                            }))
-                            .test_support()
+                        option(
+                            ("movie-preset", i),
+                            *name,
+                            e.config.style.overlay == Layout::preset(i),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.edit_movie(|e| e.config.style.overlay = Layout::preset(i), cx)
+                        }))
+                        .test_support()
                     })),
             )
-            .child(text("选择组件，在左侧画面拖动色框。", 12., MUTED));
+            .child(text("拖动预览中的色框，或点击空白处放置组件。", 12., MUTED));
         for group in Item::ALL.chunks(4) {
             rows = rows.child(
                 row()
@@ -52,15 +52,8 @@ impl Studio {
                         .h(px(27.))
                         .px(px(10.))
                         .bg(rgb(CARD))
-                        .child(text(
-                            if slot.enabled {
-                                "已显示"
-                            } else {
-                                "已隐藏"
-                            },
-                            12.,
-                            if slot.enabled { MINT } else { FAINT },
-                        ))
+                        .child(text("显示", 12., MUTED))
+                        .child(motion::toggle(slot.enabled))
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.edit_movie(|e| e.adjust_slot(|v| v.enabled = !v.enabled), cx)
                         }))

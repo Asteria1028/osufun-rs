@@ -93,14 +93,27 @@ impl Studio {
                         .test_support(),
                 )
             })
-            .child(
-                action("movie-save", I::Download, "导出 MP4", true)
-                    .opacity(if ready { 1. } else { 0.45 })
-                    .when(ready, |r| {
-                        r.on_click(cx.listener(|s, _, _, cx| s.save_movie(cx)))
-                    })
-                    .test_support(),
-            );
+            .when(e.preparing || e.ffmpeg_available, |r| {
+                r.child(
+                    action("movie-save", I::Download, "导出 MP4", true)
+                        .when(!ready, |button| button.opacity(0.45).cursor_default())
+                        .when(ready, |r| {
+                            r.on_click(cx.listener(|s, _, _, cx| s.save_movie(cx)))
+                        })
+                        .test_support(),
+                )
+            })
+            .when(!e.preparing && !e.ffmpeg_available, |r| {
+                r.child(text("缺少 FFmpeg", 12., GOLD).flex_shrink_0())
+                    .child(
+                        action("retry-ffmpeg", I::RefreshCw, "重新检测", false)
+                            .when(e.loading, |b| b.opacity(0.55).cursor_default())
+                            .when(!e.loading, |b| {
+                                b.on_click(cx.listener(|s, _, _, cx| s.retry_ffmpeg(cx)))
+                            })
+                            .test_support(),
+                    )
+            });
         let preview = panel()
             .flex_1()
             .min_w_0()

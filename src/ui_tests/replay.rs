@@ -1221,7 +1221,22 @@ fn movie_editor_layout_interaction_and_stale_dialog(cx: &mut TestAppContext) {
         wait_movie(cx, &view);
         let first = cx
             .update_window(handle.into(), |_, w, cx| {
-                w.render_frame(cx);
+                // 文件选择器由测试模拟，覆盖未安装和安装后两种状态，测试机不依赖 FFmpeg。
+                for installed in [false, true] {
+                    view.update(cx, |s, cx| {
+                        s.preview.editor.as_mut().unwrap().ffmpeg_available = installed;
+                        cx.notify();
+                    });
+                    w.render_frame(cx);
+                    assert!(
+                        w.find(if installed {
+                            "movie-save"
+                        } else {
+                            "retry-ffmpeg"
+                        })
+                        .visible()
+                    );
+                }
                 let e = view.read(cx).preview.editor.as_ref().unwrap();
                 assert_eq!(e.clip, e.ab.unwrap());
                 assert!((e.length() - 1.19).abs() < 0.001);
