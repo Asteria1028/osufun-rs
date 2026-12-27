@@ -262,11 +262,7 @@ impl Playback {
                         let Some(data) = replay.upgrade() else {
                             return Tooltip::new("回放时间").build(w, cx);
                         };
-                        let frame = if position < data.first_ms {
-                            0
-                        } else {
-                            data.sample(position).frame_index + 1
-                        };
+                        let frame = data.frame_number(position);
                         Tooltip::new(format!("{frame} / {} 帧", data.frame_count())).build(w, cx)
                     })
                 })

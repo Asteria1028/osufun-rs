@@ -77,6 +77,7 @@ impl Playback {
             .expect("replay view requires a loaded replay");
         // 只改变当前帧的采样时间，实际播放时钟在拖动过程中继续前进。
         let position = self.scrub.unwrap_or(p.position());
+        let sample = track.data.sample(position);
         col()
             .flex_1()
             .min_w_0()
@@ -93,10 +94,7 @@ impl Playback {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .child(
-                                self.replay_stage(track, position, window, cx)
-                                    .test_support(),
-                            )
+                            .child(self.replay_stage(track, sample, window, cx).test_support())
                             .when(analyzing, |column| {
                                 let narrow = f32::from(viewport.width) < 1180.;
                                 column.child(self.trends(track, position, short, narrow, cx))
@@ -123,14 +121,7 @@ impl Playback {
                         } else if comparing {
                             self.comparison_panel(track, pane, short, position, cx)
                         } else {
-                            self.replay_panel(
-                                track,
-                                track.data.sample(position),
-                                pane,
-                                short,
-                                window,
-                                cx,
-                            )
+                            self.replay_panel(track, sample, pane, short, window, cx)
                         },
                         8.,
                         0,

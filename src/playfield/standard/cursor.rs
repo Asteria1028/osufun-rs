@@ -9,7 +9,7 @@ impl Painter<'_> {
             Some(Spectators::Group(race)) => {
                 let lead = &race.group[0];
                 if lead.active(self.ms) {
-                    self.recorded_cursor(&rec.replay, Some(lead.color));
+                    self.recorded_cursor(rec, Some(lead.color));
                 }
                 let now = self.ms;
                 for runner in race.group.iter().skip(1).filter(|p| p.active(now)) {
@@ -42,7 +42,7 @@ impl Painter<'_> {
                 self.dot(at, 1.6 + 4.6 * fade, g.color, 0.36 * fade);
             });
         }
-        self.recorded_cursor(&rec.replay, pair.map(|g| g.primary));
+        self.recorded_cursor(rec, pair.map(|g| g.primary));
         if let Some((g, (p, down))) = secondary {
             // 对照色环小于主局色环，即使两次操作完全重合仍可辨认两种颜色。
             let r = if down { 12.5 } else { 10. };
@@ -98,12 +98,13 @@ impl Painter<'_> {
         self.dot(cursor, 3.2, WHITE, 1.);
     }
 
-    fn recorded_cursor(&mut self, replay: &Replay, primary: Option<u32>) {
+    fn recorded_cursor(&mut self, rec: &Recording, primary: Option<u32>) {
+        let replay = &rec.replay;
         if self.ms < replay.first_ms || self.ms > replay.last_ms {
             return;
         }
         // .osr 的坐标已经是玩家实际看到的位置。HR/MR 不应对它进行二次翻转。
-        let state = replay.sample(self.ms);
+        let state = rec.sample;
         let hex = match (state.left, state.right) {
             (true, true) => WHITE,
             (true, false) => 0xff80ac,

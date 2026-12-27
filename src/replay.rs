@@ -103,13 +103,15 @@ pub struct Press {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
+    /// 画布、皮肤 HUD 和侧栏共用同一个采样时刻，包括拖动时的预览位置。
+    pub ms: f32,
     pub x: f32,
     pub y: f32,
     pub left: bool,
     pub right: bool,
     pub kps: u32,
     pub key_counts: (usize, usize),
-    pub frame_index: usize,
+    smoke_down: bool,
 }
 
 impl Sample {
@@ -182,10 +184,12 @@ impl Replay {
         self.frames[i].ms
     }
 
+    pub fn frame_number(&self, ms: f32) -> usize {
+        self.frames.partition_point(|f| f.ms <= ms)
+    }
+
     fn index(&self, ms: f32) -> usize {
-        self.frames
-            .partition_point(|f| f.ms <= ms)
-            .saturating_sub(1)
+        self.frame_number(ms).saturating_sub(1)
     }
 
     fn position(&self, i: usize, ms: f32) -> (f32, f32) {
@@ -211,34 +215,33 @@ impl Replay {
         (left, count - left)
     }
 
-    pub(crate) fn smoke_at(&self, ms: f32) -> (bool, usize) {
-        let down = (self.first_ms..=self.last_ms).contains(&ms)
-            && self.frames[self.index(ms)].raw_actions & 16 != 0;
-        (down, self.smoke.partition_point(|&at| at <= ms))
+    pub(crate) fn smoke_at(&self, sample: &Sample) -> (bool, usize) {
+        (
+            sample.smoke_down,
+            self.smoke.partition_point(|&at| at <= sample.ms),
+        )
     }
 
     pub fn sample(&self, ms: f32) -> Sample {
         let frame_index = self.index(ms);
         let (x, y) = self.position(frame_index, ms);
         // 光标位置可插值，按键只在录到的时刻切换，避免慢放时提前按下。
-        let buttons = if (self.first_ms..=self.last_ms).contains(&ms) {
-            self.frames[frame_index].buttons
-        } else {
-            0
-        };
+        let active = (self.first_ms..=self.last_ms).contains(&ms);
+        let frame = &self.frames[frame_index];
         // 侧栏与皮肤按键栏共用左右键前缀，避免为了读累计次数再查一次输入时间。
         let key_counts = self.key_counts(ms);
         let press_count = key_counts.0 + key_counts.1;
         let start = self.map_ms(self.real_ms(ms) - 1000.);
         let before = self.presses[..press_count].partition_point(|p| p.ms <= start);
         Sample {
+            ms,
             x,
             y,
-            left: buttons & 1 != 0,
-            right: buttons & 2 != 0,
+            left: active && frame.buttons & 1 != 0,
+            right: active && frame.buttons & 2 != 0,
             kps: (press_count - before) as u32,
             key_counts,
-            frame_index,
+            smoke_down: active && frame.raw_actions & 16 != 0,
         }
     }
 }

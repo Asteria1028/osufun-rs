@@ -5,11 +5,12 @@ impl Playback {
     pub(super) fn replay_stage(
         &self,
         track: &ReplayTrack,
-        position: f32,
+        sample: Sample,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.player;
+        let position = sample.ms;
         let visible = track.options.background_visible();
         let story = track
             .storyboard
@@ -86,7 +87,7 @@ impl Playback {
             })
             .child(div().absolute().inset_0().child(playfield::replay_field(
                 p.media.chart.clone(),
-                position,
+                sample,
                 p.mods,
                 track,
                 self.comparison.as_ref().and_then(|c| c.spectators()),

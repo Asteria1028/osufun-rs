@@ -12,7 +12,7 @@ impl Playback {
         cx: &mut Context<Self>,
     ) -> Div {
         let data = &track.data;
-        let position = self.scrub.unwrap_or(self.player.position());
+        let position = sample.ms;
         let stats = track.judgements.at(position);
         // 面板宽度和窗口高度会独立变化。先给最长的 100.00% 留足空间，
         // 剩下的宽度分给连击与 UR，避免狭长窗口里的读数随判定反复截断。

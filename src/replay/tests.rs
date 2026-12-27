@@ -379,10 +379,10 @@ mod lanes;
 fn smoke_overlay_is_independent_of_the_two_hit_counters() {
     let frames = "0|0|0|0,100|10|10|17,12|11|12|17,1|12|13|1,20|0|0|0,100|0|0|16,10|0|0|0,";
     let r = Replay::parse(&test_frames_osr(MAP, frames)).unwrap();
-    assert_eq!(r.smoke_at(243.), (false, 2));
-    assert_eq!(r.smoke_at(112.), (true, 1));
-    assert_eq!(r.smoke_at(113.), (false, 1));
-    assert_eq!(r.smoke_at(99.), (false, 0));
+    assert_eq!(r.smoke_at(&r.sample(243.)), (false, 2));
+    assert_eq!(r.smoke_at(&r.sample(112.)), (true, 1));
+    assert_eq!(r.smoke_at(&r.sample(113.)), (false, 1));
+    assert_eq!(r.smoke_at(&r.sample(99.)), (false, 0));
     assert_eq!(r.key_counts(243.), (1, 0));
     assert_eq!(r.sample(243.).kps, 1);
 }
@@ -406,7 +406,11 @@ fn cursor_interpolates_but_keys_do_not_and_seeking_is_stateless() {
     assert_eq!(r.key_counts(1500.), (3, 2));
     assert_eq!(r.key_counts(1499.), (2, 1));
     assert_eq!(r.key_counts(200.), (0, 0));
-    assert_eq!((both.press_count(), both.kps, both.frame_index), (5, 4, 7));
+    assert_eq!((both.press_count(), both.kps), (5, 4));
+    assert_eq!(both.ms, 1500.);
+    assert_eq!(r.frame_number(r.first_ms - 1.), 0);
+    assert_eq!(r.frame_number(both.ms), 8);
+    assert_eq!(r.frame_number(r.last_ms + 1.), r.frame_count());
     for ms in [1500., 0., 5000., 1499., -10., 1500.] {
         let sample = r.sample(ms);
         assert_eq!(sample.key_counts, r.key_counts(ms));

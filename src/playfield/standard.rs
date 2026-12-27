@@ -117,7 +117,7 @@ impl Painter<'_> {
                     self.cx,
                     self.bounds,
                     crate::skin::HudFrame {
-                        ms: self.ms,
+                        sample: rec.sample,
                         replay: &rec.replay,
                         judgements: &rec.judgement,
                         score: rec.score,

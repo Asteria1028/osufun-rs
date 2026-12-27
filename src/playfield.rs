@@ -8,7 +8,7 @@ use crate::preview::{
     Chart, Mods, Point2 as P,
     recording::{ghost::Spectators, judgement::Judgements},
 };
-use crate::replay::Replay;
+use crate::replay::{Replay, Sample};
 use crate::skin::{Skin, Typeface, sprite::SpriteStyle};
 use gpui_kit::*;
 use std::sync::Arc;
@@ -24,20 +24,21 @@ pub fn field(chart: Arc<Chart>, ms: f32, mods: Mods, dance: bool) -> impl IntoEl
 
 pub(crate) fn replay_field(
     chart: Arc<Chart>,
-    ms: f32,
+    sample: Sample,
     mods: Mods,
     track: &crate::preview::recording::ReplayTrack,
     ghost: Option<Spectators>,
 ) -> impl IntoElement + use<> {
     scene(
         chart,
-        ms,
+        sample.ms,
         mods,
         Some(Recording {
+            sample,
             replay: track.data.clone(),
             skin: track.skin.clone(),
             judgement: track.judgements.clone(),
-            score: track.score.at(ms),
+            score: track.score.at(sample.ms),
             hud: track.hud_skin().is_some(),
             ghost,
         }),
@@ -46,6 +47,7 @@ pub(crate) fn replay_field(
 }
 
 struct Recording {
+    sample: Sample,
     replay: Arc<Replay>,
     skin: Option<Arc<Skin>>,
     judgement: Arc<Judgements>,

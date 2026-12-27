@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     preview::recording::judgement::{Grade, Judgements},
-    replay::Replay,
+    replay::{Replay, Sample},
     skin::{Skin, Sprite, Typeface, sprite::SpriteStyle},
 };
 use gpui_kit::*;
@@ -22,19 +22,19 @@ fn color(hex: u32, opacity: f32) -> Hsla {
 }
 
 pub(crate) struct HudFrame<'a> {
-    pub ms: f32,
+    pub sample: Sample,
     pub replay: &'a Replay,
     pub judgements: &'a Judgements,
     pub score: Option<u64>,
 }
 
 struct Panel<'a> {
+    sample: Sample,
     score: Option<u64>,
     viewport: Viewport,
     skin: &'a Skin,
     window: &'a mut Window,
     cx: &'a mut App,
-    ms: f32,
     replay: &'a Replay,
     judgements: &'a Judgements,
 }
@@ -68,7 +68,7 @@ impl Skin {
                     skin: self,
                     window,
                     cx,
-                    ms: frame.ms,
+                    sample: frame.sample,
                     replay: frame.replay,
                     judgements: frame.judgements,
                     score: frame.score,
@@ -81,7 +81,7 @@ impl Skin {
 
 impl Panel<'_> {
     fn draw(&mut self) {
-        let stats = self.judgements.at(self.ms);
+        let stats = self.judgements.at(self.sample.ms);
         // 整屏血条底图可能也画着分数框。先画底图和血量，避免遮暗后画的计数器。
         for c in self.skin.hud.iter().filter(|c| c.kind == Kind::Health) {
             self.health(c);
@@ -94,9 +94,9 @@ impl Panel<'_> {
                 }
                 // 只展示按判定独立算出的数值。无法重算的旧版录像仅在结尾显示记录分数。
                 Kind::Score => {
-                    let points = self
-                        .score
-                        .or_else(|| (self.ms >= self.replay.last_ms).then_some(self.replay.score));
+                    let points = self.score.or_else(|| {
+                        (self.sample.ms >= self.replay.last_ms).then_some(self.replay.score)
+                    });
                     if let Some(n) = points {
                         self.number(c, Typeface::Score, format!("{n:08}"))
                     }
@@ -121,9 +121,9 @@ impl Panel<'_> {
                         self.text(&p, V(105., y), count.to_string(), 24., WHITE);
                     }
                 }
-                Kind::Kps => self.label(c, format!("{} KPS", self.replay.sample(self.ms).kps)),
+                Kind::Kps => self.label(c, format!("{} KPS", self.sample.kps)),
                 Kind::Ur => {
-                    if let Some(value) = self.judgements.ur(self.ms) {
+                    if let Some(value) = self.judgements.ur(self.sample.ms) {
                         self.label(c, format!("{value:.1} UR"));
                     }
                 }
@@ -232,7 +232,7 @@ impl Panel<'_> {
     }
 
     fn progress(&mut self, c: &Component) {
-        let t = (self.ms / self.replay.last_ms.max(1.)).clamp(0., 1.);
+        let t = (self.sample.ms / self.replay.last_ms.max(1.)).clamp(0., 1.);
         if !c.circular {
             let p = self.viewport.place(c, V(410., 10.));
             self.rect(&p, V(205., 5.), V(410., 10.), color(WHITE, 0.28));
@@ -265,14 +265,14 @@ impl Panel<'_> {
     fn keys(&mut self, c: &Component) {
         // LegacyKeyCounterDisplay 以 46×46 的容器排版，贴图自带的透明留白不能再压进容器。
         // 标准玩法按 B1 / B2 / B3（烟雾）排列，不按底图上的装饰框数量切分。
-        let sample = self.replay.sample(self.ms);
+        let sample = self.sample;
         let (left, right) = sample.key_counts;
-        let smoke = self.replay.smoke_at(self.ms);
+        let smoke = self.replay.smoke_at(&sample);
         let legacy = c.legacy && self.replay.is_lazer;
         let n = if legacy { 3 } else { 2 };
         let height = 7.35 + 46. + (n - 1) as f32 * 47.2;
         let p = self.viewport.place(c, V(46., height));
-        if let Some(bg) = self.skin.frame("inputoverlay-background", self.ms) {
+        if let Some(bg) = self.skin.frame("inputoverlay-background", self.sample.ms) {
             let length = bg.width * 1.05;
             self.image(
                 &p,
@@ -296,27 +296,28 @@ impl Panel<'_> {
             };
             let center = V(23., 7.35 + 23. + i as f32 * 47.2);
             let scale = if down { 0.8 } else { 1. };
-            let text_color = if let Some(image) = self.skin.frame("inputoverlay-key", self.ms) {
-                self.image(
-                    &p,
-                    image,
-                    center,
-                    V(image.width * scale, image.height * scale),
-                    SpriteStyle {
-                        tint,
-                        ..Default::default()
-                    },
-                );
-                self.skin.settings.input_text.unwrap_or(0x000000)
-            } else {
-                self.rect(
-                    &p,
-                    center,
-                    V(44. * scale, 44. * scale),
-                    color(if down { tint } else { 0x191b2b }, 0.88),
-                );
-                if down { 0x1b1b25 } else { WHITE }
-            };
+            let text_color =
+                if let Some(image) = self.skin.frame("inputoverlay-key", self.sample.ms) {
+                    self.image(
+                        &p,
+                        image,
+                        center,
+                        V(image.width * scale, image.height * scale),
+                        SpriteStyle {
+                            tint,
+                            ..Default::default()
+                        },
+                    );
+                    self.skin.settings.input_text.unwrap_or(0x000000)
+                } else {
+                    self.rect(
+                        &p,
+                        center,
+                        V(44. * scale, 44. * scale),
+                        color(if down { tint } else { 0x191b2b }, 0.88),
+                    );
+                    if down { 0x1b1b25 } else { WHITE }
+                };
             let label = if count > 0 {
                 count.to_string()
             } else if legacy {
@@ -353,9 +354,9 @@ impl Panel<'_> {
     }
 
     fn health(&mut self, c: &Component) {
-        let marker = self.skin.frame("scorebar-marker", self.ms);
-        let bar = self.skin.frame("scorebar-colour", self.ms);
-        let bg = self.skin.frame("scorebar-bg", self.ms);
+        let marker = self.skin.frame("scorebar-marker", self.sample.ms);
+        let bar = self.skin.frame("scorebar-colour", self.sample.ms);
+        let bg = self.skin.frame("scorebar-bg", self.sample.ms);
         let offset = if marker.is_some() {
             V(4.8, 16.)
         } else {
@@ -377,12 +378,12 @@ impl Panel<'_> {
             );
         }
         let samples = self.replay.health();
-        let count = samples.partition_point(|(at, _)| *at <= self.ms);
+        let count = samples.partition_point(|(at, _)| *at <= self.sample.ms);
         let Some(&(ms, hp)) = samples[..count].last() else {
             return;
         };
         // .osr 血量采样很稀疏。只用已经发生的样本做短暂过渡，避免提前显示失误。
-        let t = ((self.ms - ms) / 150.).clamp(0., 1.);
+        let t = ((self.sample.ms - ms) / 150.).clamp(0., 1.);
         let hp = if count > 1 {
             let prev = samples[count - 2].1;
             prev + (hp - prev) * t
@@ -430,7 +431,7 @@ impl Panel<'_> {
         } else {
             "scorebar-ki"
         };
-        if let Some(icon) = marker.or_else(|| self.skin.frame(old, self.ms)) {
+        if let Some(icon) = marker.or_else(|| self.skin.frame(old, self.sample.ms)) {
             let y = if marker.is_some() { center.1 } else { offset.1 };
             self.image(
                 &p,
@@ -471,10 +472,10 @@ impl Panel<'_> {
             }
         }
         let events = &self.judgements.events;
-        let end = events.partition_point(|event| event.ms <= self.ms);
+        let end = events.partition_point(|event| event.ms <= self.sample.ms);
         let mut sum = 0.;
         let mut count = 0;
-        let now = self.replay.real_ms(self.ms);
+        let now = self.replay.real_ms(self.sample.ms);
         for event in events[..end].iter().rev().take(160) {
             let age = now - self.replay.real_ms(event.ms);
             if age > 2800. {

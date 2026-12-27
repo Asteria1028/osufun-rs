@@ -250,7 +250,7 @@ fn seek_repaint_release_and_show_again(cx: &mut gpui_kit::TestAppContext) {
             let rec = self.0.replay.as_ref().unwrap();
             crate::playfield::replay_field(
                 self.0.media.chart.clone(),
-                self.1,
+                rec.data.sample(self.1),
                 self.0.mods,
                 rec,
                 None,
