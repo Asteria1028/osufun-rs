@@ -1,5 +1,6 @@
 //! 将回放里的谱面 MD5 关联到本机的精确版本。即便相同 BID 或难度名，
 //! 更新后的物件时间和坐标也可能不同，所以不能退回按名称匹配。
+pub mod alternatives;
 use super::{
     Location,
     music::normalized,

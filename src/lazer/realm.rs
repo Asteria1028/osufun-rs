@@ -9,11 +9,12 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
+pub(super) fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub(super) fn path_for(root: &Path, hash: &str) -> Result<PathBuf> {
-    ensure!(
-        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
-        "曲库文件标识无效"
-    );
+    ensure!(valid_hash(hash), "曲库文件标识无效");
     Ok(root
         .join("files")
         .join(&hash[..1])
@@ -233,6 +234,15 @@ impl Table {
             root: table.int(2)?,
         })
     }
+    /// 索引只关心本页指定列是否已被替换，无需打开与查询无关的数据列。
+    pub(super) fn column_ref(&self, node: &Array, name: &str) -> Result<i64> {
+        let &(slot, _) = self
+            .slots
+            .get(name)
+            .with_context(|| format!("缺少曲库字段 {name}"))?;
+        node.int(slot)
+    }
+
     pub(super) fn column(
         &self,
         file: &mut File,

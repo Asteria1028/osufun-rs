@@ -14,6 +14,9 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+pub(in crate::lazer) mod history;
+mod personal;
+mod selection;
 const LIMIT: usize = 100;
 
 pub(super) const MAX_CHART: usize = 16 * 1024 * 1024;
@@ -139,7 +142,30 @@ pub struct Stamp {
     charts: Arc<HashMap<String, (Map, Song)>>,
 }
 
-fn rank(code: i64) -> Result<&'static str> {
+/// 个人数据和练习室共用成绩表的变更标记，只读表头即可发现新增或补传的成绩。
+/// 它必须与索引在同一份 Realm 快照中取得，否则可能跳过刚好在建库时写入的新局。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Revision(i64, i64);
+
+impl Revision {
+    pub(in crate::lazer) fn read(
+        f: &mut File,
+        names: &super::Array,
+        tables: &super::Array,
+    ) -> Result<Self> {
+        let table = tables.child(f, names.find("class_Score")?)?;
+        Ok(Self(table.int(2)?, table.int(6)?))
+    }
+
+    pub(crate) fn current(root: &Path) -> Result<Self> {
+        snapshot(root, |f, header| {
+            let (names, tables) = catalog(f, header)?;
+            Self::read(f, &names, &tables)
+        })
+    }
+}
+
+pub(super) fn rank(code: i64) -> Result<&'static str> {
     ensure!((-1..=7).contains(&code), "未知的成绩评级");
     Ok(["F", "D", "C", "B", "A", "S", "SH", "X", "XH"][(code + 1) as usize])
 }
@@ -151,19 +177,10 @@ fn judgements(s: &str) -> Result<Judgments> {
     serde_json::from_str(s).context("判定数据无法解析")
 }
 
-struct Candidate {
-    score_key: i64,
-    time: DateTime<Utc>,
-    leaf: usize,
-    row: usize,
-    user: i64,
-    legacy: bool,
-}
-
-fn chart_info(local: &Local) -> Result<(Map, Song)> {
-    let bytes = local.bytes()?;
+fn chart_info(local: &Local, cancel: &AtomicBool) -> Result<(Map, Song)> {
+    let bytes = read_stored(&local.root, &local.hash, "谱面", MAX_CHART, cancel)?;
     let meta: rosu_map::section::metadata::Metadata = rosu_map::from_bytes(&bytes)?;
-    let chart = rosu_pp::Beatmap::from_bytes(&bytes)?;
+    let chart = crate::beatmap::decode::<rosu_pp::Beatmap>(&bytes, cancel)?;
     let first = chart
         .hit_objects
         .first()
@@ -209,11 +226,11 @@ fn load<const ROWS: usize>(
     name: &str,
     mode: u8,
     previous: Option<&Stamp>,
+    cancel: &AtomicBool,
 ) -> Result<Option<(Stamp, Vec<Play>)>> {
+    check_cancel(cancel)?;
     let (names, tables) = catalog(file, header)?;
-    let tab = tables.child(file, names.find("class_Score")?)?;
-    let table_root = tab.int(2)?;
-    let version = tab.int(6)?;
+    let Revision(table_root, version) = Revision::read(file, &names, &tables)?;
     if previous.is_some_and(|p| p.path == root && p.root == table_root && p.version == version) {
         return Ok(None);
     }
@@ -227,92 +244,18 @@ fn load<const ROWS: usize>(
     let scores = get(file, "class_Score")?;
     let users = get(file, "class_RealmUser")?;
     let rules = get(file, "class_Ruleset")?;
-    let mut modes = HashMap::new();
-    let mut rows = Vec::new();
-    let mut leaves = Vec::new();
-    scores.visit(file, |file, node, keys| {
-        let leaf = leaves.len();
-        let dates = scores.column(file, &node, "Date", 8)?;
-        let seconds = dates.child(file, 0)?;
-        let nanos = dates.child(file, 1)?;
-        let pending = scores.column(file, &node, "DeletePending", 1)?;
-        let ruleset = scores.column(file, &node, "Ruleset", 12)?;
-        let links = scores.column(file, &node, "User", 12)?;
-        let legacy = scores.column(file, &node, "IsLegacyScore", 1)?;
-        ensure!(
-            seconds.count == keys.len() + 1 && nanos.count == keys.len(),
-            "成绩时间格式异常"
-        );
-        for (row, &score_key) in keys.iter().enumerate() {
-            if pending.int(row)? != 0 {
-                continue;
-            }
-            let link = ruleset.int(row)?;
-            if link <= 0 {
-                continue;
-            }
-            let code = match modes.get(&link) {
-                Some(&id) => id,
-                None => {
-                    let (node, i) = rules.lookup(file, link)?;
-                    let id = rules.column(file, &node, "OnlineID", 0)?.int(i)?;
-                    modes.insert(link, id);
-                    id
-                }
-            };
-            if code != mode as i64 {
-                continue;
-            }
-            let sec = seconds.int(row + 1)?;
-            if sec == seconds.int(0)? {
-                continue;
-            }
-            if let Some(time) = DateTime::<Utc>::from_timestamp(sec, nanos.int(row)? as u32) {
-                rows.push(Candidate {
-                    score_key,
-                    time,
-                    leaf,
-                    row,
-                    user: links.int(row)?,
-                    legacy: legacy.int(row)? != 0,
-                })
-            }
-        }
-        leaves.push(node);
-        Ok(())
-    })?;
-    rows.sort_unstable_by_key(|r| std::cmp::Reverse((r.time, r.leaf, r.row)));
-    let mut plays = Vec::new();
-    // Avoid reading large strings for scores outside the visible history.
-    let mut owners: HashMap<i64, (u32, String)> = HashMap::new();
-    for c in rows {
-        let (user_id, owner) = if let Some(owner) = owners.get(&c.user) {
-            owner.clone()
-        } else if c.user > 0 {
-            let Ok((user, i)) = users.lookup(file, c.user) else {
-                continue;
-            };
-            let id = users.column(file, &user, "OnlineID", 0)?.int(i)?.max(0) as u32;
-            let owner = users.column(file, &user, "Username", 2)?.text(file, i)?;
-            owners.insert(c.user, (id, owner.clone()));
-            (id, owner)
-        } else {
-            (0, String::new())
-        };
-        if !name.is_empty() && !owner.eq_ignore_ascii_case(name) && (user_id > 1 || c.legacy) {
-            continue;
-        }
-        let leaf = &leaves[c.leaf];
-        let row = c.row;
+    let rows = selection::latest::<ROWS>(file, &scores, &users, &rules, name, mode, cancel)?;
+    let mut plays = Vec::with_capacity(rows.len());
+    // 只为最终选中的成绩解析 Mods、判定明细和录像关联。
+    for ((time, _, row), c) in rows.into_iter().rev() {
+        check_cancel(cancel)?;
+        let (user_id, owner) = c.user;
+        let leaf = &c.leaf;
         let col = |f: &mut File, k: &str, ty: i64| scores.column(f, leaf, k, ty);
         let number = |f: &mut File, k: &str| col(f, k, 0)?.int(row);
         let text = |f: &mut File, k: &str| col(f, k, 2)?.text(f, row);
-        let hash = text(file, "BeatmapHash")?.to_ascii_lowercase();
-        if path_for(root, &hash).is_err() {
-            continue;
-        }
         let local = Local {
-            time: c.time,
+            time,
             root: root.to_owned(),
             beatmap: col(file, "BeatmapInfo", 12)
                 .and_then(|v| v.int(row))
@@ -322,8 +265,8 @@ fn load<const ROWS: usize>(
                 .and_then(|v| v.child(file, row))
                 .is_ok_and(|v| v.count != 0)
                 .then_some(c.score_key),
-            hash,
-            owner,
+            hash: c.hash,
+            owner: owner.to_string(),
             legacy: c.legacy,
         };
         let rank = rank(number(file, "Rank")?)?;
@@ -349,7 +292,7 @@ fn load<const ROWS: usize>(
             mods,
             passed: rank != "F",
             rank: rank.to_string(),
-            ended_at: c.time.to_rfc3339(),
+            ended_at: time.to_rfc3339(),
             accuracy,
             total_score: number(file, "TotalScore")?.max(0) as u64,
             max_combo: number(file, "MaxCombo")?.max(0) as u32,
@@ -361,9 +304,6 @@ fn load<const ROWS: usize>(
             ..Default::default()
         };
         plays.push(play);
-        if plays.len() == ROWS {
-            break;
-        }
     }
     Ok(Some((stamp, plays)))
 }
@@ -372,22 +312,35 @@ fn load<const ROWS: usize>(
 #[cfg(test)]
 pub(crate) fn regression_candidates<const ROWS: usize>(root: &Path) -> Result<Vec<Play>> {
     snapshot(root, |file, header| {
-        let (_, scores) =
-            load::<ROWS>(file, header, root, "", 0, None)?.context("没有可复核的成绩")?;
+        let (_, scores) = load::<ROWS>(file, header, root, "", 0, None, &AtomicBool::new(false))?
+            .context("没有可复核的成绩")?;
         Ok(scores)
     })
 }
 
+#[cfg(test)]
 pub fn recent(
     root: &Path,
     name: &str,
     mode: u8,
     previous: Option<&Stamp>,
 ) -> Result<Option<(Stamp, Vec<Play>)>> {
+    recent_with_cancel(root, name, mode, previous, &AtomicBool::new(false))
+}
+
+pub fn recent_with_cancel(
+    root: &Path,
+    name: &str,
+    mode: u8,
+    previous: Option<&Stamp>,
+    cancel: &AtomicBool,
+) -> Result<Option<(Stamp, Vec<Play>)>> {
+    check_cancel(cancel)?;
     let mut file = File::open(root.join("client.realm"))?;
     for _ in 0..3 {
         let before = header(&mut file)?;
-        let result = load::<LIMIT>(&mut file, &before, root, name, mode, previous);
+        let result = load::<LIMIT>(&mut file, &before, root, name, mode, previous, cancel);
+        check_cancel(cancel)?;
         if header(&mut file)? != before {
             continue;
         }
@@ -399,6 +352,7 @@ pub fn recent(
         let previous = previous.filter(|p| p.path == root);
         let charts = Arc::make_mut(&mut stamp.charts);
         for play in &mut plays {
+            check_cancel(cancel)?;
             let local = play.local.as_ref().unwrap();
             let (map, song) = charts.entry(local.hash.clone()).or_insert_with(|| {
                 previous
@@ -408,7 +362,7 @@ pub fn recent(
                             && path_for(root, &local.hash).is_ok_and(|p| p.is_file())
                     })
                     .cloned()
-                    .or_else(|| chart_info(local).ok())
+                    .or_else(|| chart_info(local, cancel).ok())
                     .unwrap_or_else(|| {
                         (
                             Map::default(),
@@ -422,6 +376,7 @@ pub fn recent(
             play.beatmap = map.clone();
             play.beatmapset = song.clone();
         }
+        check_cancel(cancel)?;
         return Ok(Some((stamp, plays)));
     }
     bail!("lazer 正在更新成绩，稍后自动重试")
@@ -429,11 +384,61 @@ pub fn recent(
 
 #[cfg(test)]
 mod fixture;
+#[cfg(all(test, feature = "ui-tests"))]
+pub(crate) use fixture::{write_test_attempts, write_test_revision};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    #[ignore = "只读本机最近成绩，测候选筛选与重复加载，不解析谱面或音频"]
+    fn local_recent_selection() -> Result<()> {
+        let location = crate::lazer::Location::default();
+        let root = location.resolve()?;
+        let name = crate::profile::detect(&location).name;
+        for filter in [name.as_str(), ""] {
+            let mut reference = None;
+            let start = std::time::Instant::now();
+            for _ in 0..8 {
+                let plays = snapshot(&root, |file, header| {
+                    let (_, records) = load::<LIMIT>(
+                        file,
+                        header,
+                        &root,
+                        filter,
+                        0,
+                        None,
+                        &AtomicBool::new(false),
+                    )?
+                    .context("没有成绩")?;
+                    Ok(records)
+                })?;
+                assert!(plays.len() <= LIMIT);
+                assert!(
+                    plays
+                        .windows(2)
+                        .all(|p| p[0].timestamp() >= p[1].timestamp())
+                );
+                let keys = plays
+                    .iter()
+                    .filter_map(|p| p.local.as_ref())
+                    .map(|l| (l.time, l.beatmap, l.replay_score))
+                    .collect::<Vec<_>>();
+                ensure!(
+                    reference.get_or_insert_with(|| keys.clone()).as_slice() == keys.as_slice(),
+                    "测试期间本机成绩已变化"
+                );
+            }
+            println!(
+                "按账号筛选 {}，8 轮各 {} 局，耗时 {:?}",
+                !filter.is_empty(),
+                reference.unwrap().len(),
+                start.elapsed()
+            );
+        }
+        Ok(())
+    }
     #[test]
     #[ignore = "Check all four score modes using local files only"]
     fn local_score_modes() {
