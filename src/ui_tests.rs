@@ -448,6 +448,8 @@ fn best_scores_and_recent_history_are_independent(cx: &mut TestAppContext) {
             let best = window.find("profile-best");
             assert!(best.visible() && best.bounds().bottom() < px(h));
             window.click("profile-best", cx);
+            assert!(view.read(cx).dashboard.best.is_some());
+            window.click("profile-recent", cx);
             let d = &view.read(cx).dashboard;
             assert!(d.best.is_none() && d.current().is_none() && d.plays().is_empty());
             window.remove_window();
@@ -1113,9 +1115,16 @@ fn profile_fits_long_song_and_all_toolbar_actions(cx: &mut TestAppContext) {
         let view = view.unwrap();
         cx.update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
+            let profile = view.read(cx);
+            assert_eq!(
+                profile.search_field().entity_id(),
+                profile.dashboard.input.entity_id()
+            );
+            let original_top = w.find("score-hero").bounds().top();
             for extra_long in [false, true] {
                 if extra_long {
                     view.update(cx, |s, cx| {
+                        s.dashboard.local_issue = Some("本机成绩读取失败".repeat(20));
                         let p = &mut s.dashboard.overview.as_mut().unwrap().plays[0];
                         p.beatmapset.title = "長い曲名".repeat(60);
                         p.beatmap.version = "Extra difficulty".repeat(14);
@@ -1123,7 +1132,12 @@ fn profile_fits_long_song_and_all_toolbar_actions(cx: &mut TestAppContext) {
                         cx.notify();
                     });
                     w.render_frame(cx);
+                    assert!(
+                        w.find("profile-status").bounds().right()
+                            <= w.find("refresh-profile").bounds().left()
+                    );
                 }
+                assert_eq!(w.find("score-hero").bounds().top(), original_top);
                 let detail = &view.read(cx).dashboard.detail;
                 assert!(
                     detail.bounds().right() <= px(width) && detail.bounds().size.width > px(0.),
@@ -1140,6 +1154,8 @@ fn profile_fits_long_song_and_all_toolbar_actions(cx: &mut TestAppContext) {
                     "local-profile",
                     "refresh-profile",
                     "import-replay",
+                    "open-card",
+                    "grade-badge",
                     "score-title",
                     "go-score",
                     "judgment-total",
@@ -1154,6 +1170,7 @@ fn profile_fits_long_song_and_all_toolbar_actions(cx: &mut TestAppContext) {
                     );
                 }
                 let title = w.find("score-title").bounds();
+                assert!(title.right() < w.find("grade-badge").bounds().left());
                 assert!(title.right() < w.find("go-score").bounds().left());
                 assert!(title.size.height <= px(60.5));
                 if extra_long {

@@ -668,6 +668,24 @@ impl Studio {
         self.save(cx);
         self.message("已恢复本页默认设置", cx)
     }
+    pub(crate) fn profile_search_visible(&self) -> bool {
+        self.tab == Tab::Profile
+            && !self.preview.is_open()
+            && self.cards.is_none()
+            && !self.planner_open()
+    }
+
+    /// 标题栏和搜索快捷键共用同一处路由，避免键盘焦点落到隐藏的输入框。
+    pub(crate) fn search_field(&self) -> &Entity<InputState> {
+        match self.tab {
+            Tab::Cleanup => &self.cleanup.search,
+            Tab::Practice => &self.practice.search,
+            Tab::Music => &self.music.search,
+            Tab::Profile if self.profile_search_visible() => &self.dashboard.input,
+            _ => &self.search,
+        }
+    }
+
     pub(super) fn nav_key(&mut self, key: &str, win: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(i) = self.library.settings.shortcuts[..NAV_KEYS]
             .iter()
@@ -676,16 +694,7 @@ impl Studio {
             return false;
         };
         if i == 0 {
-            let search = if self.tab == Tab::Cleanup {
-                &self.cleanup.search
-            } else if self.tab == Tab::Practice {
-                &self.practice.search
-            } else if self.tab == Tab::Music {
-                &self.music.search
-            } else {
-                &self.search
-            };
-            search.update(cx, |s, cx| s.focus(win, cx))
+            self.search_field().update(cx, |s, cx| s.focus(win, cx))
         } else {
             win.focus(&self.focus, cx);
             if i <= Tab::PAGES.len() {

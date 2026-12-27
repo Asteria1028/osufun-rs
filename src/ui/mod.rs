@@ -465,6 +465,68 @@ impl Studio {
         )
     }
 
+    fn header_search(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        if self.profile_search_visible() {
+            return self.profile_search(width, cx);
+        }
+        let submitted_search = !matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice)
+            && !self.query.text.is_empty();
+        row()
+            .occlude()
+            .w(px((width * 0.34).clamp(280., 498.)))
+            .h(px(36.))
+            .rounded(px(10.))
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(LINE))
+            .px(px(12.))
+            .gap(px(6.))
+            .child(icon(I::Search, 16., MUTED))
+            .when(
+                matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice),
+                |r| {
+                    r.child(
+                        strong("本机", 11., ACCENT)
+                            .bg(rgb(SOFT))
+                            .rounded(px(5.))
+                            .px(px(5.))
+                            .py(px(2.)),
+                    )
+                },
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(self.search_field())
+                        .appearance(false)
+                        .cleanable(!submitted_search),
+                ),
+            )
+            .when(submitted_search, |r| {
+                r.child(
+                    tool("clear-query", I::X, "清空搜索")
+                        .size(px(23.))
+                        .on_click(cx.listener(|s, _, w, cx| s.clear_search(w, cx)))
+                        .test_support(),
+                )
+            })
+            .when(width >= 1050., |el| {
+                el.child(
+                    text(
+                        format!(
+                            "Ctrl {}",
+                            speed::key_label(&self.library.settings.shortcuts[0])
+                        ),
+                        11.,
+                        MUTED,
+                    )
+                    .bg(rgb(RAISED))
+                    .rounded(px(4.))
+                    .px(px(6.))
+                    .py(px(2.)),
+                )
+            })
+    }
+
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let titlebar = TitleBar::new();
         #[cfg(target_os = "linux")]
@@ -505,70 +567,6 @@ impl Studio {
             self.music.current.is_some() && self.tab != Tab::Music && !self.preview.is_open();
         let music_mode =
             self.tab == Tab::Music || (self.tab == Tab::Settings && self.hub.back == Tab::Music);
-        let submitted_search = !matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice)
-            && !self.query.text.is_empty();
-        let search = row()
-            .occlude()
-            .w(px((width * 0.34).clamp(280., 498.)))
-            .h(px(36.))
-            .rounded(px(10.))
-            .bg(rgb(CARD))
-            .border_1()
-            .border_color(rgb(LINE))
-            .px(px(12.))
-            .gap(px(6.))
-            .child(icon(I::Search, 16., MUTED))
-            .when(
-                matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice),
-                |r| {
-                    r.child(
-                        strong("本机", 11., ACCENT)
-                            .bg(rgb(SOFT))
-                            .rounded(px(5.))
-                            .px(px(5.))
-                            .py(px(2.)),
-                    )
-                },
-            )
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(if self.tab == Tab::Cleanup {
-                        &self.cleanup.search
-                    } else if self.tab == Tab::Practice {
-                        &self.practice.search
-                    } else if self.tab == Tab::Music {
-                        &self.music.search
-                    } else {
-                        &self.search
-                    })
-                    .appearance(false)
-                    .cleanable(!submitted_search),
-                ),
-            )
-            .when(submitted_search, |r| {
-                r.child(
-                    tool("clear-query", I::X, "清空搜索")
-                        .size(px(23.))
-                        .on_click(cx.listener(|s, _, w, cx| s.clear_search(w, cx)))
-                        .test_support(),
-                )
-            })
-            .when(width >= 1050., |el| {
-                el.child(
-                    text(
-                        format!(
-                            "Ctrl {}",
-                            speed::key_label(&self.library.settings.shortcuts[0])
-                        ),
-                        11.,
-                        MUTED,
-                    )
-                    .bg(rgb(RAISED))
-                    .rounded(px(4.))
-                    .px(px(6.))
-                    .py(px(2.)),
-                )
-            });
         titlebar
             .h(px(58.))
             .pl(px(20.))
@@ -584,7 +582,7 @@ impl Studio {
                         r.child(self.queue_badge(cx))
                     }),
             )
-            .child(search)
+            .child(self.header_search(width, cx))
             .child(
                 row()
                     .flex_1()
