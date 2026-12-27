@@ -80,7 +80,7 @@ impl Studio {
                 .rounded(px(8.))
                 .overflow_hidden()
                 .flex_shrink_0()
-                .child(self.cover(sid, SizeClass::Thumb, true, 8., 8.)),
+                .child(self.cover(sid, CoverStyle::Queue, true)),
         );
         let frac = if job.total > 0 {
             job.bytes as f32 / job.total as f32

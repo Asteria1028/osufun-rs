@@ -4,6 +4,7 @@
 mod cards;
 mod charts;
 mod cleanup;
+mod cover;
 mod dashboard;
 mod detail;
 mod library;
@@ -24,6 +25,7 @@ use crate::{
     download::{Package, Status},
     studio::{SizeClass, Studio, Tab},
 };
+use cover::{CoverStyle, cover_image};
 use gpui_kit::{
     assets::IconName as I,
     component::{
@@ -153,17 +155,6 @@ fn space() -> Div {
     div().flex_1()
 }
 
-/// 图片和覆盖它的渐变需要共用父容器的四条边。嵌套的百分比高度在
-/// 150% 缩放下会独立取整，滚动到半像素时可能多画一行未遮暗的原图。
-fn cover_image(image: std::sync::Arc<RenderImage>, top: f32, bottom: f32) -> Img {
-    img(image)
-        .absolute()
-        .inset_0()
-        .size_full()
-        .rounded_t(px(top))
-        .rounded_b(px(bottom))
-        .object_fit(ObjectFit::Cover)
-}
 fn text(value: impl Into<SharedString>, sz: f32, hex: u32) -> Div {
     div()
         .text_size(px(sz))
@@ -638,30 +629,6 @@ impl Studio {
                     )
                     .child(divider()),
             )
-    }
-
-    fn cover(&self, sid: u32, class: SizeClass, online: bool, top: f32, bottom: f32) -> Div {
-        let colors = [0x342042, 0x1b4457, 0x48334b, 0x25284e, 0x284050];
-        div()
-            .absolute()
-            .inset_0()
-            .rounded_t(px(top))
-            .rounded_b(px(bottom))
-            .overflow_hidden()
-            .bg(linear_gradient(
-                135.,
-                linear_color_stop(rgb(colors[sid as usize % colors.len()]), 0.),
-                linear_color_stop(rgb(CARD), 1.),
-            ))
-            .child(
-                row()
-                    .size_full()
-                    .justify_center()
-                    .child(icon(I::Music2, 32., FAINT)),
-            )
-            .when_some(self.images.cover(sid, class, online), |el, p| {
-                el.child(fade(("art", sid as usize), cover_image(p, top, bottom)))
-            })
     }
 
     fn packages(&self, cx: &mut Context<Self>) -> Div {

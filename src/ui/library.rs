@@ -265,7 +265,7 @@ impl Studio {
             .h(px(height))
             .flex_shrink_0()
             .overflow_hidden()
-            .child(self.cover(sid, SizeClass::Thumb, true, 12., 0.))
+            .child(self.cover(sid, CoverStyle::Feed, true))
             .child(div().absolute().inset_0().bg(linear_gradient(
                 180.,
                 linear_color_stop(rgba(0x08091700), 0.37),

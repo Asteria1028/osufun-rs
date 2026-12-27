@@ -227,12 +227,16 @@ impl Studio {
                         .overflow_hidden()
                         .child(self.cover(
                             p.beatmap.beatmapset_id,
-                            SizeClass::Thumb,
+                            CoverStyle::Grade,
                             self.web_cover(p),
-                            9.,
-                            9.,
                         ))
-                        .child(div().absolute().inset_0().bg(rgba(0x0a0b1aa0)))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(9.))
+                                .bg(rgba(0x0a0b1aa0)),
+                        )
                         .child(strong(letter, 20., color).relative()),
                 )
                 .child(
