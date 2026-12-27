@@ -215,7 +215,7 @@ impl Studio {
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索歌曲、谱师或谱面集 ID"));
         let batch = cx.new(|cx| {
             TextareaState::new(window, cx).rows(5).placeholder(
-                "输入 SID 或谱面集链接，每行一个\n873811\nhttps://osu.ppy.sh/beatmapsets/1073074",
+                "输入谱面集 ID 或链接，例如\n873811\nhttps://osu.ppy.sh/beatmapsets/1073074",
             )
         });
         let focus = cx.focus_handle();

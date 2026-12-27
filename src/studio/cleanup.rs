@@ -28,7 +28,7 @@ pub struct Cleanup {
 impl Cleanup {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Studio>) -> Self {
         let filter = Filter::default();
-        let search = cx.new(|cx| InputState::new(w, cx).placeholder("曲名、歌手、谱师或 SID"));
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder("曲名、歌手、谱师或谱面集 ID"));
         let limit = cx.new(|cx| InputState::new(w, cx).placeholder("不限"));
         limit.update(cx, |v, cx| v.set_value(filter.threshold.clone(), w, cx));
         for (field, stars) in [(&limit, true), (&search, false)] {

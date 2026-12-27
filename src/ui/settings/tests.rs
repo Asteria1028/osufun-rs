@@ -50,6 +50,13 @@ fn settings_long_copy_keeps_actions_inside_the_window(cx: &mut TestAppContext) {
             inside(w, "api-save");
             view.update(cx, |s, cx| s.navigate(Tab::Downloads, cx));
             w.render_frame(cx);
+            w.click(("source", 1usize), cx);
+            w.render_frame(cx);
+            inside(w, "batch-add");
+            assert!(w.try_find("config-path").is_none());
+            w.click(("source", 0usize), cx);
+            w.render_frame(cx);
+            inside(w, "config-path");
             w.click("config-path", cx);
             w.render_frame(cx);
             inside(w, "api-save");
