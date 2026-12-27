@@ -2,12 +2,24 @@ use super::*;
 use crate::preview::recording::{layout, stack};
 use anyhow::Context;
 
+mod boundaries;
+mod hand_off;
+mod hit_policy;
+mod legacy;
+mod segment;
+mod slider_cases;
+mod spin_cases;
+
 fn fixture() -> Replay {
     Replay::parse(&crate::replay::test_osr("0123456789abcdef0123456789abcdef")).unwrap()
 }
 
 // 不依赖用户文件，构造仅有标准 .osr 头和输入帧的最小 lazer 录像。
 pub(super) fn recorded(frames: &str) -> Replay {
+    recorded_with_health(frames, "")
+}
+
+fn recorded_with_health(frames: &str, health: &str) -> Replay {
     use lzma_rust2::{LzmaOptions, LzmaWriter};
     use std::io::Write;
     let mut encoded = LzmaWriter::new_use_header(
@@ -22,8 +34,17 @@ pub(super) fn recorded(frames: &str) -> Replay {
     bytes.extend(30_000_000i32.to_le_bytes());
     bytes.extend([11, 32]);
     bytes.extend([b'0'; 32]);
-    // 两个空字符串、六项判定、分数、连击、完美、Mods、空血量曲线和时间戳。
-    bytes.extend([0; 2 + 12 + 4 + 2 + 1 + 4 + 1 + 8]);
+    // 两个空字符串、六项判定、分数、连击、完美、Mods。
+    bytes.extend([0; 2 + 12 + 4 + 2 + 1 + 4]);
+    // 本测试的血量记录都足够短，长度能用单字节 ULEB128 表示。
+    if health.is_empty() {
+        bytes.push(0);
+    } else {
+        assert!(health.len() < 128);
+        bytes.extend([11, health.len() as u8]);
+        bytes.extend_from_slice(health.as_bytes());
+    }
+    bytes.extend([0; 8]); // 时间戳
     bytes.extend((compressed.len() as i32).to_le_bytes());
     bytes.extend(compressed);
     bytes.extend([0; 8]);
@@ -31,15 +52,18 @@ pub(super) fn recorded(frames: &str) -> Replay {
 }
 
 pub(super) fn run(r: &Replay, objects: &str) -> Judgements {
-    let input = format!(
+    build(r, test_chart(objects).as_bytes()).unwrap()
+}
+
+fn test_chart(objects: &str) -> String {
+    format!(
         "osu file format v14\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nSliderMultiplier:1\nSliderTickRate:2\n[TimingPoints]\n0,100,4,2,1,75,1,0\n[HitObjects]\n{objects}\n"
-    );
-    build(r, input.as_bytes()).unwrap()
+    )
 }
 
 fn build(r: &Replay, bytes: &[u8]) -> Result<Judgements> {
     let cancel = AtomicBool::new(false);
-    let mut map = Beatmap::from_bytes(bytes)?;
+    let mut map = crate::beatmap::decode::<Beatmap>(bytes, &cancel)?;
     let layout = layout(&r.mods, &mut map);
     let mut chart = Chart::new(&mut map, Some(r.last_ms), &cancel)?;
     stack::apply(
@@ -247,6 +271,28 @@ fn spinner_requires_turns_and_has_no_timing_offset() {
 }
 
 #[test]
+fn early_lazer_without_extended_counts_only_checks_available_statistics() {
+    // 30_000_000 的固定头没有滑条字段。缺失和明确记录了零次命中含义不同。
+    let mut replay = recorded("0|100|50|0,500|100|50|1,50|150|50|1,50|200|50|1,400|200|50|0,");
+    assert!(replay.is_lazer && !replay.has_statistics);
+    replay.recorded.great = 1;
+    replay.max_combo = 3;
+    let slider = "100,50,500,2,0,L|200:50,1,100";
+    let primary = run(&replay, slider);
+    assert_eq!(primary.sliders_aligned(), None);
+    assert!(primary.aligned);
+
+    replay.recorded.great = 2;
+    assert!(!run(&replay, slider).aligned);
+    replay.recorded.great = 1;
+    replay.has_statistics = true;
+    let with_details = run(&replay, slider);
+    assert_eq!(with_details.sliders_aligned(), Some(false));
+    assert!(!with_details.aligned);
+    assert_eq!(primary.events, with_details.events);
+}
+
+#[test]
 fn late_hits_and_releases_do_not_manufacture_tail_combo() {
     let mut r = fixture();
     let slider = "100,50,500,2,0,L|220:50,2,120";
@@ -436,6 +482,18 @@ fn two_presses_can_disambiguate_the_lock_at_a_rounded_circle_centre() {
     // 后一键也能分给第三个圆圈时，保留原来的按键顺序。
     let overlap = run(&r, &format!("{circles}\n140,60,1200,1,0"));
     assert_eq!(overlap.first_event(1).unwrap().result, Grade::Meh);
+    let mut ramp = r;
+    ramp.mods = vec![serde_json::json!({"acronym":"WU"})];
+    ramp.configure_ramp(500., 180_500.);
+    assert_eq!(
+        run(&ramp, circles).first_event(1).unwrap().result,
+        Grade::Great
+    );
+    ramp.configure_ramp(1000., 1350.);
+    assert_eq!(
+        run(&ramp, circles).first_event(1).unwrap().result,
+        Grade::Meh
+    );
 }
 
 #[test]
