@@ -103,7 +103,7 @@ impl Playback {
             .child(
                 row()
                     .justify_between()
-                    .child(side("左", stats.left, ACCENT))
+                    .child(side("左", stats.left, ROSE))
                     .child(side("右", stats.right, BLUE)),
             )
             .child(
@@ -113,7 +113,7 @@ impl Playback {
                     .rounded_full()
                     .overflow_hidden()
                     .bg(rgb(if total > 0 { BLUE } else { LINE }))
-                    .child(div().h_full().w(relative(ratio)).bg(rgb(PINK))),
+                    .child(div().h_full().w(relative(ratio)).bg(rgb(ROSE))),
             )
             .child(
                 row()

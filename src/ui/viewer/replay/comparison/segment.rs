@@ -76,10 +76,10 @@ pub(super) fn metrics(
             row()
                 .gap(px(3.))
                 .child(div().w(px(33.)))
-                .child(cell("300", MINT))
-                .child(cell("100", BLUE))
+                .child(cell("300", BLUE))
+                .child(cell("100", MINT))
                 .child(cell("50", GOLD))
-                .child(cell("Miss", ACCENT)),
+                .child(cell("Miss", CORAL)),
         )
         .child(grades("本局", l, primary))
         .child(grades("对照", r, secondary))
@@ -105,7 +105,7 @@ pub(super) fn metrics(
         let color = if diff >= 0.005 {
             MINT
         } else if diff <= -0.005 {
-            ACCENT
+            CORAL
         } else {
             MUTED
         };

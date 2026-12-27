@@ -106,7 +106,7 @@ impl Studio {
 
     fn keycap(&self, i: usize, small: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let tap = &self.tap;
-        let color = [PINK, BLUE][i];
+        let color = [ROSE, BLUE][i];
         let binding = tap.binding == Some(i);
         let on = tap.held[i] || binding;
         let key = key_label(&self.library.tapping.keys[i]);

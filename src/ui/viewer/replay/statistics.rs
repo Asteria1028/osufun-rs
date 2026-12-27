@@ -60,7 +60,7 @@ impl Playback {
                 ("300", stats.great, BLUE),
                 ("100", stats.ok, MINT),
                 ("50", stats.meh, GOLD),
-                ("Miss", stats.miss, ACCENT),
+                ("Miss", stats.miss, CORAL),
             ]
             .into_iter()
             .map(|(label, n, color)| {
@@ -168,7 +168,7 @@ impl Playback {
                 row()
                     .id("replay-keys")
                     .gap(px(9.))
-                    .child(keycap("左键", sample.left, ACCENT, short))
+                    .child(keycap("左键", sample.left, ROSE, short))
                     .child(keycap("右键", sample.right, BLUE, short))
                     .tooltip(|w, cx| {
                         Tooltip::new("显示左右操作和原局过去一秒的按下次数。左右键表示游戏操作，不区分鼠标和键盘。").build(w, cx)
@@ -305,7 +305,7 @@ fn interval_plot(data: Arc<Replay>, end: usize) -> impl IntoElement {
                         let y = b.bottom()
                             - px(3.)
                             - (b.size.height - px(6.)) * (ms / 250.).clamp(0., 1.);
-                        Some((point(x, y), if press.left { ACCENT } else { BLUE }))
+                        Some((point(x, y), if press.left { ROSE } else { BLUE }))
                     })
             };
             for (pt, _) in points() {

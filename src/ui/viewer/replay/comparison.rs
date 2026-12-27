@@ -162,7 +162,7 @@ fn delta_row(value: Delta, a_color: u32, b_color: u32) -> Div {
     };
     let tint = match diff {
         Some(d) if d > 0.00001 => MINT,
-        Some(d) if d < -0.00001 => ACCENT,
+        Some(d) if d < -0.00001 => CORAL,
         _ => MUTED,
     };
     let cell = |v: String, color: u32| {

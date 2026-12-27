@@ -201,7 +201,7 @@ impl Playback {
                 .bg(rgba(0x090b18cf))
                 .when_some(hp, |hud, hp| {
                     let tint = if hp < 0.2 {
-                        0xff7990
+                        CORAL
                     } else if hp < 0.5 {
                         GOLD
                     } else {

@@ -58,6 +58,9 @@ const MINT: u32 = 0x6ee5c4;
 const GOLD: u32 = 0xffcd78;
 const BLUE: u32 = 0x68cdff;
 const LILAC: u32 = 0xc5a4ff;
+// 读数和图例使用固定色，不能跟随强调色变成与命中、右键或按早相同的颜色。
+const ROSE: u32 = 0xff81ad;
+const CORAL: u32 = 0xf97d82;
 
 // 目前只有一个应用窗口。render 先写入本帧的配色和动效偏好，辅助函数再按需读取。
 // thread_local! 按线程隔离，多窗口共用 UI 线程时不能靠它区分各个窗口的主题。
@@ -229,7 +232,7 @@ fn grade_style(rank: &str) -> (&'static str, u32) {
         "A" => ("A", MINT),
         "B" => ("B", BLUE),
         "C" => ("C", LILAC),
-        "D" => ("D", ACCENT),
+        "D" => ("D", ROSE),
         _ => ("—", MUTED),
     }
 }

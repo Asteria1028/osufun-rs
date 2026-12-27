@@ -6,12 +6,12 @@ use crate::replay::Frame;
 
 fn tone(mode: u8, i: usize, n: usize) -> u32 {
     match mode {
-        0 if i == 0 => ACCENT,
-        0 => MINT,
+        0 if i == 0 => ROSE,
+        0 => BLUE,
         1 if matches!(i, 0 | 3) => BLUE,
-        1 => ACCENT,
+        1 => ROSE,
         2 => MINT,
-        _ => [BLUE, ACCENT, LILAC, MINT, GOLD][i.min(n - 1 - i) % 5],
+        _ => [BLUE, ROSE, LILAC, MINT, GOLD][i.min(n - 1 - i) % 5],
     }
 }
 
@@ -179,7 +179,7 @@ fn intervals(
                         .take(512)
                     {
                         let r = px(if target.droplet { 3. } else { 5. });
-                        let z = if target.missed { ACCENT } else { MINT };
+                        let z = if target.missed { CORAL } else { MINT };
                         let dot = Bounds::new(
                             point(x(target.at) - r, top + h * (target.x / 512.) - r),
                             size(r * 2., r * 2.),
@@ -225,13 +225,13 @@ fn intervals(
                             rect,
                             px(2.),
                             if missed {
-                                rgb(ACCENT).opacity(0.19)
+                                rgb(CORAL).opacity(0.19)
                             } else {
                                 rgb(INK).opacity(0.04)
                             },
                             px(if missed { 2. } else { 1. }),
                             if missed {
-                                rgb(ACCENT).opacity(0.97)
+                                rgb(CORAL).opacity(0.97)
                             } else {
                                 rgb(INK).opacity(0.47)
                             },
@@ -245,7 +245,7 @@ fn intervals(
                                 point(x(note.to) - px(2.), top + height * 0.09),
                                 size(px(4.), height * 0.82),
                             );
-                            w.paint_quad(fill(mark, rgb(ACCENT)));
+                            w.paint_quad(fill(mark, rgb(CORAL)));
                         }
                     }
                 }
@@ -365,7 +365,7 @@ fn summary(
             ("300", great, BLUE),
             ("100", ok, MINT),
             ("50", meh, GOLD),
-            ("Miss", miss, ACCENT),
+            ("Miss", miss, CORAL),
         ],
         1 if only_bonus && let Some((ticks, large)) = drum_bonus => {
             &[("连打点", ticks, GOLD), ("大加分", large, LILAC)]
@@ -373,14 +373,14 @@ fn summary(
         1 if let Some((ticks, large)) = drum_bonus => &[
             ("300", great, BLUE),
             ("150", ok, MINT),
-            ("Miss", miss, ACCENT),
+            ("Miss", miss, CORAL),
             ("连打点", ticks, GOLD),
             ("大加分", large, LILAC),
         ],
         1 => &[
             ("300", great, BLUE),
             ("150", ok, MINT),
-            ("Miss", miss, ACCENT),
+            ("Miss", miss, CORAL),
         ],
         2 => {
             let (fruits, droplets, tiny, missed, tiny_missed) = if current {
@@ -397,7 +397,7 @@ fn summary(
             catch_marks = [
                 ("水果", fruits, BLUE),
                 ("水滴", droplets, MINT),
-                ("漏接", missed, ACCENT),
+                ("漏接", missed, CORAL),
                 ("小水滴", tiny, GOLD),
                 ("小水滴漏接", tiny_missed, MUTED),
                 ("", 0, GOLD),
@@ -427,7 +427,7 @@ fn summary(
             ("200", good, MINT),
             ("100", ok, GOLD),
             ("50", meh, 0xff9a6e),
-            ("Miss", miss, ACCENT),
+            ("Miss", miss, CORAL),
         ],
     };
     let live_score = input.score_at(ms);
@@ -953,7 +953,7 @@ impl Playback {
                 info.push_str("\n金点表示接住的香蕉，只加分，不影响连击和准确率。");
             }
             if !input.missed.is_empty() {
-                info.push_str("\n粉点为推算的 Miss，J / K 跳转。");
+                info.push_str("\n红点为推算的 Miss，J / K 跳转。");
             }
             info
         } else if input.mode == 1 && input.checked && input.reference.is_none() {
@@ -976,7 +976,7 @@ impl Playback {
                 info.push_str(&format!("\n整局长按覆盖率 {pct:.1}%"));
             }
             if !input.missed.is_empty() {
-                info.push_str("\n粉色标记为推算的 Miss，J / K 跳转。");
+                info.push_str("\n红色标记为推算的 Miss，J / K 跳转。");
             }
             info
         } else if input.mode == 3 && !input.borders.is_empty() {

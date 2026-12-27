@@ -42,7 +42,7 @@ impl Studio {
                     Hit::Ok if p.ruleset_id == 0 => MINT,
                     Hit::Meh if p.ruleset_id == 3 => 0xffab70,
                     Hit::DrumGreat | Hit::SmallDrop | Hit::Meh | Hit::Ok => GOLD,
-                    Hit::Miss => 0xf97d82,
+                    Hit::Miss => CORAL,
                 };
                 row()
                     .gap(px(7.))
@@ -185,7 +185,7 @@ impl Studio {
                         .gap(px(9.))
                         .child(text("全站分布", 12., MUTED))
                         .child(space())
-                        .child(text("● 失败", 12., ACCENT))
+                        .child(text("● 失败", 12., CORAL))
                         .child(text("● 退出", 12., GOLD)),
                 )
                 .child(row().h(px(51.)).items_end().children(data.into_iter().map(
@@ -194,7 +194,7 @@ impl Studio {
                             .flex_1()
                             .min_w_0()
                             .child(div().bg(rgb(GOLD)).h(px(exit / mx * 51.)))
-                            .child(div().bg(rgb(ACCENT)).h(px(fail / mx * 51.)))
+                            .child(div().bg(rgb(CORAL)).h(px(fail / mx * 51.)))
                     },
                 )))
         } else if b.playcount == 0 {

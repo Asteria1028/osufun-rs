@@ -31,17 +31,6 @@ impl Filter {
         Self::Tail,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "全部",
-            Self::Ok => "100",
-            Self::Meh => "50",
-            Self::Miss => "Miss",
-            Self::Tick => "漏点",
-            Self::Tail => "掉尾",
-        }
-    }
-
     pub fn classify(event: &Event) -> Option<Self> {
         // Classic 在尾部另发一条整条滑条的汇总判定。定位失误时只计导致降级的具体节点。
         match (event.part, event.result) {

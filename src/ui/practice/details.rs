@@ -285,7 +285,11 @@ impl Studio {
                         short,
                         "Miss",
                         e.misses.map_or_else(|| "—".into(), |m| m.to_string()),
-                        ACCENT,
+                        if e.misses.is_some_and(|n| n > 0) {
+                            CORAL
+                        } else {
+                            INK
+                        },
                     ))
                     .child(detail_field(short, "尝试", e.attempts.to_string(), INK)),
             )

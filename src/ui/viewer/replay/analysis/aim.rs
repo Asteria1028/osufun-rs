@@ -34,7 +34,7 @@ fn timing(aim: &AimStats) -> impl IntoElement + use<> {
                 .justify_between()
                 .child(strong(format!("早 {}", aim.early), 12., BLUE))
                 .child(strong(mean, 12., INK))
-                .child(strong(format!("晚 {}", aim.late), 12., ACCENT)),
+                .child(strong(format!("晚 {}", aim.late), 12., ROSE)),
         )
         .child(
             canvas(
@@ -52,7 +52,7 @@ fn timing(aim: &AimStats) -> impl IntoElement + use<> {
                         let color = match i.cmp(&20) {
                             std::cmp::Ordering::Less => BLUE,
                             std::cmp::Ordering::Equal => MINT,
-                            std::cmp::Ordering::Greater => PINK,
+                            std::cmp::Ordering::Greater => ROSE,
                         };
                         let height = (b.size.height * (n as f32 / peak)).max(px(2.));
                         let bar = Bounds::new(
@@ -83,14 +83,14 @@ fn timing(aim: &AimStats) -> impl IntoElement + use<> {
         .test_support()
 }
 
-fn category_color(f: Filter) -> u32 {
+fn category(f: Filter) -> (&'static str, u32) {
     match f {
-        Filter::All => INK,
-        Filter::Ok => MINT,
-        Filter::Meh => GOLD,
-        Filter::Miss => ACCENT,
-        Filter::Tick => BLUE,
-        Filter::Tail => LILAC,
+        Filter::All => ("失分", INK),
+        Filter::Ok => ("100", MINT),
+        Filter::Meh => ("50", GOLD),
+        Filter::Miss => ("Miss", CORAL),
+        Filter::Tick => ("漏点", BLUE),
+        Filter::Tail => ("掉尾", LILAC),
     }
 }
 
@@ -110,8 +110,13 @@ impl Playback {
             filters = filters.child(row().gap(px(5.)).children(
                 group.iter().copied().enumerate().map(|(i, f)| {
                     let active = review.filter == f;
-                    let color = category_color(f);
+                    let (label, color) = category(f);
                     let count = aim.indices(f).len();
+                    let count = if f == Filter::All {
+                        format!("{count} 处")
+                    } else {
+                        format!("×{count}")
+                    };
                     button(("review-filter", r * 3 + i))
                         .flex_1()
                         .min_w_0()
@@ -121,11 +126,17 @@ impl Playback {
                         .bg(rgb(if active { SOFT } else { CARD }))
                         .border_1()
                         .border_color(if active { rgb(PINK) } else { rgb(LINE) })
-                        .child(strong(f.label(), 12., color))
+                        .child(strong(label, 12., color).flex_shrink_0())
                         .child(
-                            text(count.to_string(), 11., if active { INK } else { MUTED })
+                            text(count, 11., if active { INK } else { MUTED })
+                                .min_w_0()
                                 .truncate(),
                         )
+                        .when(f == Filter::All, |btn| {
+                            btn.tooltip(|w, cx| {
+                                Tooltip::new("合计 100、50、Miss、漏点和掉尾的次数").build(w, cx)
+                            })
+                        })
                         .on_click(cx.listener(move |s, _, w, cx| {
                             w.focus(&s.focus, cx);
                             s.scrub = None;
@@ -208,7 +219,7 @@ impl Playback {
             } else {
                 ("未找到对应按键", MUTED)
             };
-            let grade = Filter::classify(event).unwrap_or(Filter::All);
+            let (grade, grade_color) = category(Filter::classify(event).unwrap_or(Filter::All));
             let c = col()
                 .px(px(11.))
                 .py(px(if short { 7. } else { 12. }))
@@ -226,7 +237,7 @@ impl Playback {
                                 .min_w_0()
                                 .truncate(),
                         )
-                        .child(strong(grade.label(), 12., category_color(grade)))
+                        .child(strong(grade, 12., grade_color))
                         .child(navigation(false))
                         .child(text(format!("{}/{}", index + 1, indices.len()), 11., MUTED))
                         .child(navigation(true)),
@@ -262,7 +273,7 @@ impl Playback {
                             offset,
                             match detail.offset_ms {
                                 Some(v) if v < 0. => BLUE,
-                                Some(v) if v > 0. => ACCENT,
+                                Some(v) if v > 0. => ROSE,
                                 _ => INK,
                             },
                             short,
@@ -351,6 +362,7 @@ impl Playback {
             .detail(event_id, &track.data, &track.judgements)?;
         let replay = track.data.clone();
         let hud_skin = track.hud_skin().cloned();
+        let cursor_color = if d.matched { ROSE } else { GOLD };
         Some(
             div()
                 .absolute()
@@ -366,19 +378,21 @@ impl Playback {
                         .py(px(3.))
                         .gap(px(8.))
                         .bg(rgba(0x090b18cc))
+                        .child(icon(I::Crosshair, 13., MINT))
                         .child(strong("物件中心", 11., MINT))
                         .when(d.cursor.is_some(), |r| {
-                            r.child(strong(
-                                if d.matched {
-                                    "命中位置"
-                                } else if d.press_ms.is_some() {
-                                    "附近按键"
-                                } else {
-                                    "节点光标"
-                                },
-                                11.,
-                                if d.matched { ACCENT } else { GOLD },
-                            ))
+                            r.child(div().size(px(7.)).rounded_full().bg(rgb(cursor_color)))
+                                .child(strong(
+                                    if d.matched {
+                                        "命中位置"
+                                    } else if d.press_ms.is_some() {
+                                        "附近按键"
+                                    } else {
+                                        "节点光标"
+                                    },
+                                    11.,
+                                    cursor_color,
+                                ))
                         }),
                 )
                 .child(
@@ -430,7 +444,6 @@ impl Playback {
                             if let Some(cursor) = d.cursor {
                                 let at = d.press_ms.unwrap_or(event.ms);
                                 let p = field.point(cursor);
-                                let color = if d.matched { ACCENT } else { GOLD };
                                 let mut trail = PathBuilder::stroke(px(2.));
                                 for n in (1..=24).rev() {
                                     let t = replay.advance(at, -6. * n as f32).max(replay.first_ms);
@@ -444,7 +457,7 @@ impl Playback {
                                 }
                                 trail.line_to(p);
                                 if let Ok(path) = trail.build() {
-                                    window.paint_path(path, rgb(color).opacity(0.7));
+                                    window.paint_path(path, rgb(cursor_color).opacity(0.7));
                                 }
                                 let mut line = PathBuilder::stroke(px(1.5));
                                 line.move_to(center);
@@ -452,7 +465,7 @@ impl Playback {
                                 if let Ok(path) = line.build() {
                                     window.paint_path(path, rgb(INK));
                                 }
-                                circle(window, p, 4.8, color, 0.82);
+                                circle(window, p, 4.8, cursor_color, 0.82);
                             }
                         },
                     )
