@@ -105,7 +105,7 @@ fn mods(p: &Play) -> String {
 }
 
 fn score_pp(p: &Play, estimate: Option<f64>) -> String {
-    if let Some(v) = p.pp.filter(|v| v.is_finite() && *v >= 0.) {
+    if let Some(v) = p.recorded_pp() {
         format!("{v:.1}")
     } else if let Some(v) = estimate.filter(|v| v.is_finite() && *v >= 0.) {
         format!("≈{v:.1}")

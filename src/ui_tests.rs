@@ -1140,6 +1140,11 @@ fn profile_fits_long_song_and_all_toolbar_actions(cx: &mut TestAppContext) {
                         p.beatmapset.title = "長い曲名".repeat(60);
                         p.beatmap.version = "Extra difficulty".repeat(14);
                         p.beatmapset.creator = "mapper".repeat(40);
+                        p.pp = Some(1843.53);
+                        let analysis = s.dashboard.analysis.as_mut().unwrap();
+                        analysis.pp = 1842.12;
+                        analysis.fc = 2517.3;
+                        analysis.perfect = 2902.;
                         cx.notify();
                     });
                     w.render_frame(cx);
@@ -1181,6 +1186,14 @@ fn profile_fits_long_song_and_all_toolbar_actions(cx: &mut TestAppContext) {
                     );
                 }
                 let title = w.find("score-title").bounds();
+                let unit = w.find("pp-unit").bounds();
+                let fc = w.find("fc-explain").bounds();
+                let ss = w.find("ss-estimate").bounds();
+                assert!(
+                    unit.right() < fc.left() && fc.right() < ss.left(),
+                    "PP / FC / SS at {width}"
+                );
+                assert!(ss.right() < w.find("judgment-total").bounds().left());
                 assert!(title.right() < w.find("grade-badge").bounds().left());
                 assert!(title.right() < w.find("go-score").bounds().left());
                 assert!(title.size.height <= px(60.5));

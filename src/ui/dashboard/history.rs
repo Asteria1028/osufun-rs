@@ -159,7 +159,7 @@ impl Studio {
         } else {
             card = card.child(text(
                 if self.dashboard.source == Source::Local {
-                    "排名和总 PP 需有官网资料缓存"
+                    "切换到「合并」可获取排名和总 PP"
                 } else {
                     "此模式暂无排名数据"
                 },
@@ -193,16 +193,19 @@ impl Studio {
         } else {
             title.clone()
         };
-        let pp = p.pp.map(|n| format!("{n:.0} PP")).unwrap_or_else(|| {
-            if selected {
-                self.dashboard
-                    .analysis
-                    .as_ref()
-                    .map_or(p.mods_text(), |a| format!("≈{:.0} PP", a.pp))
-            } else {
-                p.mods_text()
-            }
-        });
+        let pp = p
+            .recorded_pp()
+            .map(|n| format!("{n:.0} PP"))
+            .unwrap_or_else(|| {
+                if selected {
+                    self.dashboard
+                        .analysis
+                        .as_ref()
+                        .map_or_else(|| p.mods_text(), |a| format!("≈{:.0} PP", a.pp))
+                } else {
+                    p.mods_text()
+                }
+            });
         div().h(px(78.)).pr(px(15.)).child(
             row()
                 .id(("play", i))

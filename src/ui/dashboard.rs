@@ -3,6 +3,7 @@ mod header;
 mod hero;
 mod history;
 mod metrics;
+mod performance;
 
 use super::{charts::line_plot, library::mode_icon, *};
 use crate::{

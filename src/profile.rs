@@ -180,6 +180,11 @@ pub struct Play {
 }
 
 impl Play {
+    /// 零分和缺少记录不同。成绩列表、单局详情和导出图片都优先展示同一份有效记录。
+    pub(crate) fn recorded_pp(&self) -> Option<f64> {
+        self.pp.filter(|pp| pp.is_finite() && *pp >= 0.)
+    }
+
     pub fn time(&self) -> String {
         DateTime::parse_from_rfc3339(&self.ended_at)
             .map(|t| t.with_timezone(&Local).format("%m-%d %H:%M:%S").to_string())
