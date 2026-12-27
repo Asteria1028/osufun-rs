@@ -17,9 +17,23 @@ pub(super) fn mode_icon(mode: u8) -> I {
 
 impl Studio {
     fn filters(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let compact = width < 815. && self.tab == Tab::Discover;
+        let discover = self.tab == Tab::Discover;
+        let compact = discover && width < 815.;
+        // 续页时，加载图标、回顶和多选会同时出现。按列表宽度预留位置，避免按钮跳动。
+        let narrow = discover && width < 630.;
+        let mode_padding = if narrow {
+            5.
+        } else if compact {
+            7.
+        } else {
+            10.
+        };
         let searching = !self.query.text.is_empty();
-        let mut bar = row().h(px(74.)).flex_shrink_0().gap(px(6.)).px(px(22.));
+        let mut bar = row()
+            .h(px(74.))
+            .flex_shrink_0()
+            .gap(px(if narrow { 4. } else { 6. }))
+            .px(px(if narrow { 14. } else { 22. }));
         if self.tab == Tab::Favorites {
             bar = bar.child(strong("我的收藏", 20., INK)).child(text(
                 format!("  {} 张谱面", self.library.favorites.len()),
@@ -46,7 +60,7 @@ impl Studio {
                             .text_color(rgb(MUTED))
                             .child(motion::selection(active, SOFT))
                             .when(active, |b| b.text_color(rgb(ACCENT)))
-                            .child(Icon::new(i).size(px(16.)))
+                            .when(!narrow, |b| b.child(Icon::new(i).size(px(16.))))
                             .child(label)
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.query.newest = newest;
@@ -65,7 +79,7 @@ impl Studio {
                     let on = self.query.mode == mode;
                     bar = bar.child(
                         button(("mode", idx))
-                            .px(px(if compact { 7. } else { 10. }))
+                            .px(px(mode_padding))
                             .gap(px(5.))
                             .text_color(rgb(if on { INK } else { MUTED }))
                             .child(motion::selection(on, RAISED))
@@ -81,7 +95,12 @@ impl Studio {
                 }
             }
         }
-        let discover = self.tab == Tab::Discover;
+        let selecting = self.selecting;
+        let hint = if selecting {
+            "取消批量选择"
+        } else {
+            "批量选择谱面"
+        };
         bar.child(space())
             .when(
                 discover && !self.feed.items.is_empty() && width >= 860.,
@@ -95,7 +114,7 @@ impl Studio {
                         "Sayobot"
                     };
                     let status = format!("{provider} · {count} 张");
-                    b.child(text(status, 12., FAINT).mr(px(5.)))
+                    b.child(text(status, 12., FAINT).min_w_0().truncate().mr(px(5.)))
                 },
             )
             .when(
@@ -116,7 +135,7 @@ impl Studio {
                         .test_support(),
                 )
             })
-            .when(!compact && self.tab == Tab::Discover, |el| {
+            .when(!compact && discover, |el| {
                 el.child(
                     tool("refresh", I::RefreshCw, "刷新页面")
                         .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
@@ -125,18 +144,19 @@ impl Studio {
             .child(
                 button("multi")
                     .px(px(9.))
-                    .text_color(rgb(if self.selecting { ACCENT } else { MUTED }))
-                    .child(
-                        Icon::new(if self.selecting { I::X } else { I::ListChecks }).size(px(17.)),
-                    )
-                    .when(!compact, |b| {
-                        b.child(if self.selecting {
-                            "取消选择"
-                        } else {
-                            "批量选择"
-                        })
+                    .text_color(rgb(if selecting { ACCENT } else { MUTED }))
+                    .when(!narrow, |b| {
+                        b.child(
+                            Icon::new(if selecting { I::X } else { I::ListChecks }).size(px(17.)),
+                        )
                     })
-                    .tooltip(|w, cx| Tooltip::new("批量选择谱面").build(w, cx))
+                    .child(match (narrow, selecting) {
+                        (true, false) => "多选",
+                        (true, true) => "取消",
+                        (false, false) => "批量选择",
+                        (false, true) => "取消选择",
+                    })
+                    .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.selecting = !s.selecting;
                         if s.selecting && s.music.clip.is_some() {

@@ -431,6 +431,66 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "ui-tests")]
+    #[gpui_kit::test]
+    fn discovery_batch_actions_fit_while_loading_more(cx: &mut gpui_kit::TestAppContext) {
+        use crate::{studio::Tab, ui_tests::offline_page};
+        use gpui_kit::{
+            AppContext, base::Root, component::scroll::ScrollbarHandle, size, test::TestWindowExt,
+        };
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
+            let content = cx.new(|cx| {
+                let mut s = offline_page(Tab::Discover, false, w, cx);
+                let (token, _) = s.feed.begin().unwrap();
+                s.feed
+                    .complete(token, Ok(page(&(1..=100).collect::<Vec<_>>(), 100)));
+                // 后续请求保持等待状态，确保刷新指示器和回顶按钮同时存在。
+                s.feed.begin().unwrap();
+                s.selecting = true;
+                s.toggle_selection(Set::from_id(1));
+                for sid in 101..=10100 {
+                    s.toggle_selection(Set::from_id(sid));
+                }
+                s
+            });
+            view = Some(content.clone());
+            Root::new(content, w, cx)
+        });
+        let view = view.unwrap();
+        for width in [
+            930., 1033., 1034., 1120., 1218., 1219., 1263., 1264., 1280., 1370., 1420., 1710., 888.,
+        ] {
+            cx.simulate_window_resize(handle.into(), size(px(width), px(600.)));
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                let grid = view.read(cx).discover_grid.handle.viewport_bounds();
+                let multi = w.find("multi").bounds();
+                let scroll = w.find("scroll-top").bounds();
+                let selected = w.find("download-chosen").bounds();
+                let outside = w.find("clear-elsewhere").bounds();
+                assert!(
+                    scroll.right() < multi.left() && multi.right() <= grid.right() - px(8.),
+                    "窗口 {width}，多选 {multi:?}，列表 {grid:?}"
+                );
+                assert!(
+                    w.find("select-range").bounds().right() < outside.left()
+                        && outside.right() < selected.left()
+                        && selected.right() <= grid.right() - px(8.),
+                    "窗口 {width}，下载 {selected:?}，列表 {grid:?}"
+                );
+            })
+            .unwrap();
+        }
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.click("multi", cx);
+            assert!(!view.read(cx).selecting);
+            w.remove_window();
+        })
+        .unwrap();
+    }
+
     #[test]
     fn scroll_appends_unique_sets_and_stops_at_end() {
         let mut f = Discovery::default();
