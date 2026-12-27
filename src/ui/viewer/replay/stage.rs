@@ -198,7 +198,7 @@ pub(super) fn score_badge(track: &ReplayTrack, ms: f32) -> impl IntoElement + us
     let (label, value, tint) = match points {
         Some(n) => (
             match (in_skin, agrees) {
-                (true, Some(true)) => "与原局一致",
+                (true, Some(true)) => "分数与原局一致",
                 (true, _) => "分数有差异",
                 (_, Some(true)) => "分数",
                 _ => "预估",
