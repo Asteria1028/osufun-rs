@@ -308,7 +308,10 @@ fn replay_drop_controls_and_layout(cx: &mut TestAppContext) {
             w.render_frame(cx);
             let compact = w.find("replay-compact-hud").bounds();
             let field = w.find("replay-field").bounds();
-            assert!(compact.right() < field.right() && compact.top() >= field.top());
+            let score = w.find("replay-current-score").bounds();
+            assert!(compact.bottom() <= field.top() && compact.right() < px(width));
+            assert!(score.right() < compact.left() && score.size.width >= px(97.));
+            assert!(w.find("replay-player-name").bounds().bottom() <= score.top());
             assert!(w.find("replay-compact-accuracy").bounds().size.width >= px(62.));
             assert!(w.try_find("replay-health").is_none());
             for id in [
@@ -2068,8 +2071,12 @@ fn standard_replay_end_marker_pauses_at_failure_but_keeps_late_input(cx: &mut Te
                 let hud = w.find("replay-compact-hud").bounds();
                 assert!(w.find("replay-health").visible());
                 assert!(w.find("replay-compact-accuracy").visible());
-                assert!(w.find("replay-counted-until").bounds().right() < hud.left());
-                assert!(hud.right() < w.find("replay-field").bounds().right());
+                assert!(hud.bottom() < w.find("replay-counted-until").bounds().top());
+                assert!(hud.right() < w.find("replay-player").bounds().right());
+                let health = w.find("replay-health").bounds();
+                assert!(health.bottom() < w.find("replay-field").bounds().top());
+                assert!(health.left() > w.find("replay-player-name").bounds().right());
+                assert!(health.right() < w.find("replay-settings").bounds().left());
                 w.click("replay-stats-back", cx);
                 w.click("replay-next", cx);
                 assert_eq!(child.read(cx).player.position(), 5000.);
