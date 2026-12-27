@@ -105,7 +105,7 @@ impl Studio {
                 )
             })
             .child(text(
-                self.bulk.library_status.clone(),
+                self.bulk.library_status(),
                 12.,
                 if self.bulk.count().is_some() {
                     MINT
@@ -176,6 +176,10 @@ impl Studio {
             .child(rule())
             .child(
                 button("queue-library")
+                    .tooltip({
+                        let hint = self.bulk.library_status();
+                        move |w, cx| Tooltip::new(hint.clone()).build(w, cx)
+                    })
                     .bg(rgb(CARD))
                     .w_full()
                     .h(px(42.))
@@ -190,9 +194,17 @@ impl Studio {
                         },
                     ))
                     .child(
-                        text(self.bulk.library_status.clone(), 12., MUTED)
-                            .flex_1()
-                            .truncate(),
+                        text(
+                            if self.bulk.indexing() || self.bulk.count().is_some() {
+                                self.bulk.library_status()
+                            } else {
+                                "检查曲库路径".into()
+                            },
+                            12.,
+                            MUTED,
+                        )
+                        .flex_1()
+                        .truncate(),
                     )
                     .child(icon(I::ChevronRight, 15., FAINT))
                     .on_click(cx.listener(|s, _, w, cx| {

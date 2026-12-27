@@ -19,9 +19,9 @@ pub struct Bulk {
     pub manual: bool,
     pub kind: Package,
     pub path: Option<PathBuf>,
-    pub library_status: String,
-    // Share the read-only snapshot with the scanner. Rendering never locks
-    // the index or opens client.realm.
+    // 是否正在检查由索引与错误共同决定，不通过界面文字判断。
+    pub(super) library_error: Option<SharedString>,
+    // 索引和批量扫描共享只读快照，绘制卡片时不加锁，也不打开曲库。
     pub(super) installed: Option<Arc<HashSet<u32>>>,
     pub summary: Option<String>,
     pub checkpoint: Option<String>,
@@ -70,7 +70,7 @@ impl Bulk {
             manual: false,
             kind: library.kind,
             path: None,
-            library_status: "正在检测曲库…".into(),
+            library_error: None,
             installed: None,
             summary: None,
             checkpoint: None,
@@ -84,6 +84,20 @@ impl Bulk {
     }
     pub fn count(&self) -> Option<usize> {
         self.installed.as_ref().map(|ids| ids.len())
+    }
+
+    pub fn indexing(&self) -> bool {
+        self.installed.is_none() && self.library_error.is_none()
+    }
+
+    pub fn library_status(&self) -> SharedString {
+        if let Some(n) = self.count() {
+            format!("已识别 {n} 个谱面集").into()
+        } else {
+            self.library_error
+                .clone()
+                .unwrap_or_else(|| "正在读取曲库…".into())
+        }
     }
 
     pub fn is_installed(&self, sid: u32) -> bool {
@@ -150,7 +164,7 @@ impl Studio {
         self.bulk.epoch += 1;
         self.bulk.installed = None;
         self.bulk.path = None;
-        self.bulk.library_status = "正在读取曲库…".into();
+        self.bulk.library_error = None;
         self.request_index(cx);
         cx.notify();
     }
@@ -185,7 +199,7 @@ impl Studio {
         // 切回窗口时 storage.ini 可能已由游戏改写。普通新增谱面不打断练习室。
         let moved = self.bulk.path.as_ref().is_some_and(|old| old != &root);
         self.bulk.path = Some(root);
-        self.bulk.library_status = format!("已识别 {} 个谱面集", ids.len());
+        self.bulk.library_error = None;
         self.library.reconcile_imports(&ids);
         self.bulk.installed = Some(ids);
         if moved && self.tab == Tab::Practice {
@@ -435,7 +449,7 @@ impl Studio {
                 Err(e) => {
                     self.bulk.path = None;
                     self.bulk.installed = None;
-                    self.bulk.library_status = format!("{e:#}");
+                    self.bulk.library_error = Some(format!("{e:#}").into());
                 }
             },
             // scan_id 识别本轮扫描，epoch 识别当前曲库。更换曲库和重新扫描是两种独立的变化。

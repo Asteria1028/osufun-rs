@@ -462,7 +462,7 @@ impl Studio {
             rail = rail.child(entry);
         }
         let count = self.bulk.count();
-        let hint = self.bulk.library_status.clone();
+        let hint = self.bulk.library_status();
         rail.child(space()).child(rule().mb(px(6.))).child(
             button("library-status")
                 .h(px(if compact { 42. } else { 56. }))

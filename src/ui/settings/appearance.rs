@@ -154,7 +154,11 @@ impl Studio {
 
     pub(super) fn shortcuts_page(&self, cx: &mut Context<Self>) -> Div {
         let active = self.hub.binding;
-        let mut root=stack().child(text("点击键帽，再按一个新键。Esc 取消改键。导航快捷键固定使用 Ctrl，预览和手速测试使用单键。",13.,MUTED));
+        let mut root = stack().child(text(
+            "点击键帽后按下新键，Esc 取消。导航使用 Ctrl 组合键。",
+            13.,
+            MUTED,
+        ));
         for (idx, title, range) in [
             (0, "页面与搜索", 0..NAV_KEYS),
             (1, "谱面预览", NAV_KEYS..KEY_LABELS.len()),

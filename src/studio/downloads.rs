@@ -251,7 +251,7 @@ impl Studio {
                     job.status = Status::Queued;
                     self.downloads.paused = true;
                     self.bulk.installed = None;
-                    self.bulk.library_status = error;
+                    self.bulk.library_error = Some(error.into());
                     self.message("无法核对 lazer 曲库，已暂停队列，请检查数据目录", cx);
                 }
                 self.pump(cx);
