@@ -129,6 +129,31 @@ fn selection_survives_coincident_judgements_and_review_filters(cx: &mut TestAppC
         };
         w.render_frame(cx);
         check(cx, 0);
+        // render_frame 会强制刷新整个窗口。这里必须检查普通绘制路径，以覆盖暂停时的子视图缓存。
+        let row_background = |w: &gpui_kit::Window, i: usize| {
+            let bounds = w.find(("review-jump", i)).bounds().scale(w.scale_factor());
+            w.painted_quads()
+                .into_iter()
+                .find(|q| q.bounds == bounds)
+                .expect("失分行背景")
+                .background
+        };
+        let selected = row_background(w, 0);
+        let idle = row_background(w, 1);
+        assert_ne!(selected, idle);
+        for i in [1, 0, 1, 0] {
+            child.update(cx, |s, cx| {
+                s.review.locate(&mut s.player, i);
+                cx.notify();
+            });
+            // 新选择的第一帧和随后连续两帧的缓存命中都要保持相同结果。
+            for _ in 0..3 {
+                w.draw(cx).clear(cx);
+                check(cx, i);
+                assert_eq!(row_background(w, i), selected);
+                assert_eq!(row_background(w, 1 - i), idle);
+            }
+        }
         w.click("review-next", cx);
         check(cx, 1);
         w.click(("review-filter", 1usize), cx);

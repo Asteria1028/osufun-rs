@@ -103,18 +103,26 @@ pub(super) fn panel(
     if old.hovering && !changed && old.selection.range.len() == selection.range.len() {
         selection.range = old.selection.range.clone();
     }
-    if changed || old.selection != selection {
-        view.update(cx, |state, cx| {
+    let dirty = changed || old.selection != selection;
+    if dirty {
+        view.update(cx, |state, _| {
             if changed || state.selection.range != selection.range {
                 state.events.clear();
                 state.events.extend(events_in(selection.range.clone()));
             }
             state.player = player;
             state.selection = selection;
-            cx.notify();
         });
     }
     let hover = view.clone();
+    // 这里已经在父视图的 render 内，notify 来不及让本帧的缓存失效。
+    // 变化时直接绘制一次，后续稳定帧才复用，暂停时也能立即显示正确高亮。
+    let content = if dirty {
+        view.into_any_element()
+    } else {
+        view.cached(StyleRefinement::default().size_full())
+            .into_any_element()
+    };
     Some(
         div()
             .id(if scope == Scope::Mistakes {
@@ -133,7 +141,7 @@ pub(super) fn panel(
                     }
                 });
             })
-            .child(view.cached(StyleRefinement::default().size_full()))
+            .child(content)
             .test_support(),
     )
 }
