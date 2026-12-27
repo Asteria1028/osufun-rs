@@ -17,10 +17,48 @@ fn difference(a: Option<u32>, b: Option<u32>) -> String {
     )
 }
 
-fn profile_samples(samples: &[Entry], first: NaiveDate, last: NaiveDate) -> Div {
+fn empty_record(
+    title: &'static str,
+    note: &'static str,
+    destination: Tab,
+    cx: &Context<Studio>,
+) -> Div {
+    let (id, icon, action_text) = if destination == Tab::Speed {
+        ("growth-speed", I::Keyboard, "测试手速")
+    } else {
+        ("growth-profile", I::UserRound, "个人数据")
+    };
+    col()
+        .gap(px(9.))
+        .child(strong(title, 14., INK))
+        .child(text(note, 12., MUTED))
+        .child(
+            row().child(
+                action(id, icon, action_text, false)
+                    .h(px(31.))
+                    .px(px(11.))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.navigate(destination, cx);
+                    }))
+                    .test_support(),
+            ),
+        )
+}
+
+fn profile_samples(
+    samples: &[Entry],
+    first: NaiveDate,
+    last: NaiveDate,
+    cx: &Context<Studio>,
+) -> Div {
     let Some(start) = samples.first() else {
-        return col().gap(px(5.)).child(strong("官网快照",14.,INK))
-            .child(text("所选日期之前，本年还没有此账号和模式的官网快照。成功更新个人资料后会保存当日记录。",12.,MUTED));
+        return empty_record(
+            "官网记录",
+            "这段时间内暂无记录。更新官网资料后会保存当天的 PP 和排名。",
+            Tab::Profile,
+            cx,
+        );
     };
     let end = samples.last().unwrap();
     let days = (last - first).num_days().max(1) as f32;
@@ -51,7 +89,11 @@ fn profile_samples(samples: &[Entry], first: NaiveDate, last: NaiveDate) -> Div 
         .child(
             row()
                 .gap(px(6.))
-                .child(strong("官网快照", 14., INK))
+                .child(strong("官网记录", 14., INK))
+                .child(info_tip(
+                    "growth-samples-note",
+                    "每个点代表当天的总 PP。变化量对比首末两次记录，排名正数表示上升。",
+                ))
                 .child(tag(format!("{} 天", samples.len()), MINT))
                 .child(space())
                 .child(text(
@@ -117,37 +159,29 @@ fn profile_samples(samples: &[Entry], first: NaiveDate, last: NaiveDate) -> Div 
             .h(px(50.))
             .w_full(),
         )
-        .child(text(
-            "每个点代表当日记录的总 PP。变化量对比首末两次快照，排名正数表示上升。",
-            11.,
-            MUTED,
-        ))
 }
 
-fn tapping(history: &[Record], day: NaiveDate) -> Div {
-    let dated = history
-        .iter()
-        .filter(|r| r.day.is_some_and(|d| d.year() == day.year() && d <= day))
-        .collect::<Vec<_>>();
+fn tapping(history: &[Record], day: NaiveDate, cx: &Context<Studio>) -> Div {
     let fallback = history.iter().all(|r| r.day.is_none());
-    let records = if fallback {
-        history.iter().collect::<Vec<_>>()
-    } else {
-        dated
-    };
+    let records = history
+        .iter()
+        .filter(|r| fallback || r.day.is_some_and(|d| d.year() == day.year() && d <= day))
+        .collect::<Vec<_>>();
+    if records.is_empty() {
+        return empty_record(
+            "手速与稳定度",
+            "这段时间内暂无成绩。完成一轮测试即可查看峰值和稳定度。",
+            Tab::Speed,
+            cx,
+        );
+    }
     let mut panel = col().gap(px(6.)).child(
         row()
             .gap(px(6.))
             .child(strong("手速与稳定度", 14., INK))
             .child(tag(format!("{} 次", records.len()), LILAC)),
     );
-    if records.is_empty() {
-        return panel.child(text(
-            "此日期范围还没有测试记录。左侧手速测试会保留最近 20 次结果。",
-            12.,
-            MUTED,
-        ));
-    }
+
     let max = records.iter().map(|r| r.peak).max().unwrap_or(1).max(1);
     let latest = records[0];
     let stability = latest.stability.map_or("—".into(), |v| format!("{v:.1}%"));
@@ -203,7 +237,7 @@ fn tapping(history: &[Record], day: NaiveDate) -> Div {
         ))
 }
 impl Studio {
-    pub(super) fn growth_records(&self) -> Div {
+    pub(super) fn growth_records(&self, cx: &Context<Self>) -> Div {
         let p = &self.practice;
         let Some(g) = p.growth.as_ref() else {
             return div();
@@ -218,13 +252,12 @@ impl Studio {
                 segment(&p.snapshots, day),
                 g.first,
                 g.last,
+                cx,
             )))
-            .child(
-                panel()
-                    .flex_1()
-                    .min_w_0()
-                    .p(px(14.))
-                    .child(tapping(&self.library.tapping.history, day)),
-            )
+            .child(panel().flex_1().min_w_0().p(px(14.)).child(tapping(
+                &self.library.tapping.history,
+                day,
+                cx,
+            )))
     }
 }

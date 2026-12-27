@@ -484,7 +484,7 @@ impl Studio {
             .child(calendar(g, day, width, compact, cx))
             .child(trend(g, day, compact, cx))
             .child(summary(g, day, compact, cx))
-            .child(self.growth_records());
+            .child(self.growth_records(cx));
         self.scroll_frame(
             "growth-scroll",
             handle,
