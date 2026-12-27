@@ -340,7 +340,11 @@ impl Studio {
         let compact = width < 1020. || height < 685.;
         let handle = &p.stats_scroll;
         let gap = if compact { 8. } else { 12. };
-        let mut body = col().w_full().flex_shrink_0().pr(px(10.)).gap(px(gap));
+        let mut body = col()
+            .w_full()
+            .flex_shrink_0()
+            .pr(px(scroll::GUTTER))
+            .gap(px(gap));
         if stats.total == 0 {
             body = body.child(
                 empty(

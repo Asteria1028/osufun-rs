@@ -357,6 +357,7 @@ impl Studio {
                         row()
                             .w_full()
                             .h(px(32.))
+                            .pr(px(scroll::GUTTER))
                             .gap(px(5.))
                             .children((0..cols).map(|col| {
                                 let n = row_index * cols + col;

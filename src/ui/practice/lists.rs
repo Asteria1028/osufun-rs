@@ -259,7 +259,7 @@ impl Studio {
 
     fn list_group_item(&self, i: usize, cx: &mut Context<Self>) -> Div {
         let l = &self.practice.lists;
-        let row_el = div().h(px(62.)).w_full().p(px(4.));
+        let row_el = div().h(px(62.)).w_full().p(px(4.)).pr(px(scroll::GUTTER));
         let Some(g) = l.groups.get(i) else {
             return row_el;
         };
@@ -324,7 +324,12 @@ impl Studio {
 
     fn list_entry_item(&self, i: usize, compact: bool, cx: &mut Context<Self>) -> Div {
         let l = &self.practice.lists;
-        let el = row().h(px(62.)).w_full().px(px(8.)).gap(px(3.));
+        let el = row()
+            .h(px(62.))
+            .w_full()
+            .pl(px(8.))
+            .pr(px(scroll::GUTTER))
+            .gap(px(3.));
         let Some(e) = l.entry(i) else {
             return el.child(div().flex_1().h(px(54.)).bg(rgb(CARD)).rounded(px(9.)));
         };

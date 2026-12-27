@@ -71,7 +71,7 @@ impl Studio {
             .h(px(66.))
             .w_full()
             .py(px(3.))
-            .pr(px(10.))
+            .pr(px(scroll::GUTTER))
             .child(
                 button_base(("practice-item", i))
                     .size_full()

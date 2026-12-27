@@ -285,7 +285,12 @@ impl Studio {
     }
 
     fn plan_item(&self, index: usize, compact: bool, cx: &mut Context<Self>) -> Div {
-        let row_box = div().h(px(61.)).w_full().py(px(3.)).pl(px(5.)).pr(px(10.));
+        let row_box = div()
+            .h(px(61.))
+            .w_full()
+            .py(px(3.))
+            .pl(px(5.))
+            .pr(px(scroll::GUTTER));
         let (Some(p), Some(best)) = (&self.planner, &self.dashboard.best) else {
             return row_box;
         };

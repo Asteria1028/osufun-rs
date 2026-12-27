@@ -284,7 +284,7 @@ impl Playback {
             .flex_shrink_0()
             .gap(px(if short { 9. } else { 14. }))
             .pl(px(12.))
-            .pr(px(16.))
+            .pr(px(scroll::GUTTER))
             .pb(px(8.));
         if let Some(roster) = c.race() {
             let race = &roster.data;

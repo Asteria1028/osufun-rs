@@ -253,7 +253,7 @@ impl Studio {
         let mut body = col()
             .w_full()
             .flex_shrink_0()
-            .pr(px(10.))
+            .pr(px(scroll::GUTTER))
             .gap(px(gap))
             .child(summary(data, account))
             .child(

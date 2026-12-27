@@ -479,7 +479,7 @@ impl Studio {
         let body = col()
             .w_full()
             .flex_shrink_0()
-            .pr(px(10.))
+            .pr(px(scroll::GUTTER))
             .gap(px(if compact { 8. } else { 12. }))
             .child(calendar(g, day, width, compact, cx))
             .child(trend(g, day, compact, cx))

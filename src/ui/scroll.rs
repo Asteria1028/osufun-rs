@@ -5,6 +5,11 @@ use crate::{preferences::Scrolling, studio::Playback};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
 use std::{cell::Cell, rc::Rc, time::Instant};
 
+const TRACK_WIDTH: f32 = 14.;
+/// 滚动条覆盖在视口上层。列表行的右边距需留出整条命中区和 2 像素间隔，
+/// 只避开默认的细滑块，悬停时仍会盖住卡片边缘或挡住按钮。
+pub(super) const GUTTER: f32 = TRACK_WIDTH + 2.;
+
 impl Studio {
     pub(super) fn scroll_frame(
         &self,
@@ -52,7 +57,7 @@ fn with_scrollbar(
                 .mode(ScrollbarMode::Always)
                 .styles(|s| {
                     s.track(|t| {
-                        t.width(px(14.))
+                        t.width(px(TRACK_WIDTH))
                             .bg(transparent_black())
                             .border_color(transparent_black())
                     })

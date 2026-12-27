@@ -394,6 +394,13 @@ fn skills_does_not_lose_selected_difficulty_to_search_clear(cx: &mut TestAppCont
             assert_eq!(data.picks.len(), 3);
             assert!(w.find("skills-back").visible());
             assert!(w.find("skills-summary").visible());
+            let edge = w.find("practice-skills-view").bounds().right();
+            for id in ["skills-summary", "skills-recommend"] {
+                assert!(
+                    w.find(id).bounds().right() + px(14.) <= edge,
+                    "{id} {width}"
+                );
+            }
             let row = w.find(("skills-map", 0usize));
             assert!(row.visible() && row.bounds().right() <= px(width));
             w.click(("skills-map", 0usize), cx);

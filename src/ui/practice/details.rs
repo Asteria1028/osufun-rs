@@ -80,7 +80,7 @@ impl Studio {
                 10.
             }))
             .pl(px(14.))
-            .pr(px(16.))
+            .pr(px(scroll::GUTTER))
             .py(px(if short { 6. } else { 12. }));
         if e.score_key > 0 {
             body = self.score_breakdown(body, e, short, cx);

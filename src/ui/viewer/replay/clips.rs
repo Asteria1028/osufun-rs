@@ -188,7 +188,7 @@ impl Playback {
         row()
             .w_full()
             .pl(px(12.))
-            .pr(px(16.))
+            .pr(px(scroll::GUTTER))
             .h(px(51.))
             .gap(px(4.))
             .flex_shrink_0()

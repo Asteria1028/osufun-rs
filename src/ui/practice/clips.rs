@@ -236,7 +236,7 @@ fn clip_row(panel: &Manager, item: &Row, i: usize, cx: &Context<Studio>) -> AnyE
         .w_full()
         .h(px(72.))
         .py(px(3.))
-        .pr(px(12.))
+        .pr(px(scroll::GUTTER))
         .child(line)
         .into_any_element()
 }
