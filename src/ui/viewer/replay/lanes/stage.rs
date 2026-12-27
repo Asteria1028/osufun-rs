@@ -1,6 +1,30 @@
 //! 单局操作图与图上的定位按钮。实时读数使用原局时间，观看速度只影响播放。
 use super::*;
 
+/// 一键定位都先暂停。播放中直接 seek 会把临界判定移出当前帧。
+fn marker(
+    id: &'static str,
+    label: String,
+    at: f32,
+    tint: u32,
+    hint: &'static str,
+    cx: &mut Context<Playback>,
+) -> impl IntoElement + use<> {
+    button(id)
+        .h(px(24.))
+        .px(px(7.))
+        .gap(px(4.))
+        .bg(rgb(CARD))
+        .child(icon(I::Crosshair, 13., tint))
+        .child(text(label, 12., tint))
+        .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+        .on_click(cx.listener(move |s, _, w, cx| {
+            w.focus(&s.focus, cx);
+            s.inspect_ms(at, cx);
+        }))
+        .test_support()
+}
+
 impl Playback {
     pub(super) fn input_stage(
         &self,
@@ -128,49 +152,49 @@ impl Playback {
                         16.,
                         INK,
                     ))
-                    .when(input.estimated_rate,|r|r.child(text("AS 倍速估算",12.,GOLD).flex_shrink_0()))
-                    .when_some(input.next_banana(ms), |r, at| r.child(
-                        button("input-banana")
-                            .h(px(22.)).px(px(7.)).bg(rgb(CARD))
-                            .child(icon(I::Crosshair, 13., GOLD))
-                            .child(text("下一颗香蕉",12.,GOLD))
-                            .tooltip(|w,cx| Tooltip::new("暂停并定位下一颗接住的香蕉。金点只计入奖励分。").build(w,cx))
-                            .on_click(cx.listener(move |s,_,w,cx|{
-                                w.focus(&s.focus,cx);
-                                s.inspect_ms(at,cx);
-                            })).test_support()
-                    ))
-                    .when_some(input.next_border(ms), |r, at| r.child(
-                        button("input-border")
-                            .h(px(22.)).px(px(7.)).bg(rgb(CARD))
-                            .child(icon(I::Crosshair, 13., GOLD))
-                            .child(text(format!("{edge_label} {}",input.borders.len()),12.,GOLD))
-                            .tooltip(move |w,cx| Tooltip::new(edge_tip).build(w,cx))
-                            .on_click(cx.listener(move |s,_,w,cx|{
-                                w.focus(&s.focus,cx);
-                                s.inspect_ms(at,cx);
-                            })).test_support()
-                    ))
-                    .when_some(input.next_release(ms),|r,at|r.child(
-                        button("input-early-release")
-                            .h(px(22.)).px(px(7.)).bg(rgb(CARD))
-                            .child(text(format!("断按 {}",input.early_releases().len()),12.,GOLD))
-                            .tooltip(|w,cx| Tooltip::new("定位下一次长按中途松键。黄色短线表示首次断按，不额外计 Miss。").build(w,cx))
-                            .on_click(cx.listener(move |s,_,w,cx|{
-                                w.focus(&s.focus,cx);
-                                s.player.seek(at);
-                                cx.notify();
-                            })).test_support()))
-                    .when_some(input.end_marker(),|r,end|r.child(
-                        button("input-play-end")
-                            .h(px(22.)).px(px(7.)).bg(rgb(CARD))
-                            .child(text(format!("计分至 {}",timestamp(end)),12.,MINT))
-                            .tooltip(|w,cx| Tooltip::new("定位到计分结束处。绿色竖线之后仍可查看原始操作。").build(w,cx))
-                            .on_click(cx.listener(move |s,_,w,cx|{
-                                w.focus(&s.focus,cx);
-                                s.player.seek(end);
-                                cx.notify();
-                            })).test_support()))
+                    .when(input.estimated_rate, |r| {
+                        r.child(text("AS 倍速估算", 12., GOLD).flex_shrink_0())
+                    })
+                    .when_some(input.next_banana(ms), |r, at| {
+                        r.child(marker(
+                            "input-banana",
+                            "下一颗香蕉".into(),
+                            at,
+                            GOLD,
+                            "暂停并定位下一颗接住的香蕉。金点只计入奖励分。",
+                            cx,
+                        ))
+                    })
+                    .when_some(input.next_border(ms), |r, at| {
+                        r.child(marker(
+                            "input-border",
+                            format!("{edge_label} {}", input.borders.len()),
+                            at,
+                            GOLD,
+                            edge_tip,
+                            cx,
+                        ))
+                    })
+                    .when_some(input.next_release(ms), |r, at| {
+                        r.child(marker(
+                            "input-early-release",
+                            format!("断按 {}", input.early_releases().len()),
+                            at,
+                            GOLD,
+                            "暂停并定位下一次长按中途松键。黄色短线表示首次断按，不额外计 Miss。",
+                            cx,
+                        ))
+                    })
+                    .when_some(input.end_marker(), |r, end| {
+                        r.child(marker(
+                            "input-play-end",
+                            format!("计分至 {}", timestamp(end)),
+                            end,
+                            MINT,
+                            "暂停在计分结束处。绿色竖线之后仍可查看原始操作。",
+                            cx,
+                        ))
+                    })
                     .child(space())
                     .child(strong(
                         if input.mode == 2 {

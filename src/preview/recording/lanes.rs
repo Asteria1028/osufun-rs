@@ -355,7 +355,45 @@ fn mask(frame: &crate::replay::Frame, mode: u8) -> Result<u32> {
     })
 }
 
+/// 和弦可以同时漏掉多个键。横轴只区分时间，定位一次就能看到这一拍的全部轨道。
+pub(crate) struct MissGroup<'a> {
+    pub at: f32,
+    pub events: &'a [(f32, u8)],
+    pub through: usize,
+    pub previous: Option<f32>,
+    pub next: Option<f32>,
+}
+
+impl<'a> MissGroup<'a> {
+    fn at(missed: &'a [(f32, u8)], ms: f32) -> Option<Self> {
+        let through = missed.partition_point(|&(t, _)| t <= ms);
+        let at = missed.get(through.saturating_sub(1))?.0;
+        let first = missed.partition_point(|&(t, _)| t < at);
+        let end = if through == 0 {
+            missed.partition_point(|&(t, _)| t <= at)
+        } else {
+            through
+        };
+        let previous = if at < ms {
+            Some(at)
+        } else {
+            first.checked_sub(1).map(|i| missed[i].0)
+        };
+        Some(Self {
+            at,
+            events: &missed[first..end],
+            through,
+            previous,
+            next: missed.get(through).map(|&(t, _)| t),
+        })
+    }
+}
+
 impl Inputs {
+    pub fn miss_group(&self, ms: f32) -> Option<MissGroup<'_>> {
+        MissGroup::at(&self.missed, ms)
+    }
+
     pub fn map_clock(&self) -> bool {
         self.map_clock
     }
@@ -945,6 +983,30 @@ fn assemble(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn simultaneous_misses_share_one_stop_and_keep_their_lanes() {
+        use super::MissGroup;
+        let events = [(100., 1), (100., 3), (250., 2), (400., 0), (400., 2)];
+        assert!(MissGroup::at(&[], 0.).is_none());
+        let first = MissGroup::at(&events, 0.).unwrap();
+        assert_eq!(first.events, &events[..2]);
+        assert_eq!(
+            (first.through, first.previous, first.next),
+            (0, None, Some(100.))
+        );
+        let hit = MissGroup::at(&events, 100.).unwrap();
+        assert_eq!((hit.through, hit.previous, hit.next), (2, None, Some(250.)));
+        let between = MissGroup::at(&events, 150.).unwrap();
+        assert_eq!((between.previous, between.next), (Some(100.), Some(250.)));
+        let last = MissGroup::at(&events, 400.).unwrap();
+        assert_eq!(last.events, &events[3..]);
+        assert_eq!(
+            (last.through, last.previous, last.next),
+            (5, Some(250.), None)
+        );
+        assert_eq!(MissGroup::at(&events, 450.).unwrap().previous, Some(400.));
+    }
+
     use super::*;
 
     #[test]

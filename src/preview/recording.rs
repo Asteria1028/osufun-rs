@@ -638,25 +638,12 @@ impl Player {
     pub fn jump_mistake(&mut self, forward: bool, selected: Option<usize>) -> Option<usize> {
         let track = self.replay.as_ref()?;
         if let Some(inputs) = &track.lanes {
-            let idx = inputs.missed.partition_point(|&(t, _)| {
-                if forward {
-                    t <= self.position()
-                } else {
-                    t < self.position()
-                }
-            });
-            let target = if forward {
-                inputs.missed.get(idx)
-            } else {
-                idx.checked_sub(1).and_then(|i| inputs.missed.get(i))
+            let group = inputs.miss_group(self.position())?;
+            let ms = if forward { group.next } else { group.previous }?;
+            if self.playing {
+                self.toggle_play()
             }
-            .copied();
-            if let Some((ms, _)) = target {
-                if self.playing {
-                    self.toggle_play()
-                }
-                self.seek(ms);
-            }
+            self.seek(ms);
             return None;
         }
         let id = track

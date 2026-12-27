@@ -159,9 +159,9 @@ fn summary(
                     .bg(rgb(CARD))
                     .child(text(
                         if current {
-                            "查看原局"
+                            "查看整局"
                         } else {
-                            "截至此处"
+                            "实时判定"
                         },
                         12.,
                         ACCENT,
@@ -190,7 +190,7 @@ fn summary(
                 && let Some((combo, points)) = live_score =>
         {
             score
-                .child(strong(format!("{points} 分"), size, INK))
+                .child(strong(format!("{} 分", grouped(points.into())), size, INK))
                 .child(strong(format!("{combo}×"), 15., MINT))
                 .child(
                     text(
@@ -241,8 +241,12 @@ fn summary(
                 MINT,
             )),
         None => score
-            .child(strong(format!("{} 分", r.score), size, INK))
-            .child(strong(format!("{}×", r.max_combo), 16., MINT)),
+            .child(strong(format!("{} 分", grouped(r.score)), size, INK))
+            .child(strong(
+                format!("{}×", grouped(r.max_combo.into())),
+                16.,
+                MINT,
+            )),
     };
     let mut content = col().flex_shrink_0().gap(px(6.)).child(title).child(score);
     for chunk in marks.chunks(if input.mode == 0 { 2 } else { 3 }) {
@@ -254,9 +258,17 @@ fn summary(
                     .bg(rgb(CARD))
                     .rounded(px(7.))
                     .px(px(8.))
-                    .py(px(5.))
+                    .py(px(if short { 3. } else { 5. }))
                     .child(text(title, 11., color))
-                    .child(strong(value.to_string(), 14., INK))
+                    .child(
+                        strong(
+                            grouped(value.into()),
+                            if value >= 100_000 { 12. } else { 14. },
+                            INK,
+                        )
+                        .min_w_0()
+                        .truncate(),
+                    )
             },
         )))
     }
@@ -274,85 +286,14 @@ impl Playback {
     ) -> Div {
         let input = t.lanes.as_ref().unwrap();
         let data = &t.data;
-        let map_clock = input.map_clock();
-        let note = if input.input_only {
-            let mut note = String::from(match input.mode {
-                0 => "彩条表示按住，曲线显示光标位置。",
-                1 => "彩条表示鼓面和鼓边的按住时段。",
-                2 => "蓝线是移动路径，彩条表示冲刺。",
-                _ => "彩条只显示录像里按过的键。",
-            });
-            if map_clock {
-                note.push_str("\n原局变速未知，按谱面时间回放。");
-            } else {
-                note.push_str("\n补原谱后可对照谱面回看。");
-            }
-            note
-        } else if map_clock {
-            "原局变速未知，按谱面时间回放。仅展示原始操作和结算。".into()
-        } else if input.mode == 2 && input.checked {
-            let mut info = String::from("绿点表示接住的水果和水滴。");
-            if input
-                .bananas_between(f32::NEG_INFINITY, f32::INFINITY)
-                .is_some_and(|v| !v.is_empty())
-            {
-                info.push_str("\n金点表示接住的香蕉，只加分，不影响连击和准确率。");
-            }
-            if !input.missed.is_empty() {
-                info.push_str("\n红点为推算的 Miss，J / K 跳转。");
-            }
-            info
-        } else if input.mode == 1 && input.checked && input.reference.is_none() {
-            "连打点与大加分已核对。\n黄色是连打，紫色是转盘。".into()
-        } else if input.checked {
-            let mut info = format!(
-                "{}{}吻合  ·  整局按下偏差 {}",
-                if input.converted { "转谱" } else { "原谱" },
-                if input.mode == 1 { "三档" } else { "六档" },
-                input.mean.map_or("—".into(), |v| format!("{v:+.1} ms"))
-            );
-            if input.mode == 1 {
-                if input.drums.has_sections() {
-                    info.push_str("\n白线是鼓点，黄色连打，紫色转盘。");
-                } else {
-                    info.push_str("\n白线标记可用的左右鼓键。");
-                }
-            }
-            if let Some(pct) = input.reference.as_ref().and_then(|r| r.coverage) {
-                info.push_str(&format!("\n整局长按覆盖率 {pct:.1}%"));
-            }
-            if !input.missed.is_empty() {
-                info.push_str("\n红色标记为推算的 Miss，J / K 跳转。");
-            }
-            info
-        } else if input.mode == 3 && !input.borders.is_empty() {
-            "黄色短线标出临界松键。判定数与原局不同，暂不显示过程分数和准确率。".into()
-        } else if let Some(r) = &input.reference
-            && let Some(coverage) = r.coverage
-        {
-            format!(
-                "白框为原谱，彩条为操作。{} 个完整长按的按住覆盖率为 {coverage:.1}%，仅用于对照时长。",
-                r.holds
-            )
-        } else if input.mode == 1 && !input.borders.is_empty() {
-            "白线为原谱鼓点，黄色短线标出临界击打。\n判定数与原局不同，暂不显示过程分数和准确率。"
-                .into()
-        } else if input.mode == 1 && input.drums.has_sections() {
-            "黄色是连打，紫色是转盘。区间内统计实际按键，未核对逐点判定。".into()
-        } else if input.mode == 2 {
-            "蓝线表示移动路径，彩条表示冲刺。当前只展示原始操作和结算。".into()
-        } else if input.converted {
-            "转谱记录 · 仅展示保存的操作和结算，未重建转谱判定。".into()
-        } else {
-            "横轴为原局时间。仅展示保存的操作和结算，未核对逐物件判定。".into()
-        };
         col()
             .w(px(pane))
             .flex_shrink_0()
             .min_h_0()
             .bg(rgb(PANEL))
-            .gap(px(if short { 8. } else { 15. }))
-            .p(px(if short { 12. } else { 16. }))
+            .gap(px(if short { 6. } else { 14. }))
+            .px(px(if short { 12. } else { 16. }))
+            .py(px(if short { 10. } else { 16. }))
             .child(summary(input, data, short, self.input_progress, ms, cx))
             .when_some(
                 input
@@ -369,7 +310,8 @@ impl Playback {
                     )
                 },
             )
-            .child(text(note, 12., if input.checked { MINT } else { MUTED }))
+            .child(legend(input))
+            .children(self.input_misses(input, ms, short, cx))
             .when_some(
                 input
                     .reference
@@ -406,5 +348,224 @@ impl Playback {
             .child(space())
             .child(self.replay_rates(data.rate_at(ms), cx))
             .child(self.replay_loop(cx))
+    }
+}
+
+// 只在悬停时拼接说明，播放期间保留固定高度的一行状态。
+fn legend(input: &Arc<Inputs>) -> impl IntoElement + use<> {
+    let (status, color) = if input.input_only {
+        ("未匹配谱面", GOLD)
+    } else if input.map_clock() {
+        ("按谱面时间播放", GOLD)
+    } else if !input.borders.is_empty() {
+        ("部分判定无法核对", GOLD)
+    } else if !input.checked {
+        ("仅显示操作和结算", MUTED)
+    } else if input.mode == 1 && input.reference.is_none() {
+        ("奖励次数已核对", MINT)
+    } else if input.converted {
+        ("转谱判定数吻合", MINT)
+    } else {
+        ("判定数吻合", MINT)
+    };
+    let source = Arc::downgrade(input);
+    row()
+        .id("input-legend")
+        .h(px(22.))
+        .gap(px(5.))
+        .flex_shrink_0()
+        .child(icon(I::Info, 14., color))
+        .child(text(status, 12., color))
+        .child(space())
+        .when_some(input.mean.filter(|_| input.checked), |r, mean| {
+            let offset = if mean.abs() < 0.05 {
+                "0.0".into()
+            } else {
+                format!("{mean:+.1}")
+            };
+            r.child(
+                text(format!("平均偏差 {offset} ms"), 12., MUTED)
+                    .min_w_0()
+                    .truncate(),
+            )
+        })
+        .tooltip(move |w, cx| {
+            let Some(input) = source.upgrade() else {
+                return Tooltip::new(status).build(w, cx);
+            };
+            Tooltip::new(input_hint(&input)).build(w, cx)
+        })
+        .test_support()
+}
+
+fn input_hint(input: &Inputs) -> String {
+    if input.map_clock() {
+        return "录像未保存原局变速，横轴使用谱面时间。仅展示原始操作和结算。".into();
+    }
+    let mut note = String::from(match input.mode {
+        0 => "彩条表示按住，曲线表示光标位置。",
+        1 if input.checked && input.reference.is_none() => {
+            "黄色表示连打，紫色表示转盘。已核对连打点和大加分。"
+        }
+        1 if input.input_only => "彩条表示鼓面和鼓边的按住时段。",
+        1 if input.drums.has_sections() => "白线表示鼓点，黄色表示连打，紫色表示转盘。",
+        1 => "白线表示谱面鼓点，彩条表示实际按键。",
+        2 if input.checked => {
+            "蓝线表示移动，彩条表示冲刺。绿点表示接住的水果和水滴，金点表示接住的香蕉。"
+        }
+        2 => "蓝线表示移动路径，彩条表示冲刺。",
+        _ if input.reference.is_some() && !input.input_only => {
+            "白框表示谱面音符，彩条表示实际按键。"
+        }
+        _ => "彩条表示录像里的按键时段。",
+    });
+    if input.input_only {
+        note.push_str("\n补充游玩时的原谱后，可对照物件回看。");
+    } else if !input.borders.is_empty() {
+        note.push_str(if input.mode == 3 {
+            "\n黄色短线表示临界松键。"
+        } else {
+            "\n黄色短线表示临界击打。"
+        });
+        note.push_str("判定数与原局不同，暂不显示过程分数和准确率。");
+    } else if input.checked {
+        if !input.missed.is_empty() {
+            note.push_str("\n红色标记表示推算的失误位置。");
+        }
+        if input.mean.is_some() {
+            note.push_str("\n平均偏差按整局的有效按键计算，负值为提前，正值为延后。");
+        }
+    } else {
+        note.push_str("\n未能核对逐物件判定，只展示原始操作与结算。");
+    }
+    if let Some(r) = input.reference.as_ref().filter(|_| !input.input_only)
+        && let Some(pct) = r.coverage
+    {
+        use std::fmt::Write;
+        let _ = write!(
+            note,
+            "\n{} 个完整长按的按住覆盖率为 {pct:.1}%，仅供对照时长。",
+            r.holds
+        );
+    }
+    note
+}
+
+impl Playback {
+    fn input_misses(
+        &self,
+        input: &Inputs,
+        ms: f32,
+        short: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !input.checked || input.input_only {
+            return None;
+        }
+        let group = input.miss_group(ms)?;
+        let at = group.at;
+        let label = match (input.mode, group.events) {
+            (1, [(_, 0)]) => "漏击鼓边".into(),
+            (1, [_]) => "漏击鼓面".into(),
+            (2, [_]) => "漏接".into(),
+            (2, events) => format!("漏接 {} 个", events.len()),
+            (3, [(_, key)]) => format!("漏 K{}", u16::from(*key) + 1),
+            (3, [(_, a), (_, b)]) if a != b => {
+                format!("漏 K{}、K{}", u16::from(*a) + 1, u16::from(*b) + 1)
+            }
+            (_, events) => format!("{} 次漏击", events.len()),
+        };
+        let arrow = |forward: bool, target: Option<f32>| {
+            let (id, glyph, hint) = if forward {
+                (
+                    "input-miss-next",
+                    I::ChevronRight,
+                    if self.replay_key_available("k", cx) {
+                        "下一处失误  K"
+                    } else {
+                        "下一处失误"
+                    },
+                )
+            } else {
+                (
+                    "input-miss-prev",
+                    I::ChevronLeft,
+                    if self.replay_key_available("j", cx) {
+                        "上一处失误  J"
+                    } else {
+                        "上一处失误"
+                    },
+                )
+            };
+            tool(id, glyph, hint)
+                .size(px(29.))
+                .bg(rgb(CARD))
+                .when(target.is_none(), |b| b.opacity(0.4).cursor_default())
+                .when_some(target, |b, t| {
+                    b.on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.inspect_ms(t, cx);
+                    }))
+                })
+                .test_support()
+        };
+        let hint = format!(
+            "暂停并定位到 {} · {label}。红色标记表示推算的位置。",
+            timestamp(at)
+        );
+        let focus = button("input-miss-locate")
+            .h(px(30.))
+            .flex_1()
+            .min_w_0()
+            .gap(px(6.))
+            .bg(rgb(if at == ms { SOFT } else { CARD }))
+            .child(strong(timestamp(at), 12., INK))
+            .child(text(label, 12., CORAL).min_w_0().truncate())
+            .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                w.focus(&s.focus, cx);
+                s.inspect_ms(at, cx);
+            }))
+            .test_support();
+        let repeat = tool(
+            "input-miss-loop",
+            I::Repeat,
+            "从这处失误前 3 秒开始循环回看",
+        )
+        .size(px(30.))
+        .bg(rgb(CARD))
+        .text_color(rgb(MINT))
+        .on_click(cx.listener(move |s, _, w, cx| {
+            w.focus(&s.focus, cx);
+            s.scrub = None;
+            s.player.review_at(at);
+            cx.notify()
+        }))
+        .test_support();
+        Some(
+            col()
+                .flex_shrink_0()
+                .gap(px(7.))
+                .when(!short, |col| {
+                    col.child(
+                        row()
+                            .justify_between()
+                            .child(caption(I::Crosshair, "失误定位"))
+                            .child(text(
+                                format!("{} / {}", group.through, input.missed.len()),
+                                12.,
+                                MUTED,
+                            )),
+                    )
+                })
+                .child(
+                    row()
+                        .gap(px(5.))
+                        .child(arrow(false, group.previous))
+                        .child(focus)
+                        .child(repeat)
+                        .child(arrow(true, group.next)),
+                ),
+        )
     }
 }

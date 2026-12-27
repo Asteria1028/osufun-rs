@@ -66,6 +66,76 @@ fn input_pair(root: &std::path::Path, mode: u8, columns: usize) -> [PathBuf; 3] 
 }
 
 #[gpui_kit::test]
+fn input_misses_can_be_located_and_looped_without_shortcuts(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    for (width, height) in [(930., 600.), (1120., 725.), (1420., 908.)] {
+        let (handle, view) = profile(cx, width, height);
+        for mode in [1, 2, 3] {
+            let [a, _, map] = input_pair(temp.path(), mode, 4);
+            drop_files(cx, handle, vec![a, map]);
+            wait_for_load(cx, &view);
+            cx.update_window(handle.into(), |_, w, cx| {
+                let child = view.read(cx).preview.playback().unwrap().clone();
+                let at = child.update(cx, |s, cx| {
+                    s.player.seek(0.);
+                    cx.notify();
+                    s.player
+                        .replay
+                        .as_ref()
+                        .unwrap()
+                        .lanes
+                        .as_ref()
+                        .unwrap()
+                        .missed[0]
+                        .0
+                });
+                w.render_frame(cx);
+                let bottom = w.find("replay-timeline").bounds().top();
+                let legend = w.find("input-legend").bounds();
+                let focus = w.find("input-miss-locate").bounds();
+                assert!(legend.bottom() <= focus.top() && focus.size.width >= px(115.));
+                for id in [
+                    "input-miss-prev",
+                    "input-miss-locate",
+                    "input-miss-next",
+                    "input-miss-loop",
+                    "replay-loop-a",
+                    "replay-loop-b",
+                ] {
+                    let e = w.find(id);
+                    let b = e.bounds();
+                    assert!(
+                        e.visible()
+                            && b.right() <= px(width)
+                            && b.bottom() <= bottom
+                            && b.size.height >= px(28.),
+                        "{mode} {width}x{height} {id}: {b:?}"
+                    );
+                }
+                w.click("input-miss-next", cx);
+                let p = &child.read(cx).player;
+                assert!(!p.playing && p.position() == at);
+                child.update(cx, |s, cx| {
+                    s.player.seek(0.);
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                w.click("input-miss-locate", cx);
+                assert_eq!(child.read(cx).player.position(), at);
+                w.click("input-miss-loop", cx);
+                assert!(child.read(cx).player.playing && child.read(cx).loop_clip().is_some());
+                w.click("replay-loop-clear", cx);
+                w.click("replay-back", cx);
+            })
+            .unwrap();
+        }
+        cx.update_window(handle.into(), |_, w, _| w.remove_window())
+            .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn paired_lazer_inputs_sync_jump_loop_and_release(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.background_executor.allow_parking();
@@ -277,6 +347,7 @@ fn mania_rounded_releases_can_be_reviewed_without_claiming_exact_grades(cx: &mut
                 w.try_find("input-progress").is_none() && w.try_find("input-accuracy").is_none()
             );
             assert!(w.try_find("input-early-release").is_none());
+            assert!(w.try_find("input-miss-locate").is_none());
             w.click("input-border", cx);
             let player = &child.read(cx).player;
             let input = player.replay.as_ref().unwrap().lanes.as_ref().unwrap();
