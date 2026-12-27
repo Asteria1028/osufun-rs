@@ -1,4 +1,5 @@
 use super::*;
+mod metrics;
 mod segment;
 use crate::lazer::replays::alternatives::Candidate;
 use crate::preview::recording::{
@@ -26,56 +27,6 @@ fn label(grade: Grade) -> &'static str {
         Grade::Hit => "命中",
         Grade::Drop => "漏击",
     }
-}
-
-fn key_line(replay: &Replay, ms: f32, mods: &str, color: u32) -> Div {
-    let active = (replay.first_ms..=replay.last_ms).contains(&ms);
-    let sample = replay.sample(ms);
-    let name = if replay.player.is_empty() {
-        "未知玩家"
-    } else {
-        &replay.player
-    };
-    let extra = if !active {
-        if ms < replay.first_ms {
-            "未开始".into()
-        } else {
-            "已结束".into()
-        }
-    } else {
-        format!("{}  ·  {:.2}×", mods, replay.rate_at(ms))
-    };
-    let cap = |label: &'static str, down: bool| {
-        let on = active && down;
-        strong(label, 12., if on { BG } else { color })
-            .w(px(28.))
-            .h(px(23.))
-            .flex_shrink_0()
-            .rounded(px(6.))
-            .bg(rgb(color).opacity(if on { 1. } else { 0.085 }))
-            .flex()
-            .items_center()
-            .justify_center()
-    };
-    row()
-        .gap(px(5.))
-        .flex_shrink_0()
-        .child(
-            div()
-                .size(px(8.))
-                .rounded_full()
-                .bg(rgb(color))
-                .flex_shrink_0(),
-        )
-        .child(
-            strong(name.to_owned(), 13., color)
-                .max_w(px(112.))
-                .min_w_0()
-                .truncate(),
-        )
-        .child(text(extra, 11., MUTED).flex_1().min_w_0().truncate())
-        .child(cap("左", sample.left))
-        .child(cap("右", sample.right))
 }
 
 fn player_label(name: &str) -> String {
@@ -132,124 +83,7 @@ fn candidate(i: usize, c: &Candidate, cx: &Context<Playback>) -> impl IntoElemen
         .test_support()
 }
 
-struct Delta {
-    name: &'static str,
-    a: Option<f64>,
-    b: Option<f64>,
-    decimals: usize,
-    unit: &'static str,
-}
-fn delta_row(value: Delta, a_color: u32, b_color: u32) -> Div {
-    let Delta {
-        name,
-        a,
-        b,
-        decimals,
-        unit,
-    } = value;
-    let diff = a.zip(b).map(|(x, y)| x - y);
-    let format = |v: Option<f64>, signed: bool| {
-        v.map_or_else(
-            || "—".to_string(),
-            |v| {
-                if signed {
-                    format!("{v:+.decimals$}{unit}")
-                } else {
-                    format!("{v:.decimals$}{unit}")
-                }
-            },
-        )
-    };
-    let tint = match diff {
-        Some(d) if d > 0.00001 => MINT,
-        Some(d) if d < -0.00001 => CORAL,
-        _ => MUTED,
-    };
-    let cell = |v: String, color: u32| {
-        strong(v, 12., color)
-            .flex_1()
-            .min_w_0()
-            .text_right()
-            .truncate()
-    };
-    row()
-        .gap(px(4.))
-        .child(text(name, 11., MUTED).w(px(36.)))
-        .child(cell(format(a, false), a_color))
-        .child(cell(format(b, false), b_color))
-        .child(cell(format(diff, true), tint))
-}
-
 impl Playback {
-    fn comparison_metrics(
-        &self,
-        track: &ReplayTrack,
-        other: &Companion,
-        ms: f32,
-        short: bool,
-    ) -> Div {
-        let c = self.comparison.as_ref().unwrap();
-        let a = c.primary;
-        let b = c.color;
-        let card = col()
-            .flex_shrink_0()
-            .gap(px(if short { 4. } else { 7. }))
-            .p(px(10.))
-            .rounded(px(11.))
-            .bg(rgb(CARD))
-            .child(key_line(&track.data, ms, &track.mods_label, a))
-            .child(key_line(&other.data, ms, &other.mods_label, b))
-            .child(rule().my(px(2.)));
-        if let Some(interval) = c.segment().filter(|_| !c.cumulative) {
-            return card.child(segment::metrics(interval, a, b, short));
-        }
-        let t = ms.min(track.data.last_ms);
-        let u = ms.min(other.data.last_ms);
-        let left = track.judgements.at(t);
-        let right = other.judgements.at(u);
-        // 提前结束的一局停在末帧。缺少计分或 PP 样本时保持空值，不以 0 补齐。
-        let rows = [
-            Delta {
-                name: "得分",
-                a: track.score.at(t).map(|v| v as f64),
-                b: other.score.at(u).map(|v| v as f64),
-                decimals: 0,
-                unit: "",
-            },
-            Delta {
-                name: "准确率",
-                a: Some(left.accuracy as f64 * 100.),
-                b: Some(right.accuracy as f64 * 100.),
-                decimals: 2,
-                unit: "%",
-            },
-            Delta {
-                name: "连击",
-                a: Some(left.combo as f64),
-                b: Some(right.combo as f64),
-                decimals: 0,
-                unit: "×",
-            },
-            Delta {
-                name: "PP 估",
-                a: other.primary_pp.at(t).map(f64::from),
-                b: other.pp.at(u).map(f64::from),
-                decimals: 1,
-                unit: "",
-            },
-        ];
-        let head = |v: &'static str, tint: u32| text(v, 11., tint).flex_1().text_right();
-        card.child(
-            row()
-                .gap(px(4.))
-                .child(div().w(px(36.)))
-                .child(head("本局", a))
-                .child(head("对照", b))
-                .child(head("本局差值", MUTED)),
-        )
-        .children(rows.into_iter().map(|metric| delta_row(metric, a, b)))
-    }
-
     fn difference_list(
         &self,
         other: &Companion,
@@ -289,6 +123,10 @@ impl Playback {
                 row()
                     .gap(px(5.))
                     .child(strong("判定差异", 14., INK))
+                    .child(info_tip(
+                        "compare-differences",
+                        "只比较两局都已判定的节点。点击时间轴上的蓝色标记可循环回看。",
+                    ))
                     .child(text(
                         format!("{} / {count}", current.map_or(0, |i| i + 1)),
                         12.,
@@ -599,15 +437,15 @@ impl Playback {
                         MUTED,
                     ));
             } else if let Some(other) = c.companion() {
-                body=body.child(self.comparison_metrics(track,other,ms,short))
-                .child(self.difference_list(other,ms,short,cx))
-                .child(self.ghost_controls(cx))
-                .child(self.replay_rates(track.data.rate_at(ms),cx))
-                .child(self.replay_loop(cx))
-                .child(text("按谱面时间对齐。差值为本局减对照局。蓝色标记可循环回看，只比较两边都有判定的节点。",11.5,MUTED));
-                if track.data.is_lazer != other.data.is_lazer {
-                    body = body.child(text("两局计分规则不同，分数差异仅供参考。", 11.5, GOLD));
-                }
+                body = body
+                    .child(self.comparison_metrics(track, other, ms, short))
+                    .when(track.data.is_lazer != other.data.is_lazer, |b| {
+                        b.child(text("两局计分规则不同，分差仅供参考", 11.5, GOLD))
+                    })
+                    .child(self.difference_list(other, ms, short, cx))
+                    .child(self.ghost_controls(cx))
+                    .child(self.replay_rates(track.data.rate_at(ms), cx))
+                    .child(self.replay_loop(cx));
             }
         } else {
             top = top.child(
