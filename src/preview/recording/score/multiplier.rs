@@ -5,7 +5,7 @@ use crate::replay::Replay;
 use rosu_map::Beatmap;
 use serde_json::Value;
 
-pub(super) const V2: i32 = 30_000_017;
+pub(super) use crate::replay::MOD_REBALANCE as V2;
 
 /// DA 要比较更改前的谱面参数。渲染用的 Beatmap 已经应用了 DA。
 #[derive(Clone, Copy)]
@@ -188,14 +188,26 @@ fn older(id: &str, settings: &Value, base: Base) -> Option<f64> {
 
 pub(super) fn calculate(replay: &Replay, base: Base) -> Option<f64> {
     let mut entries = Vec::with_capacity(replay.mods.len());
+    let v2 = replay.multiplier_version() >= V2;
     for m in &replay.mods {
         let id = name(m)?;
-        if entries.iter().any(|&(k, _)| k == id) {
-            return None;
+        if let Some(&(_, previous)) = entries.iter().find(|&&(k, _)| k == id) {
+            // ppy/osu#35985：有些原生 30000016 录像保存了两组不同的 DA。
+            // 参数依次覆盖，但当时两份 Mod 会分别乘 0.5。其他重复项仍不推定倍率。
+            if id != "DA"
+                || v2
+                || replay.version != V2 - 1
+                || entries.iter().filter(|&&(k, _)| k == id).count() != 1
+                || previous == &m["settings"]
+                || ![previous, &m["settings"]]
+                    .into_iter()
+                    .all(|s| crate::preview::Adjustments::from_settings(s).active())
+            {
+                return None;
+            }
         }
         entries.push((id, &m["settings"]));
     }
-    let v2 = replay.version >= V2;
     let mut multiplier = 1.;
     if v2 {
         // 一个 Mod 只能被一条组合规则消耗，同一组合不应再叠单项倍率。

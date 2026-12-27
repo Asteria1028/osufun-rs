@@ -23,6 +23,25 @@ pub(super) struct Turn {
     pub points: u32,
 }
 
+/// 只保留每次奖励的时刻。前一段是小加分，后一段是大加分，各自按时间排序。
+/// 拖动和倒放时可二分定位。空谱不分配，每圈仅需一个 f32。
+#[derive(Clone, PartialEq)]
+pub(super) struct Awards {
+    times: Box<[f32]>,
+    split: usize,
+}
+
+impl Awards {
+    pub fn at(&self, ms: f32) -> [u32; 2] {
+        let (small, large) = self.times.split_at(self.split);
+        [small, large].map(|times| times.partition_point(|&at| at <= ms) as u32)
+    }
+
+    pub fn totals(&self) -> [u32; 2] {
+        [self.split as u32, (self.times.len() - self.split) as u32]
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Limits {
     required: u32,
@@ -44,6 +63,18 @@ impl Limits {
 }
 
 impl Bonus {
+    pub fn awards(&self) -> Awards {
+        let mut times = Vec::with_capacity(self.points.len());
+        times.extend(self.points.iter().filter(|t| t.points == 10).map(|t| t.ms));
+        let split = times.len();
+        times.extend(self.points.iter().filter(|t| t.points == 50).map(|t| t.ms));
+        debug_assert_eq!(times.len(), self.points.len());
+        Awards {
+            times: times.into_boxed_slice(),
+            split,
+        }
+    }
+
     pub fn build(
         map: &Beatmap,
         chart: &Chart,
@@ -55,9 +86,7 @@ impl Bonus {
             easy: config(replay, "EZ").is_some(),
             ..Default::default()
         };
-        let od = config(replay, "DA")
-            .and_then(|s| s["overall_difficulty"].as_f64())
-            .map(|od| od.clamp(0., 11.))
+        let od = super::super::replay_od(replay)
             .unwrap_or_else(|| f64::from(mods.adjust(map.overall_difficulty, false)));
         let automatic = config(replay, "SO").is_some();
         let end = judgement::scoring_end(replay);
@@ -104,13 +133,38 @@ impl Bonus {
                     return Ok(None);
                 }
                 remaining -= count as usize;
+                // SO 首次更新从上一帧开始累计 elapsed。只在起点两侧都有正常
+                // 采样时计入这一帧，不能把一段缺帧的时间全部补给自动转盘。
+                let first = frames.partition_point(|f| f.ms < note.start);
+                let origin = first
+                    .checked_sub(1)
+                    .and_then(|i| frames.get(i).zip(frames.get(first)))
+                    .filter(|(p, q)| {
+                        q.ms - p.ms
+                            <= crate::replay::Frame::sample_interval(replay.rate_at(note.start))
+                                + 1.
+                    })
+                    .map_or(note.start, |(p, _)| p.ms);
                 for i in 1..=count as u32 {
-                    let at = note.start + (duration * f64::from(i) / count) as f32;
+                    let offset = (duration * f64::from(i) / count) as f32;
+                    let at = origin + offset;
                     if at > end {
                         break;
                     }
                     let index = frames.partition_point(|f| f.ms < at);
-                    if let Some(frame) = frames.get(index) {
+                    if let Some(mut frame) = frames.get(index) {
+                        // 上一条普通录帧和转盘起点之间可能仍有未写入的更新。
+                        // 在这段不确定范围内，优先使用按键未变的额外判定帧。
+                        if let Some(next) = frames.get(index + 1)
+                            && next.ms < note.end
+                            && next.ms <= note.start + offset + 1.
+                            && next.forced_after(frame, replay.rate_at(next.ms))
+                            && !index.checked_sub(1).is_some_and(|i| {
+                                frame.forced_after(&frames[i], replay.rate_at(frame.ms))
+                            })
+                        {
+                            frame = next;
+                        }
                         award(frame.ms.min(note.end));
                     }
                 }
@@ -143,6 +197,55 @@ mod tests {
     use super::*;
     use lzma_rust2::{LzmaOptions, LzmaWriter};
     use std::io::Write;
+
+    #[test]
+    fn awards_keep_coincident_turns_and_support_backward_seeks() {
+        let mut bonus = Bonus::default();
+        for (i, (ms, points)) in [(10., 10), (12., 50), (12., 10), (18., 50)]
+            .into_iter()
+            .enumerate()
+        {
+            bonus.points.push(Turn {
+                ms,
+                points,
+                object: i as u32,
+            });
+        }
+        let data = bonus.awards();
+        assert_eq!(data.totals(), [2, 2]);
+        assert_eq!(data.at(18.), [2, 2]);
+        assert_eq!(data.at(12.), [2, 1]);
+        assert_eq!(data.at(11.99), [1, 0]);
+        assert_eq!(data.at(9.), [0, 0]);
+        assert_eq!(data.at(12.), [2, 1]);
+        assert_eq!(std::mem::size_of_val(&*data.times), 16);
+    }
+
+    #[test]
+    fn award_storage_scales_with_turns_instead_of_frames() {
+        let count = 100_000;
+        let mut bonus = Bonus::default();
+        bonus.points.extend((0..count).map(|i| Turn {
+            object: i / 24,
+            ms: (i * 100) as f32,
+            points: if i % 4 == 3 { 50 } else { 10 },
+        }));
+        let start = std::time::Instant::now();
+        let data = bonus.awards();
+        let build = start.elapsed();
+        drop(bonus);
+        let bytes = std::mem::size_of_val(&*data.times);
+        assert_eq!(bytes, 400_000);
+        let start = std::time::Instant::now();
+        for i in (1..=count).rev().step_by(5) {
+            let at = ((i - 1) * 100) as f32;
+            assert_eq!(data.at(at), [i - i / 4, i / 4]);
+        }
+        println!(
+            "100k turn timestamps: {bytes} bytes, built in {build:?}, 20k backwards lookups in {:?}",
+            start.elapsed()
+        );
+    }
 
     /// 构造无音频的最小回放。输入为绝对谱面毫秒、顺时针角度和原始动作位。
     fn turns(frames: &[(u32, f32, u8)], end: u32, rate: f32) -> Vec<f32> {
@@ -197,6 +300,44 @@ mod tests {
         assert!(turns(&seq, 69, 0.75).is_empty());
         seq[4].2 = 0;
         assert!(turns(&seq, 69, 1.).is_empty());
+    }
+
+    #[test]
+    fn dt_accepts_a_regular_twenty_five_ms_sample_before_the_first_turn() {
+        // 转盘从 17 ms 开始，第一段横跨起点。152 ms 的常规帧含起点前的位移，
+        // 下一次额外同键帧才是实际跨圈时刻。
+        let frames =
+            [2, 27, 52, 77, 102, 127, 152, 162, 187].map(|t| (t, (t - 2) as f32 * 1.65, 1));
+        assert_eq!(turns(&frames, 188, 1.5), vec![162.]);
+    }
+
+    #[test]
+    fn spun_out_keeps_the_judgement_frame_when_the_start_falls_between_samples() {
+        let raw=b"osu file format v14\n[Difficulty]\nOverallDifficulty:5\n[HitObjects]\n256,192,500,8,0,3500\n";
+        let input = crate::replay::test_modded_frames(
+            &"a".repeat(32),
+            "0|0|0|0,493|0|0|0,17|0|0|0,391|0|0|0,17|0|0|0,6|0|0|0,17|0|0|0,",
+            r#"{"mods":[{"acronym":"SO"}]}"#,
+        );
+        let replay = Replay::parse(&input).unwrap();
+        let flag = AtomicBool::new(false);
+        let mut map = Beatmap::from_bytes(raw).unwrap();
+        let chart = Chart::new(&mut map, Some(replay.last_ms), &flag).unwrap();
+        let bonus = Bonus::build(&map, &chart, &replay, &flag).unwrap().unwrap();
+        assert_eq!(bonus.points.len(), 1);
+        assert_eq!(bonus.points[0].ms, 924.);
+        let timeline = crate::preview::recording::score::ScoreTimeline::build(
+            &map,
+            &chart,
+            &replay,
+            &judgement::Judgements::default(),
+            &flag,
+            super::super::Base::new(&map),
+        )
+        .unwrap();
+        assert_eq!(timeline.spinner_totals(), Some([1, 0]));
+        assert_eq!(timeline.spinner_awards(923.99), Some([0, 0]));
+        assert_eq!(timeline.spinner_awards(924.), Some([1, 0]));
     }
 
     #[test]

@@ -2,6 +2,10 @@
 //! ScoreProcessor、JudgementProcessor.SimulateAutoplay 与 HitResultExtensions。
 //! 原局总分和统计只用于事后核验，绝不参与生成时间线。
 
+mod legacy;
+#[cfg(test)]
+pub(super) use legacy::{calculate as legacy_sample, verified as verify_legacy};
+pub(super) use legacy::{difficulty as legacy_difficulty, taiko_factor};
 mod multiplier;
 #[cfg(lazer_calculator)]
 mod official;
@@ -10,7 +14,7 @@ mod spinner;
 #[cfg(test)]
 mod tests;
 
-use super::judgement::{self, Event, Grade, Judgements, Part};
+use super::judgement::{self, Event, Grade, Judgements, Part, Strict};
 use crate::{preview::Chart, replay::Replay};
 use anyhow::{Result, ensure};
 pub(super) use multiplier::Base;
@@ -20,10 +24,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const MAX_EVENTS: usize = 500_000;
 const BONUS_DIFF: &str = "转盘奖励与原局记录有差异，按输入转数估算";
 
-#[derive(Default)]
+/// 独立核对时只重算转盘。即使当前 Mods 无法计分，也可以核对每圈的时刻。
+#[cfg(test)]
+pub(super) fn spinner_sample(
+    map: &Beatmap,
+    chart: &Chart,
+    replay: &Replay,
+    cancel: &AtomicBool,
+) -> Result<impl Fn(f32) -> Option<[u32; 2]> + use<>> {
+    let awards = spinner::Bonus::build(map, chart, replay, cancel)?.map(|b| b.awards());
+    Ok(move |ms| awards.as_ref().map(|a| a.at(ms)))
+}
+
+#[derive(Default, Clone)]
 pub struct ScoreTimeline {
     // 50 万次判定约 4 MiB。同一毫秒只存最后一个分数，回退通过二分查找恢复。
     points: Vec<(f32, u32)>,
+    spins: Option<spinner::Awards>,
     pub note: Option<&'static str>,
     pub multiplier: Option<f64>,
     pub ruleset_version: Option<String>,
@@ -53,6 +70,14 @@ fn steps<'a>(
 }
 
 impl ScoreTimeline {
+    /// 只比较每次计分的时刻、分数和奖励。原局结算影响提示文字，不应参与重演。
+    #[cfg(test)]
+    pub(super) fn same_trace(&self, other: &Self) -> bool {
+        self.points == other.points
+            && self.spins == other.spins
+            && self.multiplier == other.multiplier
+    }
+
     /// 仅在加载时调用一次。整个官方结果验证通过后才写入判定与快照，
     /// 出错仍可从同一份未修改的事件重演。取消加载时不再启动后备计算。
     pub(super) fn select(
@@ -94,6 +119,7 @@ impl ScoreTimeline {
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
         judgements.index(chart, replay, None, cancel)?;
         let score = Self::build(map, chart, replay, judgements, cancel, base)?;
+        judgements.legacy_bonus = Vec::new();
         score.log(fallback);
         Ok(score)
     }
@@ -118,9 +144,7 @@ impl ScoreTimeline {
     ) -> Result<Self> {
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
         if !replay.is_lazer {
-            return Ok(Self::unavailable(
-                "stable 原始计分与 lazer 标准化分数不可直接比较",
-            ));
+            return legacy::verified(map, replay, judgements, cancel);
         }
         let Some(multiplier) = multiplier::calculate(replay, base) else {
             return Ok(Self::unavailable("缺少可核实的 Mods 计分倍率"));
@@ -129,15 +153,15 @@ impl ScoreTimeline {
             return Ok(Self::unavailable("缺少完整的谱面物件"));
         }
         let classic = multiplier::classic(replay);
-        let Some(ideal) = Ideal::build(map, chart, classic, cancel)? else {
+        let Some(ideal) = Ideal::build(map, chart, classic, judgements.strict, cancel)? else {
             return Ok(Self::unavailable("谱面判定数量超出计分上限"));
         };
         let Some(bonus) = spinner::Bonus::build(map, chart, replay, cancel)? else {
             return Ok(Self::unavailable("转盘重叠过多，无法可靠计算奖励"));
         };
-        let note = if replay.version < multiplier::V2 {
-            Some("旧版录像的计分方式可能与当前版本不同")
-        } else if !bonus.matches(replay) {
+        let note = if replay.multiplier_version() < multiplier::V2 {
+            Some("这局使用了早期的 lazer 计分规则")
+        } else if replay.has_statistics && !bonus.matches(replay) {
             Some(BONUS_DIFF)
         } else if classic {
             Some("CL 按滑条总判定及小尾点估算 lazer 标准化分数")
@@ -149,9 +173,13 @@ impl ScoreTimeline {
             None
         };
         let events = &judgements.events;
-        let mut score = Running::default();
+        let mut score = Running {
+            strict: judgements.strict,
+            ..Default::default()
+        };
         let mut out = Self {
             points: Vec::with_capacity(events.len() + bonus.points.len()),
+            spins: Some(bonus.awards()),
             note,
             multiplier: Some(multiplier),
             ..Default::default()
@@ -192,9 +220,46 @@ impl ScoreTimeline {
         Some(self.points[..end].last().map_or(0, |p| u64::from(p.1)))
     }
 
+    pub fn spinner_awards(&self, ms: f32) -> Option<[u32; 2]> {
+        Some(self.spins.as_ref()?.at(ms))
+    }
+
+    pub fn spinner_totals(&self) -> Option<[u32; 2]> {
+        self.spins.as_ref().map(spinner::Awards::totals)
+    }
+
+    /// 得分有舍入和中途回落，不能直接对分数做二分。
+    pub(crate) fn first_above(&self, previous: u64) -> Option<f32> {
+        self.points
+            .iter()
+            .find_map(|&(ms, v)| (u64::from(v) > previous).then_some(ms))
+    }
+
     pub fn agrees(&self, replay: &Replay) -> Option<bool> {
         self.at(replay.last_ms).map(|score| score == replay.score)
     }
+}
+
+#[cfg(any(lazer_calculator, test))]
+fn within_budget(map: &Beatmap, cancel: &AtomicBool) -> Result<bool> {
+    let mut scratch = CurveBuffers::default();
+    let mut count = map.hit_objects.len();
+    for (index, object) in map.hit_objects.iter().enumerate() {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        if matches!(
+            object.kind,
+            rosu_map::section::hit_objects::HitObjectKind::Slider(_)
+        ) {
+            let Ok(nested) = judgement::nested_count(map, index, &mut scratch) else {
+                return Ok(false);
+            };
+            count += nested + 2;
+            if count > MAX_EVENTS {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(count <= MAX_EVENTS)
 }
 
 /// 满连分母必须用整张图，包括失败或退出时尚未到达的判定。
@@ -211,6 +276,7 @@ impl Ideal {
         map: &Beatmap,
         chart: &Chart,
         classic: bool,
+        strict: Strict,
         cancel: &AtomicBool,
     ) -> Result<Option<Self>> {
         let mut scratch = CurveBuffers::default();
@@ -234,7 +300,7 @@ impl Ideal {
                     ideal.add(10, false);
                     ideal.add(300, true);
                 } else {
-                    ideal.add(150, true);
+                    ideal.add(if strict == Strict::Graded { 300 } else { 150 }, true);
                 }
             }
         }
@@ -250,6 +316,7 @@ impl Ideal {
 
 #[derive(Default)]
 struct Running {
+    strict: Strict,
     count: u32,
     earned: u32,
     possible: u32,
@@ -264,6 +331,7 @@ impl Running {
         let weight = match event.part {
             Part::Circle | Part::Slider | Part::Spinner => 300,
             Part::Head if !classic => 300,
+            Part::Tail if self.strict == Strict::Graded => 300,
             Part::Tail if !classic => 150,
             Part::Tail => 10,
             Part::Head | Part::Tick | Part::Repeat(_) => 30,
@@ -280,7 +348,7 @@ impl Running {
         self.possible += weight;
         // 现代掉尾是 IgnoreMiss，只损失准度和该尾的连击分，不清空已有连击。
         // CL 尾是 SmallTick，命中或漏掉都不改变连击。滑条总判定随后结算。
-        if tail && !classic && earned == 0 {
+        if tail && !classic && self.strict == Strict::Off && earned == 0 {
             return;
         }
         if !(tail && classic) {

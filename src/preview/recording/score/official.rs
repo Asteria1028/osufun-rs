@@ -81,6 +81,7 @@ fn read_result(
     );
     let mut score = ScoreTimeline {
         points: Vec::with_capacity(count),
+        spins: Some(bonus.awards()),
         ruleset_version: Some(receipt.version),
         multiplier: Some(receipt.multiplier),
         ..Default::default()
@@ -144,8 +145,14 @@ pub(super) fn calculate(
     cancel: &AtomicBool,
 ) -> Result<(ScoreTimeline, Vec<ScoredEvent>)> {
     // 先确认规则集可用，避免回退时白做一次转盘计算、事件序列化和临时文件写入。
+    ensure!(
+        !replay.graded_strict_tails,
+        "当前规则集不支持早期 ST 的独立滑条尾判"
+    );
     let root =
         crate::preferences::environment::rules_root(exe).context("找不到客户端或官方规则集")?;
+    // 失败录像的事件只覆盖前半局，规则集会一次展开整张图，先只枚举每条滑条的第一段。
+    ensure!(super::within_budget(map, cancel)?, "整图判定点过多");
     let bonus = Bonus::build(map, chart, replay, cancel)?.context("无法生成转盘事件")?;
     let count = events.len() + bonus.points.len();
     ensure!((1..=MAX_EVENTS * 2).contains(&count), "回放事件数量无效");
@@ -161,7 +168,7 @@ pub(super) fn calculate(
         }
         out.flush()?;
     }
-    let request = serde_json::json!({"timeline":PROTOCOL,"events":count,"objects":chart.notes.len(),"version":replay.version});
+    let request = serde_json::json!({"timeline":PROTOCOL,"events":count,"objects":chart.notes.len(),"version":replay.multiplier_version()});
     let receipt = crate::performance::official::run(dir, &root, request, cancel)?;
     let file = File::open(dir.join("scores.bin"))?;
     ensure!(
@@ -169,7 +176,7 @@ pub(super) fn calculate(
         "规则集返回的数据长度不符"
     );
     let (mut score, states) = read_result(BufReader::new(file), receipt, events, &bonus, cancel)?;
-    if !bonus.matches(replay) {
+    if replay.has_statistics && !bonus.matches(replay) {
         score.note = Some(BONUS_DIFF);
     }
     Ok((score, states))
@@ -188,6 +195,7 @@ mod tests {
             part: Part::Circle,
             result: Grade::Great,
             sound: true,
+            legacy_end_value: false,
             offset_ms: Some(0.),
             pos: Default::default(),
             node: 0,
