@@ -119,6 +119,7 @@ pub struct Studio {
     pub music: music::Music,
     pub tap: crate::tapping::Tapping,
     pub speed_scroll: ScrollHandle,
+    tap_timer: Option<Task<()>>,
     pub focus: FocusHandle,
     pub library: Library,
     pub query: Query,
@@ -353,6 +354,7 @@ impl Studio {
             card_work: Default::default(),
             tap: Default::default(),
             speed_scroll: ScrollHandle::new(),
+            tap_timer: None,
             // 读取失败时允许使用临时默认值，但不能覆盖原配置。内存测试同样禁用持久化。
             persistence: persistence::Persistence::new(readable && persist),
             query: Query::default(),

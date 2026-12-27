@@ -4,7 +4,7 @@ mod hero;
 mod history;
 mod metrics;
 
-use super::{library::mode_icon, speed::line_plot, *};
+use super::{charts::line_plot, library::mode_icon, *};
 use crate::{
     performance::Analysis,
     profile::{Overview, Play, Source},

@@ -9,7 +9,7 @@ fn tag(label: impl Into<SharedString>, color: u32) -> Div {
         .py(px(4.))
         .whitespace_nowrap()
 }
-/// 评级旁的弧线与准确率一致。拆成两个半圆，避免 100% 时弧线首尾同点而消失。
+/// 评级旁的弧线与准确率一致。
 fn score_grade(p: &Play, small: bool) -> Div {
     let (letter, color) = grade(p);
     let accuracy = p.accuracy.clamp(0., 1.) as f32;
@@ -24,42 +24,7 @@ fn score_grade(p: &Play, small: bool) -> Div {
         div().absolute().inset_0(),
         accuracy,
         Some(0.),
-        move |el, t| {
-            el.child(
-                canvas(
-                    |_, _, _| (),
-                    move |b, _, w, _| {
-                        let fraction = t.clamp(0., 1.);
-                        if !fraction.is_finite() || fraction < 0.001 {
-                            return;
-                        }
-                        let mid = b.center();
-                        let radius = b.size.width * 0.5 - px(2.);
-                        if radius <= px(0.) {
-                            return;
-                        }
-                        let radii = point(radius, radius);
-                        let mut path = PathBuilder::stroke(px(3.));
-                        let top = point(mid.x, mid.y - radius);
-                        path.move_to(top);
-                        if fraction > 0.5 {
-                            path.arc_to(radii, px(0.), false, true, point(mid.x, mid.y + radius));
-                        }
-                        let (sin, cos) = (std::f32::consts::TAU * fraction).sin_cos();
-                        let end = if fraction >= 1. {
-                            top
-                        } else {
-                            point(mid.x + radius * sin, mid.y - radius * cos)
-                        };
-                        path.arc_to(radii, px(0.), false, true, end);
-                        if let Ok(path) = path.build() {
-                            w.paint_path(path, rgb(color));
-                        }
-                    },
-                )
-                .size_full(),
-            )
-        },
+        move |el, t| el.child(charts::arc(t, color)),
     );
     col()
         .flex_shrink_0()

@@ -1,6 +1,43 @@
 //! 窗口级快捷键先处理当前输入焦点，再交给活动页面，避免打字时误触播放器。
 use super::*;
 impl Studio {
+    fn press_tap(&mut self, key: usize, cx: &mut Context<Self>) {
+        let running = self.tap.running();
+        self.tap
+            .press(key, false, std::time::Instant::now(), &self.library.tapping);
+        if running || !self.tap.running() {
+            return;
+        }
+        // 只在第一击启动一轮计时。按键沿用事件时间，图表每 100 ms 采样，
+        // 倒计时不需要跟随高刷显示器每帧重绘。新一轮会取消旧的计时任务。
+        self.speed_scroll.set_offset(Default::default());
+        self.tap_timer = Some(cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                if !view
+                    .update(cx, |s, cx| {
+                        if !s.tap.running() {
+                            return false;
+                        }
+                        let done = s
+                            .tap
+                            .tick(std::time::Instant::now(), &mut s.library.tapping);
+                        if done {
+                            s.save(cx);
+                        }
+                        cx.notify();
+                        !done
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
     pub fn on_key_up(&mut self, ev: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.tab == Tab::Speed
             && let Some(i) = self
@@ -159,12 +196,7 @@ impl Studio {
             } else if key == "enter" && self.tap.finished {
                 self.tap.reset();
             } else if let Some(i) = self.library.tapping.keys.iter().position(|k| k == key) {
-                self.tap.press(
-                    i,
-                    ev.is_held,
-                    std::time::Instant::now(),
-                    &self.library.tapping,
-                );
+                self.press_tap(i, cx);
             } else {
                 return;
             }

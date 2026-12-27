@@ -2,6 +2,7 @@
 //! 阅读按钮代码时可以从 `cx.listener` 跳到事件处理函数，再看哪些字段会影响下一次绘制。
 
 mod cards;
+mod charts;
 mod cleanup;
 mod dashboard;
 mod detail;
@@ -695,7 +696,8 @@ impl Render for Studio {
         // cx.notify() 通知 GPUI 状态已变化。真正构造界面时才清空上一帧的可见图片标记。
         self.images.begin_frame();
         let prefs = &self.library.settings;
-        let old = LOOK.replace((prefs.palette, prefs.accent, prefs.animations));
+        let animate = prefs.animations && !cx.reduce_motion();
+        let old = LOOK.replace((prefs.palette, prefs.accent, animate));
         if old.0 != prefs.palette || old.1 != prefs.accent {
             let theme = gpui_kit::component::Theme::global_mut(cx);
             theme.primary = rgb(PINK).into();
@@ -711,8 +713,7 @@ impl Render for Studio {
             (self.tab == Tab::Music || self.music.clip.is_some())
                 && !self.preview.is_open()
                 && visible
-                && prefs.animations
-                && !cx.reduce_motion(),
+                && animate,
         );
         // 拖动时滑块由用户控制，松开后才恢复用音频进度更新滑块，避免两个来源互相拉扯。
         if visible && !self.music.scrubbing && (self.tab == Tab::Music || self.music.clip.is_some())
@@ -752,16 +753,7 @@ impl Render for Studio {
         } else if self.tab == Tab::Music {
             self.music_page(width, height, cx)
         } else if self.tab == Tab::Speed {
-            if self
-                .tap
-                .tick(std::time::Instant::now(), &mut self.library.tapping)
-            {
-                self.save(cx);
-            }
-            if visible && self.tap.running() {
-                window.request_animation_frame();
-            }
-            self.speed_view(width, window, cx)
+            self.speed_view(width, height, window, cx)
         } else {
             self.library_view(width - pane, pane, height, cx)
         };
