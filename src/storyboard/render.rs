@@ -216,6 +216,7 @@ pub(super) fn layout(
         flip_x: pose.flip_x ^ (pose.sx < 0.),
         flip_y: pose.flip_y ^ (pose.sy < 0.),
         additive: pose.additive,
+        ..Default::default()
     };
     Some((Bounds::new(corner, size(px(w), px(h))), style))
 }

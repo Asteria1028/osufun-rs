@@ -309,6 +309,13 @@ impl Painter<'_> {
             return false;
         };
         let center = self.point(pos);
+        let style = SpriteStyle {
+            guard_edges: matches!(
+                name,
+                "cursor" | "cursormiddle" | "cursortrail" | "cursor-ripple"
+            ),
+            ..style
+        };
         skin.paint(self.win, frame, center, scale * self.scale, style)
     }
 

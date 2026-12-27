@@ -111,6 +111,7 @@ pub(crate) struct SpriteStyle {
     pub flip_x: bool,
     pub flip_y: bool,
     pub additive: bool,
+    pub guard_edges: bool,
 }
 
 impl Default for SpriteStyle {
@@ -122,6 +123,7 @@ impl Default for SpriteStyle {
             flip_x: false,
             flip_y: false,
             additive: false,
+            guard_edges: false,
         }
     }
 }
@@ -138,6 +140,7 @@ struct Key {
     flip_x: bool,
     flip_y: bool,
     additive: bool,
+    guard_edges: bool,
 }
 
 impl Key {
@@ -175,11 +178,13 @@ impl Key {
             flip_x: style.flip_x,
             flip_y: style.flip_y,
             additive: style.additive,
+            guard_edges: style.guard_edges,
         }
     }
 
     fn identity(self) -> bool {
-        self.tint == 0xffffff
+        !self.guard_edges
+            && self.tint == 0xffffff
             && self.alpha == 255
             && self.angle == 0
             && !self.flip_x
@@ -202,6 +207,10 @@ impl Key {
             bounds.center() - point(dim.width * 0.5, dim.height * 0.5),
             dim,
         )
+    }
+
+    fn pixels(self) -> usize {
+        (usize::from(self.resolution) + 2 * usize::from(self.guard_edges)).pow(2)
     }
 }
 
@@ -231,13 +240,13 @@ impl FrameBudget {
             return false;
         }
         // 仅对新生成的变体降级。以外接正方形计费，旋转和极端宽高比也不会超额。
-        while usize::from(key.resolution).pow(2) > self.pixels {
+        while key.pixels() > self.pixels {
             if key.resolution <= 32 {
                 return false;
             }
             key.resolution = (key.resolution / 2).max(32);
         }
-        self.pixels -= usize::from(key.resolution).pow(2);
+        self.pixels -= key.pixels();
         self.variants -= 1;
         true
     }
@@ -318,8 +327,13 @@ impl Transforms {
             return false;
         };
         let bounds = key.bounds(bounds);
+        let source = if key.guard_edges {
+            padded_bounds(bounds, &texture)
+        } else {
+            bounds
+        };
         window
-            .paint_image(bounds, bounds, Corners::default(), texture, 0, false)
+            .paint_image(bounds, source, Corners::default(), texture, 0, false)
             .is_ok()
     }
 
@@ -343,6 +357,7 @@ impl Transforms {
                 let prior = *cache.recent.get(&key.id)?;
                 let delta = prior.angle.abs_diff(key.angle);
                 if prior.additive != key.additive
+                    || prior.guard_edges != key.guard_edges
                     || prior.backdrop != key.backdrop
                     || prior.flip_x != key.flip_x
                     || prior.flip_y != key.flip_y
@@ -396,6 +411,27 @@ impl Transforms {
     }
 }
 
+// GPUI 线性采样放大的小贴图时，最外侧可能读到图集里相邻的像素。
+// 仅在生成光标变体时留一圈透明像素。绘制时裁掉这圈，热点和可见尺寸不变。
+fn finish_texture(pixels: RgbaImage, key: Key) -> Arc<RenderImage> {
+    if !key.guard_edges {
+        return render_image(pixels);
+    }
+    let mut padded = RgbaImage::new(pixels.width() + 2, pixels.height() + 2);
+    image::imageops::replace(&mut padded, &pixels, 1, 1);
+    render_image(padded)
+}
+
+fn padded_bounds(bounds: Bounds<Pixels>, image: &RenderImage) -> Bounds<Pixels> {
+    let dim = image.size(0);
+    let dx = bounds.size.width / (dim.width.0 - 2) as f32;
+    let dy = bounds.size.height / (dim.height.0 - 2) as f32;
+    Bounds::new(
+        bounds.origin - point(dx, dy),
+        size(bounds.size.width + dx * 2., bounds.size.height + dy * 2.),
+    )
+}
+
 fn transform(image: &RenderImage, key: Key) -> Arc<RenderImage> {
     let source = image.as_bytes(0).unwrap();
     let dim = image.size(0);
@@ -421,7 +457,7 @@ fn transform(image: &RenderImage, key: Key) -> Arc<RenderImage> {
                 p[3] = multiply(p[3], key.alpha);
             }
         }
-        return render_image(out);
+        return finish_texture(out, key);
     }
     let (s, c) = key.sin_cos();
     let ratio = if key.angle == 0 {
@@ -485,7 +521,7 @@ fn transform(image: &RenderImage, key: Key) -> Arc<RenderImage> {
             }
         }
     }
-    render_image(out)
+    finish_texture(out, key)
 }
 
 /// 在预乘空间插值，透明图边缘的黑色 RGB 不会在旋转时渗进轮廓。
@@ -537,6 +573,65 @@ mod tests {
     use super::*;
     use gpui_kit::px;
     use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn cursor_textures_keep_a_clear_gutter_without_moving_the_hotspot() {
+        let source = render_image(RgbaImage::from_pixel(
+            40,
+            28,
+            image::Rgba([60, 80, 250, 255]),
+        ));
+        let frame = Bounds::new(point(px(45.), px(22.)), size(px(88.), px(62.)));
+        for (radians, opacity) in [(0., 1.), (0., 0.5), (FRAC_PI_2, 1.), (0.49, 0.6)] {
+            let key = Key::new(
+                &source,
+                88.,
+                62.,
+                SpriteStyle {
+                    guard_edges: true,
+                    radians,
+                    opacity,
+                    ..Default::default()
+                },
+            );
+            assert!(!key.identity());
+            let result = transform(&source, key);
+            let visible = key.bounds(frame);
+            let outer = padded_bounds(visible, &result);
+            let (w, h) = (
+                result.size(0).width.0 as usize,
+                result.size(0).height.0 as usize,
+            );
+            let pixels = result.as_bytes(0).unwrap();
+            assert!(pixels.len() <= key.pixels() * 4);
+            assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
+            for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                if i % w == 0 || i % w == w - 1 || i / w == 0 || i / w == h - 1 {
+                    assert_eq!(p[3], 0);
+                }
+            }
+            // GPUI 按可见区域和整张图的比值定位图集子区域。
+            for (length, total, origin, center, n) in [
+                (
+                    visible.size.width,
+                    outer.size.width,
+                    outer.left(),
+                    frame.center().x,
+                    w,
+                ),
+                (
+                    visible.size.height,
+                    outer.size.height,
+                    outer.top(),
+                    frame.center().y,
+                    h,
+                ),
+            ] {
+                assert_eq!((length / total * n as f32).round() as usize, n - 2);
+                assert!((origin + total * 0.5 - center).abs() < px(0.001));
+            }
+        }
+    }
 
     #[test]
     fn color_opacity_and_additive_mask_use_bgra() {
