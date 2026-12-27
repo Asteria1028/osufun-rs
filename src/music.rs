@@ -232,6 +232,8 @@ impl Drop for Handle {
 }
 
 struct Job {
+    #[cfg(test)]
+    allow_device: bool,
     emit: Box<dyn Fn(Signal) -> bool + Send>,
     request: Request,
     volume: u8,
@@ -297,6 +299,8 @@ impl Engine {
             Request::Local(..) => &self.library,
         };
         let _ = queue.force_send(Job {
+            #[cfg(test)]
+            allow_device: crate::test_audio::allowed(),
             emit: Box::new(emit),
             request,
             volume,
@@ -361,16 +365,29 @@ impl Job {
     }
 
     fn run(&self, api: &Api, cache: &Mutex<Samples>, emit: impl Fn(Signal) -> bool) -> Result<()> {
+        #[cfg(test)]
+        if !self.allow_device && matches!(self.request, Request::Sample(..)) {
+            anyhow::bail!(Stage::Output);
+        }
         let (source, art) = self.open(api, cache)?;
         if self.cancel.load(Ordering::Acquire) {
             return Ok(());
         }
+        #[cfg(test)]
+        ensure!(self.allow_device, Stage::Output);
         let mut output = OutputStreamBuilder::open_default_stream().context(Stage::Output)?;
         output.log_on_drop(false);
         let sink = Sink::connect_new(output.mixer());
         let level = Arc::new(AtomicU32::new(0));
         let duration = source.total_duration();
-        sink.set_volume(f32::from(self.volume) / 100.);
+        let set_volume = |value| {
+            sink.set_volume(if cfg!(test) {
+                0.
+            } else {
+                f32::from(value) / 100.
+            })
+        };
+        set_volume(self.volume);
         // 恢复时先让输出保持暂停。把进度设好再开始播放，避免听到歌曲的开头。
         let mut start = match &self.request {
             Request::Local(_, _, at) => *at,
@@ -380,7 +397,7 @@ impl Job {
         for control in self.rx.try_iter() {
             match control {
                 Control::Pause(value) => paused = value,
-                Control::Volume(value) => sink.set_volume(f32::from(value) / 100.),
+                Control::Volume(value) => set_volume(value),
                 Control::Seek(to) => start = to,
             }
         }
@@ -419,7 +436,7 @@ impl Job {
             match self.rx.recv_timeout(interval) {
                 Ok(Control::Pause(true)) => sink.pause(),
                 Ok(Control::Pause(false)) => sink.play(),
-                Ok(Control::Volume(value)) => sink.set_volume(f32::from(value) / 100.),
+                Ok(Control::Volume(value)) => set_volume(value),
                 Ok(Control::Seek(to)) => {
                     if sink.try_seek(to).is_err() {
                         emit(Signal::SeekFailed);
@@ -562,6 +579,7 @@ mod tests {
     #[test]
     #[ignore = "Plays a local lazer song through the audio device at zero volume"]
     fn local_music_output() -> Result<()> {
+        let _device = crate::test_audio::muted_device();
         let library = crate::lazer::music::scan(Default::default(), &AtomicBool::new(false))?;
         let (tx, rx) = mpsc::channel();
         let engine = Engine::new(Api::new()?, None);

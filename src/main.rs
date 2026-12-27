@@ -26,6 +26,8 @@ mod skin;
 mod storyboard;
 mod studio;
 mod tapping;
+#[cfg(test)]
+mod test_audio;
 mod ui;
 #[cfg(all(test, feature = "ui-tests"))]
 mod ui_tests;

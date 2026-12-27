@@ -6,6 +6,8 @@ use gpui_kit::{AppContext, TestAppContext, base::Root, point, px, size, test::Te
 #[gpui_kit::test]
 fn automatic_skip_respects_queue_bookmark_and_user_actions(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
+    // 即使手动注入了加载结果，播放器仍会启动真实工作线程并异步报告空目录。
+    cx.background_executor.allow_parking();
     let temp = tempfile::tempdir().unwrap();
     let handle = cx.open_window(size(px(1190.), px(765.)), |window, cx| {
         let content = cx.new(|cx| {
@@ -190,6 +192,8 @@ fn resumed_song_locates_in_both_lists_and_first_skip_advances(cx: &mut TestAppCo
         })
         .unwrap();
     }
+    // 上面的滚动动画只推进测试时钟。下面实际发起切歌，允许音频线程唤醒测试调度器。
+    cx.background_executor.allow_parking();
     cx.update_window(handle.into(), |_, w, cx| {
         w.click("music-stop", cx);
         assert!(view.read(cx).library.settings.music_resume.is_none());
