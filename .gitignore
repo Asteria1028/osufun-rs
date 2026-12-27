@@ -3,6 +3,8 @@
 /tools/LazerPerformance/obj/
 /tools/LazerLibrary/bin/
 /tools/LazerLibrary/obj/
+/tools/ReplayChecks/bin/
+/tools/ReplayChecks/obj/
 /.vs/
 /.idea/
 /.vscode/
@@ -18,6 +20,8 @@
 *.part
 download_config.json
 library.json
+practice-lists-v1.sqlite3*
+/cache/practice/
 game.ini
 storage.ini
 
