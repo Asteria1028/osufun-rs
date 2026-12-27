@@ -200,12 +200,16 @@ type Timings = std::collections::BTreeMap<(&'static str, bool), Timing>;
 
 #[derive(Default)]
 struct Summary {
+    screened: usize,
     attempts: usize,
     failures: usize,
     matching_round_frames: usize,
     matching_rounds_both: usize,
     frames: usize,
     both: usize,
+    combo_frames: usize,
+    combos: usize,
+    without_score: usize,
     official: usize,
     current: usize,
     changed: usize,
@@ -213,23 +217,70 @@ struct Summary {
     timings: Timings,
 }
 
+fn ratio(matched: usize, compared: usize) -> String {
+    if compared == 0 {
+        "无可核对数据".into()
+    } else {
+        format!("{matched}/{compared}")
+    }
+}
+
+#[derive(Default)]
+struct FrameComparison {
+    matched: usize,
+    compared: usize,
+    combos: usize,
+    combo_frames: usize,
+}
+
+fn compare_frames(
+    r: &Replay,
+    points: &[Actual],
+    get: impl Fn(f32) -> (Option<u64>, Option<u32>),
+) -> FrameComparison {
+    let mut index = 0;
+    let mut latest = (0, 0);
+    let mut result = FrameComparison::default();
+    for frame in r.frames() {
+        while let Some(p) = points.get(index).filter(|p| p.time <= frame.ms) {
+            latest = (p.score, p.combo);
+            index += 1;
+        }
+        // 未提供的分数或连击都不进该项分母。部分长按和太鼓只能独立核对连击。
+        let (score, combo) = get(frame.ms);
+        if let Some(c) = combo {
+            result.combo_frames += 1;
+            result.combos += usize::from(c == latest.1);
+            if let Some(value) = score {
+                result.compared += 1;
+                result.matched += usize::from((value, c) == latest);
+            }
+        }
+    }
+    result
+}
+
+fn blind_input(osr: &[u8], cancel: &AtomicBool) -> Result<Replay> {
+    let mut r = read_replay(osr, cancel)?;
+    r.score = 0;
+    r.max_combo = 0;
+    r.recorded = Default::default();
+    Ok(r)
+}
+
 impl Summary {
     fn compare(
         &mut self,
         r: &Replay,
         points: &[Actual],
-        get: impl Fn(f32) -> Option<(u64, u32)>,
+        get: impl Fn(f32) -> (Option<u64>, Option<u32>),
     ) -> bool {
-        let mut index = 0;
-        let mut latest = (0, 0);
-        let mut matched = 0;
-        for frame in r.frames() {
-            while let Some(p) = points.get(index).filter(|p| p.time <= frame.ms) {
-                latest = (p.score, p.combo);
-                index += 1;
-            }
-            matched += usize::from(get(frame.ms) == Some(latest));
-        }
+        let FrameComparison {
+            matched,
+            compared,
+            combos,
+            combo_frames,
+        } = compare_frames(r, points, get);
         let original = (r.score, r.max_combo);
         let native = (
             points.last().unwrap().score,
@@ -241,17 +292,21 @@ impl Summary {
         self.current += usize::from(original == current);
         self.changed += usize::from(current != native);
         if original == native {
-            self.matching_round_frames += r.frame_count();
+            self.matching_round_frames += compared;
             self.matching_rounds_both += matched;
         }
         self.attempts += 1;
-        self.frames += r.frame_count();
+        self.without_score += usize::from(compared == 0);
+        self.frames += compared;
         self.both += matched;
+        self.combos += combos;
+        self.combo_frames += combo_frames;
         println!(
-            "样本 {} · 模式 {}，实际录帧的分数和连击同时吻合 {matched}/{}，官方结算与原局相符 {}，当前实时倍率下相符 {}",
+            "样本 {} · 模式 {}，分数及连击吻合 {}，连击吻合 {}，官方结算与原局相符 {}，当前实时倍率下相符 {}",
             self.attempts,
             r.mode,
-            r.frame_count(),
+            ratio(matched, compared),
+            ratio(combos, combo_frames),
             original == native,
             original == current,
         );
@@ -268,7 +323,6 @@ impl Summary {
         let flag = AtomicBool::new(false);
         ensure!(matches_chart(raw, &r.beatmap_md5), "录像与谱面版本不同");
         if !r.is_lazer
-            || (r.mode != 0 && r.version < multiplier::V2)
             || r.last_ms > 900_000.
             || raw.len() > 8 * 1024 * 1024
             || osr.len() > 16 * 1024 * 1024
@@ -284,12 +338,32 @@ impl Summary {
         }
         // 不让已验证的谱面在官方无界面重演期间保留两份。
         if r.mode == 0 {
+            if std::env::var_os("OSUFUN_CHECK_DIVERGENT_ONLY").is_some() {
+                // 仅用结算筛选值得花时间交给客户端的样本。实际检查再读一遍原始录像，
+                // 清除统计后独立重算，筛选时的判定、时间线和时钟都不会沿用。
+                let mut candidate = read_replay(osr, &flag)?;
+                let (score, j, bonuses) = evaluate(raw, &mut candidate)?;
+                self.screened += 1;
+                if j.aligned && bonuses && score.agrees(&candidate) == Some(true) {
+                    return Ok(());
+                }
+                let state = j.at(candidate.last_ms);
+                let delta = score
+                    .at(candidate.last_ms)
+                    .map(|p| i128::from(p) - i128::from(candidate.score));
+                println!(
+                    "独立对照 · 容器 {} 倍速 {}，连续窗口 {}，按判定额外录帧 {}，最高连击差 {}，总分差 {delta:?}，滑条差 {:?}",
+                    r.version,
+                    r.clock_rate,
+                    r.original_hit_windows,
+                    !r.sparse_judgements,
+                    i64::from(state.max_combo) - i64::from(r.max_combo),
+                    j.slider_differences
+                );
+            }
             drop(map);
             // 在计算自身时间线的过程中不提供结算。客户端也只拿解析出来的输入帧和原局 Mods。
-            let mut blind = read_replay(osr, &flag)?;
-            blind.score = 0;
-            blind.max_combo = 0;
-            blind.recorded = Default::default();
+            let mut blind = blind_input(osr, &flag)?;
             let (score, j) = run(raw, &mut blind)?;
             let points = host.play(&r, raw, osr)?;
             let end = crate::preview::recording::judgement::scoring_end(&r);
@@ -307,7 +381,7 @@ impl Summary {
             let local_ok =
                 score.agrees(&r) == Some(true) && j.at(r.last_ms).max_combo == r.max_combo;
             self.rust += usize::from(local_ok);
-            let native_ok = self.compare(&r, &points, |t| Some((score.at(t)?, j.at(t).combo)));
+            let native_ok = self.compare(&r, &points, |t| (score.at(t), Some(j.at(t).combo)));
             compare_parts(
                 &points[..played],
                 &j,
@@ -317,17 +391,116 @@ impl Summary {
         } else {
             lanes::timeline(&mut map, &mut r, &flag)?;
             let input = lanes::Inputs::playable(&map, raw, &mut r, None, &flag)?;
-            if input.score_at(r.last_ms).is_none() {
-                return Ok(());
-            }
+            // 只按格式和资源上限筛样本。重演有差异的局更需要官方独立核验，
+            // 不能因 Rust 没有公开过程分数就把它们排除。
             let points = host.play(&r, raw, osr)?;
-            self.rust += 1;
-            self.compare(&r, &points, |t| {
-                input.score_at(t).map(|(c, s)| (u64::from(s), c))
+            self.rust += usize::from(input.score_at(r.last_ms).is_some());
+            compare_inputs(&r, &points);
+            self.compare(&r, &points, |t| match input.score_at(t) {
+                Some((c, s)) => (Some(u64::from(s)), Some(c)),
+                None => (None, input.verified_combo(t)),
             });
+            // 不可在界面展示的判定也可检验算法。单独统计这条盲测时间线，
+            // 不把它并入上面的可见结果，避免用自己生成的结算验证自己。
+            if r.mode == 3 && input.score_at(r.last_ms).is_none() {
+                drop(input);
+                let mut blind = blind_input(osr, &flag)?;
+                lanes::timeline(&mut map, &mut blind, &flag)?;
+                if let Some(history) = lanes::Inputs::blind_mania(&map, &blind, &flag)? {
+                    let check = compare_frames(&blind, &points, |t| {
+                        let (combo, score) = history.at(t);
+                        (Some(score.into()), Some(combo))
+                    });
+                    println!(
+                        "mania 独立盲测与客户端重播 · 分数及连击吻合 {}，连击吻合 {}",
+                        ratio(check.matched, check.compared),
+                        ratio(check.combos, check.combo_frames)
+                    );
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// 与 Inputs 的六档顺序一致。只对比原局和客户端独立产生的结果，
+/// 连打、强击、长按中途断连和香蕉奖励均不属于这六档。
+fn input_counts(mode: u8, points: &[Actual]) -> [i64; 6] {
+    let mut counts = [0; 6];
+    for p in points {
+        let slot = match (mode, p.kind.as_str()) {
+            (3, "Perfect") => 0,
+            (_, "Great") => 1,
+            (3, "Good") | (2, "SmallTickMiss") => 2,
+            (1 | 3, "Ok") | (2, "LargeTickHit") => 3,
+            (3, "Meh") | (2, "SmallTickHit") => 4,
+            (_, "Miss") | (2, "LargeTickMiss") => 5,
+            _ => continue,
+        };
+        counts[slot] += 1;
+    }
+    counts
+}
+
+fn compare_inputs(r: &Replay, points: &[Actual]) {
+    let mut delta = input_counts(r.mode, points);
+    let expected = if r.mode == 2 {
+        let s = lanes::catch_statistics(r);
+        [0, s.fruits, s.tiny_missed, s.droplets, s.tiny, s.missed]
+    } else {
+        let s = &r.recorded;
+        [s.perfect, s.great, s.good, s.ok, s.meh, s.miss]
+    };
+    for (diff, n) in delta.iter_mut().zip(expected) {
+        *diff -= i64::from(n);
+    }
+    let peak = points.iter().map(|p| p.combo).max().unwrap_or(0);
+    println!(
+        "官方重播六档差 {delta:?}，最高连击差 {}，总分差 {}",
+        i64::from(peak) - i64::from(r.max_combo),
+        i128::from(points.last().unwrap().score) - i128::from(r.score)
+    );
+}
+
+#[test]
+fn missing_scores_are_not_counted_as_successes_or_disagreements() {
+    let mut r = Replay::parse(&crate::replay::test_osr(&"a".repeat(32))).unwrap();
+    r.score = 0;
+    r.max_combo = 0;
+    let mut summary = Summary::default();
+    let point = |kind: &str| Actual {
+        object: String::new(),
+        start: 0.,
+        time: 0.,
+        kind: kind.into(),
+        score: 0,
+        current: 0,
+        combo: 0,
+        rate: None,
+    };
+    let results = [
+        "Great",
+        "LargeTickHit",
+        "SmallTickMiss",
+        "SmallTickHit",
+        "LargeTickMiss",
+        "Miss",
+        "ComboBreak",
+        "LargeBonus",
+    ]
+    .map(point);
+    assert_eq!(input_counts(2, &results), [0, 1, 1, 1, 1, 2]);
+    assert_eq!(input_counts(1, &results), [0, 1, 0, 0, 0, 1]);
+    assert_eq!(input_counts(3, &results), [0, 1, 0, 0, 0, 1]);
+    summary.compare(&r, &results, |_| (None, Some(0)));
+    summary.compare(&r, &results, |_| (None, None));
+    assert_eq!(summary.attempts, 2);
+    assert_eq!(summary.without_score, 2);
+    assert_eq!((summary.frames, summary.matching_round_frames), (0, 0));
+    assert_eq!(
+        (summary.combos, summary.combo_frames),
+        (r.frame_count(), r.frame_count())
+    );
 }
 
 /// 只按物件类型和原谱顺序比较等级。物件数不同则报告数量，不把错位的两串判定硬配对。
@@ -380,6 +553,16 @@ fn compare_parts(
             };
             if grade != event.result {
                 diff += 1;
+                if diff <= 8 && std::env::var_os("OSUFUN_CHECK_DIVERGENT_ONLY").is_some() {
+                    println!(
+                        "物件序号 {} {name} · 官方 {grade:?} @ {:.2}，本机 {:?} @ {:.2}，目标 {:.2}",
+                        event.object + 1,
+                        point.time,
+                        event.result,
+                        event.ms,
+                        point.start
+                    );
+                }
             } else if let Some(groups) = &mut timings {
                 let hit = !matches!(grade, Grade::Miss | Grade::Drop);
                 groups
@@ -452,14 +635,27 @@ fn local_replay_check_frames() -> Result<()> {
             }
         }
     }
+    if summary.attempts == 0 && summary.failures == 0 && summary.screened > 0 {
+        println!("{} 局已核对，未发现需进一步重播的样本", summary.screened);
+        return Ok(());
+    }
     ensure!(summary.attempts > 0, "未找到可核对的原生 lazer 样本");
     println!(
-        "共 {} 局，录帧分数及连击同时吻合 {}/{}，官方结算吻合 {} 局，Rust 结算吻合 {} 局",
-        summary.attempts, summary.both, summary.frames, summary.official, summary.rust
+        "共 {} 局，录帧分数及连击同时吻合 {}，官方结算吻合 {} 局，Rust 结算吻合 {} 局",
+        summary.attempts,
+        ratio(summary.both, summary.frames),
+        summary.official,
+        summary.rust
     );
     println!(
-        "官方回放与原局结算吻合的组中，有 {} / {} 个录帧同时吻合，另有 {} 局未完成核对",
-        summary.matching_rounds_both, summary.matching_round_frames, summary.failures
+        "无可核对过程分数 {} 局，可核对连击的录帧吻合 {}",
+        summary.without_score,
+        ratio(summary.combos, summary.combo_frames)
+    );
+    println!(
+        "官方回放与原局结算吻合的组中，录帧同时吻合 {}，另有 {} 局未完成核对",
+        ratio(summary.matching_rounds_both, summary.matching_round_frames),
+        summary.failures
     );
     println!(
         "按录像计分版本和当前实时倍率的结算不同 {} 局，直接使用当前实时倍率吻合 {} 局",

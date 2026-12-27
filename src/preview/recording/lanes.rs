@@ -475,6 +475,27 @@ impl Inputs {
         Self::scan(map, raw, replay, client, cancel).map(|(data, _)| data)
     }
 
+    /// 仅供无界面回放对照。绕开界面的结算一致性筛选，保留按键推算的原始时间线。
+    #[cfg(all(test, windows, lazer_calculator))]
+    pub(super) fn blind_mania(
+        map: &Beatmap,
+        replay: &Replay,
+        cancel: &AtomicBool,
+    ) -> Result<Option<scoring::Timeline>> {
+        ensure!(replay.mode == 3 && map.mode as u8 == 3 && replay.is_lazer);
+        let count = map
+            .circle_size
+            .round_ties_even()
+            .clamp(1., MAX_COLUMNS as f32) as usize;
+        let mut data = Self::capture(replay, count, cancel)?;
+        let mut order = None;
+        data.reference = Reference::build(map, replay, &data.lanes, &mut order, cancel)?;
+        Ok(
+            mania::evaluate(map, replay, &data, order.as_deref(), None, cancel)?
+                .and_then(|audit| audit.timeline),
+        )
+    }
+
     pub(crate) fn playable(
         map: &Beatmap,
         raw: &[u8],
