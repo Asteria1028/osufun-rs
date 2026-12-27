@@ -264,6 +264,7 @@ impl Playback {
             .flex_shrink_0()
             .child(icon(I::Layers, 16., BLUE))
             .child(strong(if c.race().is_some() { "失误淘汰" } else { "同步对比" }, 15., INK))
+            .when(c.lanes().is_some(), |r| r.child(info_tip("input-compare-info", "两张时间图共用本局横轴，按键速度按各自的原局时间计算。\n两组数字的颜色对应本局和对照。点击时间可循环回看漏击差异。")))
             .when(c.race().is_some(), |r| r.child(info_tip("race-info", "首次 Miss、滑条漏点或提前结束时隐藏对应光标。\n分数、判定和视频导出只保留本局。")))
             .child(space());
         let mut body = col()
@@ -271,7 +272,7 @@ impl Playback {
             .gap(px(if short { 9. } else { 14. }))
             .pl(px(12.))
             .pr(px(scroll::GUTTER))
-            .pb(px(8.));
+            .pb(px(if c.lanes().is_some() { 0. } else { 8. }));
         if let Some(roster) = c.race() {
             let race = &roster.data;
             let alive = race.group.iter().filter(|p| p.active(ms)).count();
@@ -413,15 +414,7 @@ impl Playback {
                     .test_support(),
             );
             if let Some(pair) = c.lanes() {
-                body = body
-                    .child(self.dual_metrics(track, pair, ms, short, cx))
-                    .child(self.replay_rates(track.data.rate_at(ms), cx))
-                    .child(self.replay_loop(cx))
-                    .child(text(
-                        "两个时间图共用本局横轴。按键速度分别按原局时间换算。",
-                        11.5,
-                        MUTED,
-                    ));
+                body = body.child(self.dual_metrics(track, pair, ms, short));
             } else if let Some(other) = c.companion() {
                 body = body
                     .child(self.comparison_metrics(track, other, ms, short))
@@ -537,5 +530,18 @@ impl Playback {
                     cx,
                 ),
             )
+            .when_some(c.lanes(), |side, pair| {
+                side.child(
+                    col()
+                        .id("input-compare-controls")
+                        .flex_shrink_0()
+                        .px(px(12.))
+                        .gap(px(if short { 6. } else { 12. }))
+                        .children(self.dual_navigation(pair.inputs.mode, pair, ms, short, cx))
+                        .child(self.replay_rates(track.data.rate_at(ms), cx))
+                        .child(self.replay_loop(cx))
+                        .test_support(),
+                )
+            })
     }
 }

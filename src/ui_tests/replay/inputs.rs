@@ -169,6 +169,11 @@ fn paired_lazer_inputs_sync_jump_loop_and_release(cx: &mut TestAppContext) {
                     assert_eq!(first.left(), second.left());
                     assert_eq!(first.right(), second.right());
                     assert!(second.top() > first.bottom() && first.size.height > px(95.));
+                    let timeline=w.find("replay-timeline").bounds();
+                    let side=w.find("compare-scroll").bounds();
+                    let ab=w.find("replay-loop-b").bounds();
+                    assert!(ab.top()>=side.bottom() && ab.bottom()<=timeline.top() && ab.size.height>=px(32.),
+                        "{width} {mode} A/B should remain below the scroll area and above the timeline: {ab:?} {side:?}");
                     for id in [
                         "replay-compare",
                         "input-compare-stats",
@@ -199,9 +204,17 @@ fn paired_lazer_inputs_sync_jump_loop_and_release(cx: &mut TestAppContext) {
                 assert_eq!(c.selected_at(v.player.position()), Some(1));
                 let acc = w.find("compare-accuracy");
                 assert!(acc.visible() && acc.bounds().right() <= px(width));
+                assert!(
+                    w.find("compare-loop").bounds().top()
+                        >= w.find("compare-scroll").bounds().bottom()
+                );
                 w.click("compare-loop", cx);
                 w.render_frame(cx);
                 assert!(child.read(cx).loop_clip().is_some());
+                assert!(
+                    w.find("replay-loop-a").bounds().bottom()
+                        <= w.find("replay-timeline").bounds().top()
+                );
                 w.click("compare-scope", cx);
                 assert!(child.read(cx).comparison.as_ref().unwrap().cumulative);
                 // 新片段应当自动显示自己的数据，即使上一段手动切换过「看累计」。

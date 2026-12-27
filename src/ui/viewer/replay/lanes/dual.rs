@@ -200,7 +200,6 @@ impl Playback {
         pair: &Pair,
         ms: f32,
         short: bool,
-        cx: &mut Context<Self>,
     ) -> Div {
         let c = self.comparison.as_ref().unwrap();
         let main = track.lanes.as_ref().unwrap();
@@ -256,8 +255,9 @@ impl Playback {
         };
         let mut body = col()
             .flex_shrink_0()
-            .gap(px(if short { 3. } else { 6. }))
-            .p(px(10.))
+            .gap(px(if short { 2. } else { 6. }))
+            .px(px(10.))
+            .py(px(if short { 6. } else { 10. }))
             .rounded(px(10.))
             .bg(rgb(CARD))
             .child(summary);
@@ -329,11 +329,37 @@ impl Playback {
                     s.counts
                         .map_or_else(|| "—".to_string(), |counts| counts[i].to_string())
                 };
-                body = body.children(
-                    labels
-                        .iter()
-                        .map(|&(name, i)| line(name, number(a, i), number(b, i))),
-                );
+                if short {
+                    // 两列判定共用本局、对照色。固定列数避免播放期间计数变化引起按钮位移。
+                    body = body.child(rule());
+                    for chunk in labels.chunks(2) {
+                        let mut cells = row().gap(px(7.));
+                        for (column, &(name, i)) in chunk.iter().enumerate() {
+                            if column == 1 {
+                                cells = cells.child(divider().h(px(14.)));
+                            }
+                            cells = cells.child(
+                                row()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .child(text(name, 11., MUTED).min_w(px(34.)))
+                                    .child(cell(number(a, i), c.primary))
+                                    .child(cell(number(b, i), c.color)),
+                            );
+                        }
+                        if chunk.len() == 1 {
+                            cells = cells.child(divider().h(px(14.))).child(space());
+                        }
+                        body = body.child(cells);
+                    }
+                } else {
+                    body = body.children(
+                        labels
+                            .iter()
+                            .map(|&(name, i)| line(name, number(a, i), number(b, i))),
+                    );
+                }
             }
             if range.is_some() && !limit.is_empty() {
                 body = body.child(text("超出两局共同时间的部分未计入", 11., GOLD));
@@ -356,9 +382,13 @@ impl Playback {
                 }
                 if a.1.is_some() || b.1.is_some() {
                     body = body.child(
-                        line("当前分数", number(a.1), number(b.1))
-                            .id("compare-live-score")
-                            .test_support(),
+                        line(
+                            "当前分数",
+                            a.1.map_or_else(|| "—".into(), |n| grouped(n.into())),
+                            b.1.map_or_else(|| "—".into(), |n| grouped(n.into())),
+                        )
+                        .id("compare-live-score")
+                        .test_support(),
                     );
                 }
             }
@@ -373,18 +403,41 @@ impl Playback {
                 MUTED,
             ));
         }
-        let mut content = col()
+        let content = col()
             .gap(px(8.))
             .flex_shrink_0()
             .child(body.id("input-compare-stats").test_support());
-        if !pair.comparable {
-            return content.child(text(
-                "两边的判定或谱面布局无法逐一对应。仅对照实际输入和各自可核对的统计。",
+        content.when(!pair.comparable, |r| {
+            r.child(text(
+                "两局判定或布局不同，只对比操作和可核对的统计。",
                 12.,
                 MUTED,
-            ));
+            ))
+        })
+    }
+
+    /// 双局统计的高度随玩法、音符和可用计分信息变化。导航和循环不随统计滚出视口。
+    pub(in crate::ui::viewer::replay) fn dual_navigation(
+        &self,
+        mode: u8,
+        pair: &Pair,
+        ms: f32,
+        short: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !pair.comparable {
+            return None;
         }
         let count = pair.differences.len();
+        if count == 0 {
+            return Some(
+                row()
+                    .gap(px(6.))
+                    .child(icon(I::CircleCheck, 14., MINT))
+                    .child(text("共同区间内没有漏击差异", 12., MUTED)),
+            );
+        }
+        let c = self.comparison.as_ref()?;
         let jump = |forward: bool| {
             let (id, glyph, hint) = if forward {
                 ("compare-next", I::ArrowRight, "下一处漏击差异")
@@ -406,50 +459,69 @@ impl Playback {
         };
         let which = c.latest(ms);
         let progress = which.map_or(0, |i| i + 1);
-        content = content.child(
-            row()
-                .gap(px(7.))
-                .child(strong("漏击差异", 13., INK))
-                .child(text(format!("{progress} / {count}"), 12., BLUE))
-                .child(space())
-                .child(jump(false))
-                .child(jump(true)),
-        );
-        if let Some(i) = which.or_else(|| (count > 0).then_some(0)) {
-            let d = pair.differences[i];
-            let who = if d.primary_missed { "本局" } else { "对照" };
-            let label = match main.mode {
-                1 if d.lane == 0 => format!("{who}  ·  鼓边"),
-                1 => format!("{who}  ·  鼓面"),
-                2 => format!("{who}  ·  漏接"),
-                _ if d.lane != d.other_lane && d.primary_missed => {
-                    format!("本局漏 K{}  ·  对照 K{}", d.lane + 1, d.other_lane + 1)
-                }
-                _ if d.lane != d.other_lane => {
-                    format!("本局 K{}  ·  对照漏 K{}", d.lane + 1, d.other_lane + 1)
-                }
-                _ => format!("{who}  ·  K{}", d.lane + 1),
-            };
-            content = content.child(
-                button("compare-loop")
-                    .h(px(33.))
-                    .px(px(8.))
-                    .bg(rgb(CARD))
-                    .child(icon(I::Repeat, 14., BLUE))
-                    .child(strong(timestamp(d.ms), 12., INK))
-                    .child(space())
-                    .child(text(
-                        label,
-                        12.,
-                        if d.primary_missed { c.primary } else { c.color },
-                    ))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus, cx);
-                        s.locate_difference(i, true, cx)
-                    }))
-                    .test_support(),
+        let i = which.unwrap_or(0);
+        let d = pair.differences[i];
+        let who = if d.primary_missed { "本局" } else { "对照" };
+        let label = match mode {
+            1 if d.lane == 0 => format!("{who}  ·  鼓边"),
+            1 => format!("{who}  ·  鼓面"),
+            2 => format!("{who}  ·  漏接"),
+            _ if d.lane != d.other_lane && d.primary_missed => {
+                format!("本局漏 K{}  ·  对照 K{}", d.lane + 1, d.other_lane + 1)
+            }
+            _ if d.lane != d.other_lane => {
+                format!("本局 K{}  ·  对照漏 K{}", d.lane + 1, d.other_lane + 1)
+            }
+            _ => format!("{who}  ·  K{}", d.lane + 1),
+        };
+        let hint = format!("循环回看漏击差异 {}/{}  ·  {label}", i + 1, count);
+        let review = button("compare-loop")
+            .h(px(33.))
+            .min_w_0()
+            .gap(px(5.))
+            .px(px(8.))
+            .bg(rgb(CARD))
+            .when(short, |b| b.flex_1())
+            .child(icon(I::Repeat, 14., BLUE))
+            .child(strong(timestamp(d.ms), 12., INK).flex_shrink_0())
+            .child(space())
+            .child(
+                text(
+                    label,
+                    12.,
+                    if d.primary_missed { c.primary } else { c.color },
+                )
+                .min_w_0()
+                .truncate(),
+            )
+            .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                w.focus(&s.focus, cx);
+                s.locate_difference(i, true, cx)
+            }))
+            .test_support();
+        if short {
+            return Some(
+                row()
+                    .gap(px(6.))
+                    .child(jump(false))
+                    .child(review)
+                    .child(jump(true)),
             );
         }
-        content
+        Some(
+            col()
+                .gap(px(7.))
+                .child(
+                    row()
+                        .gap(px(7.))
+                        .child(strong("漏击差异", 13., INK))
+                        .child(text(format!("{progress} / {count}"), 12., BLUE))
+                        .child(space())
+                        .child(jump(false))
+                        .child(jump(true)),
+                )
+                .child(review),
+        )
     }
 }
