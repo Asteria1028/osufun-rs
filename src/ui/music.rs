@@ -57,15 +57,14 @@ impl Studio {
 
     pub(super) fn sample_button(
         &self,
-        map: &Set,
-        card: bool,
+        target: library::MapTarget,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let active = self.music.clip == Some(map.sid);
+        let card = target.index.is_some();
+        let active = self.music.clip == Some(target.sid);
         let label = if active { "停止" } else { "试听" };
         let name = if card { "card-sample" } else { "detail-sample" };
-        let map = map.clone();
-        button_base((name, map.sid as usize))
+        button_base((name, target.sid as usize))
             .px(px(9.))
             .gap(px(5.))
             .h(px(if card { 30. } else { 27. }))
@@ -91,8 +90,10 @@ impl Studio {
             })
             .on_click(cx.listener(move |s, _, w, cx| {
                 cx.stop_propagation();
-                w.focus(&s.focus, cx);
-                s.sample(map.clone(), cx);
+                if let Some(map) = target.resolve(s).cloned() {
+                    w.focus(&s.focus, cx);
+                    s.sample(map, cx);
+                }
             }))
     }
 

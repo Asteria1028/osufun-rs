@@ -15,9 +15,41 @@ pub(super) fn mode_icon(mode: u8) -> I {
     }
 }
 
+/// 卡片每次滚动都会重建。三个回调只捕获位置与 ID，点击时才复制需要的谱面。
+/// index 为 None 时来自详情面板，它也可能显示一张不在当前网格中的谱面。
+#[derive(Clone, Copy)]
+pub(super) struct MapTarget {
+    tab: Tab,
+    pub(super) sid: u32,
+    pub(super) index: Option<usize>,
+}
+
+impl MapTarget {
+    pub(super) fn resolve(self, studio: &Studio) -> Option<&Set> {
+        if self.tab != studio.tab {
+            return None;
+        }
+        let map = match self.index {
+            Some(i) => studio.maps().get(i),
+            None => studio.inspector().selected.as_ref(),
+        }?;
+        // 视图生成到回调执行之间可能刷新了列表，不能只信任数组下标。
+        (map.sid == self.sid).then_some(map)
+    }
+}
+
 impl Studio {
-    fn card(&self, map: &Set, height: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn map_target(&self, sid: u32, index: Option<usize>) -> MapTarget {
+        MapTarget {
+            tab: self.tab,
+            sid,
+            index,
+        }
+    }
+
+    fn card(&self, index: usize, map: &Set, height: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let sid = map.sid;
+        let target = self.map_target(sid, Some(index));
         let installed = self.bulk.is_installed(sid);
         let selected = if self.selecting {
             self.selection.contains_key(&sid)
@@ -70,7 +102,7 @@ impl Studio {
                     ),
             );
         if !self.selecting {
-            art = art.child(self.sample_button(map, true, cx).test_support());
+            art = art.child(self.sample_button(target, cx).test_support());
         } else {
             art = art.child(
                 row()
@@ -97,8 +129,6 @@ impl Studio {
                     }),
             );
         }
-        let m = map.clone();
-        let dl = map.clone();
         let fav = self.is_favorite(sid);
         let done = self
             .library
@@ -145,10 +175,13 @@ impl Studio {
                             .on_click(cx.listener(
                                 move |s, _, _, cx| {
                                     cx.stop_propagation();
+                                    let Some(map) = target.resolve(s) else {
+                                        return;
+                                    };
                                     if done {
                                         s.navigate(Tab::Downloads, cx);
                                     } else {
-                                        s.enqueue(vec![dl.clone()], cx);
+                                        s.enqueue(vec![map.clone()], cx);
                                     }
                                 },
                             )),
@@ -184,12 +217,15 @@ impl Studio {
             .child(art)
             .child(info)
             .on_click(cx.listener(move |s, _, w, cx| {
+                let Some(map) = target.resolve(s).cloned() else {
+                    return;
+                };
                 w.focus(&s.focus, cx);
                 if s.selecting {
-                    s.toggle_selection(m.clone());
+                    s.toggle_selection(map);
                     cx.notify();
                 } else {
-                    s.select(m.clone(), cx);
+                    s.select(map, cx);
                 }
             }))
     }
@@ -274,7 +310,7 @@ impl Studio {
                             .items_stretch()
                             .gap(px(16.))
                             .children(chunk.iter().enumerate().map(|(column, m)| {
-                                let card = s.card(m, height, cx).test_support();
+                                let card = s.card(ix * cols + column, m, height, cx).test_support();
                                 motion::enter(
                                     ("grid-item", m.sid as usize),
                                     card,

@@ -8,6 +8,52 @@ use gpui_kit::{
 };
 
 #[gpui_kit::test]
+fn card_actions_recheck_the_list_and_identity_before_copying(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let mut studio = None;
+    let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut s = crate::ui_tests::offline_page(Tab::Discover, false, w, cx);
+            s.feed = Default::default();
+            s.feed.items = vec![Set::from_id(8), Set::from_id(9)];
+            s.inspector_mut(Tab::Discover).selected = Some(Set::from_id(7));
+            let card = s.map_target(9, Some(1));
+            let detail = s.map_target(7, None);
+            // 点击前列表可能追加新页或更新标题，同一套谱面应读取最新数据。
+            s.feed.items.push(Set::from_id(10));
+            s.feed.items[1].title = "更新后的曲名".into();
+            assert_eq!(card.resolve(&s).unwrap().title, "更新后的曲名");
+            assert_eq!(detail.resolve(&s).unwrap().sid, 7);
+            // 筛选改变顺序、列表缩短或切换到另一个含相同 ID 的标签，旧回调均应失效。
+            s.feed.items.swap(0, 1);
+            assert!(card.resolve(&s).is_none());
+            s.feed.items.clear();
+            assert!(card.resolve(&s).is_none());
+            s.inspector_mut(Tab::Discover).selected = Some(Set::from_id(11));
+            assert!(detail.resolve(&s).is_none());
+            s.library.favorites = vec![Set::from_id(8), Set::from_id(9)];
+            s.tab = Tab::Favorites;
+            assert!(card.resolve(&s).is_none());
+            s
+        });
+        studio = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let studio = studio.unwrap();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("multi", cx);
+        w.render_frame(cx);
+        w.click(("map", 9usize), cx);
+        w.render_frame(cx);
+        let selected = &studio.read(cx).selection;
+        assert!(selected.contains_key(&9) && !selected.contains_key(&8));
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn favorite_grid_virtualizes_selects_from_visible_row_and_clears(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let mut view = None;
