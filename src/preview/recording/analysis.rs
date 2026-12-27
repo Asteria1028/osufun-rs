@@ -324,7 +324,39 @@ pub enum Metric {
     Bpm,
 }
 
+/// 每类保留四条曲线，动态变速的两项替换与普通模式共享入口。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetricGroup {
+    Score,
+    Input,
+    Difficulty,
+}
+
+impl MetricGroup {
+    pub const ALL: [Self; 3] = [Self::Score, Self::Input, Self::Difficulty];
+
+    pub fn initial(self) -> Metric {
+        match self {
+            Self::Score => Metric::Combo,
+            Self::Input => Metric::Kps,
+            Self::Difficulty => Metric::Density,
+        }
+    }
+}
+
 impl Metric {
+    pub fn group(self) -> MetricGroup {
+        match self {
+            Self::Pp | Self::Rate | Self::Accuracy | Self::Combo | Self::Health => {
+                MetricGroup::Score
+            }
+            Self::Kps | Self::Stability | Self::Ur | Self::Timing => MetricGroup::Input,
+            Self::Density | Self::Bpm | Self::Stars | Self::AimPressure | Self::SpeedPressure => {
+                MetricGroup::Difficulty
+            }
+        }
+    }
+
     // 动态时钟下没有可信的 PP 和累计星级，保留原有布局，换成原局倍率和实际 BPM。
     pub fn visible(variable: bool) -> [Self; 12] {
         [

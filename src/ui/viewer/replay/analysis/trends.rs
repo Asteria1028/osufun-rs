@@ -1,5 +1,6 @@
 //! 当前曲线只有一组采样点，悬停读数直接查询原始索引，避免放大后仍取到舍入的值。
 use super::*;
+use crate::preview::recording::analysis::MetricGroup;
 
 fn style(metric: Metric) -> (&'static str, u32, &'static str) {
     match metric {
@@ -31,17 +32,17 @@ fn style(metric: Metric) -> (&'static str, u32, &'static str) {
         Metric::Density => ("密度", BLUE, "原局过去 1 秒内开始的谱面物件数"),
         Metric::Stars => ("星级", GOLD, "按原局 Mods 估算从开头到已完成物件的累计星级"),
         Metric::Timing => (
-            "早晚",
+            "早晚偏差",
             BLUE,
             "原局过去 2 秒内实际命中的平均时间偏差。负值为早，正值为晚，至少需要 3 次命中。",
         ),
         Metric::AimPressure => (
-            "瞄准峰",
+            "瞄准峰值",
             LILAC,
             "谱面每 400 ms 的瞄准难度，相对已玩部分的同项峰值归一。仅供参考。",
         ),
         Metric::SpeedPressure => (
-            "速度峰",
+            "速度峰值",
             GOLD,
             "谱面每 400 ms 的速度难度，相对已玩部分的同项峰值归一。与实际按键速度分开计算。",
         ),
@@ -82,9 +83,57 @@ impl Playback {
         let metric = state.metric;
         let (name, color, _) = style(metric);
         let variable = track.data.is_variable();
+        let group = metric.group();
+        let categories = row()
+            .bg(rgb(BG))
+            .rounded(px(10.))
+            .p(px(2.))
+            .gap(px(1.))
+            .flex_shrink_0()
+            .children(MetricGroup::ALL.into_iter().enumerate().map(|(index, g)| {
+                let (label, glyph, hint) = match g {
+                    MetricGroup::Score => (
+                        "表现",
+                        I::TrendingUp,
+                        if variable {
+                            "倍率、准确率、连击和血量"
+                        } else {
+                            "预估 PP、准确率、连击和血量"
+                        },
+                    ),
+                    MetricGroup::Input => ("击打", I::Keyboard, "UR、按键速度、稳定度和早晚偏差"),
+                    MetricGroup::Difficulty => (
+                        "难度",
+                        I::ChartSpline,
+                        if variable {
+                            "密度、BPM、瞄准和速度峰值"
+                        } else {
+                            "密度、星级、瞄准和速度峰值"
+                        },
+                    ),
+                };
+                let tint = if group == g { INK } else { MUTED };
+                button(("trend-category", index))
+                    .relative()
+                    .gap(px(4.))
+                    .h(px(24.))
+                    .px(px(if narrow { 7. } else { 10. }))
+                    .child(motion::selection(group == g, RAISED))
+                    .when(!narrow, |b| {
+                        b.child(icon(glyph, 13., if group == g { ACCENT } else { MUTED }))
+                    })
+                    .child(strong(label, 12., tint))
+                    .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.show_metric_group(g, cx);
+                    }))
+                    .test_support()
+            }));
         let chips = Metric::visible(variable)
             .into_iter()
             .enumerate()
+            .filter(|(_, m)| m.group() == group)
             .map(|(i, m)| {
                 let (label, hex, hint) = style(m);
                 let hint = if m.axis().is_some() && variable {
@@ -95,17 +144,14 @@ impl Playback {
                 let active = m == metric;
                 button(("trend-metric", i))
                     .h(px(25.))
-                    .px(px(if narrow { 3. } else { 4. }))
+                    .px(px(if narrow { 7. } else { 10. }))
                     .rounded(px(7.))
                     .when(active, |e| e.bg(rgb(hex).opacity(0.16)))
                     .child(strong(label, 12., if active { hex } else { MUTED }))
                     .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.focus, cx);
-                        s.review.metric = m;
-                        s.review.hover = None;
-                        s.request_pressure(cx);
-                        cx.notify();
+                        s.choose_metric(m, cx);
                     }))
                     .test_support()
             });
@@ -131,8 +177,10 @@ impl Playback {
                 .test_support()
         };
         let header = row()
-            .gap(px(1.))
+            .gap(px(2.))
             .flex_shrink_0()
+            .child(categories)
+            .child(divider().mx(px(if narrow { 4. } else { 8. })))
             .children(chips)
             .child(space())
             .child(zoom(-1))
@@ -151,7 +199,7 @@ impl Playback {
             )
             .child(zoom(1));
         let mut panel = col()
-            .h(px(if short { 119. } else { 163. }))
+            .h(px(if short { 122. } else { 166. }))
             .w_full()
             .flex_shrink_0()
             .bg(rgb(PANEL))

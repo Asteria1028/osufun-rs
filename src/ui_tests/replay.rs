@@ -884,9 +884,19 @@ fn review_tabs_filters_seek_and_zoom_share_the_replay_clock(cx: &mut TestAppCont
             w.render_frame(cx);
             assert!(child.read(cx).player.position() < after);
             for (i, metric) in Metric::visible(false).into_iter().enumerate() {
+                w.click(("trend-category", metric.group() as usize), cx);
+                w.render_frame(cx);
+                assert!(
+                    w.find(("trend-metric", i)).bounds().right()
+                        <= w.find("trend-minus").bounds().left()
+                );
                 w.click(("trend-metric", i), cx);
                 assert_eq!(child.read(cx).review.trace.as_ref().unwrap().metric, metric);
             }
+            w.click(("trend-category", Metric::Kps.group() as usize), cx);
+            assert_eq!(child.read(cx).review.metric, Metric::Timing);
+            w.click(("trend-category", Metric::Density.group() as usize), cx);
+            assert_eq!(child.read(cx).review.metric, Metric::SpeedPressure);
             w.click("trend-plus", cx);
             let s = child.read(cx);
             assert_eq!(s.review.zoom, 1);
@@ -1540,6 +1550,8 @@ fn variable_trends_replace_unavailable_curves_and_jump_to_extrema(cx: &mut TestA
                 let bar = w.find("review-trends").bounds();
                 assert!(w.find("trend-plus").bounds().right() <= bar.right());
                 for (i, m) in [(0usize, Metric::Rate), (8, Metric::Bpm)] {
+                    w.click(("trend-category", m.group() as usize), cx);
+                    w.render_frame(cx);
                     w.click(("trend-metric", i), cx);
                     let review = &child.read(cx).review;
                     let data = review.data.as_ref().unwrap();

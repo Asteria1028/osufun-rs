@@ -55,7 +55,7 @@ impl Playback {
                             w.focus(&s.focus, cx);
                             if s.review.keys != keys {
                                 s.review.keys = keys;
-                                s.review.metric = if keys { Metric::Kps } else { Metric::Combo };
+                                s.choose_metric(if keys { Metric::Kps } else { Metric::Combo }, cx);
                                 s.review.hover = None;
                                 cx.notify();
                             }

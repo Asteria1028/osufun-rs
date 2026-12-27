@@ -5,7 +5,7 @@ use crate::preview::{
     recording::{
         ReplayTrack,
         aim::Filter,
-        analysis::{Analysis, Metric, Pressure, Trace},
+        analysis::{Analysis, Metric, MetricGroup, Pressure, Trace},
     },
 };
 use gpui_kit::Context;
@@ -21,6 +21,7 @@ pub(crate) struct Review {
     pub keys: bool,
     pub filter: Filter,
     pub metric: Metric,
+    last_metric: [Option<Metric>; MetricGroup::ALL.len()],
     pub data: Option<Box<Analysis>>,
     pub trace: Option<Trace>,
     pub hover: Option<f32>,
@@ -41,6 +42,23 @@ impl Drop for Review {
 }
 
 impl Playback {
+    pub(crate) fn choose_metric(&mut self, metric: Metric, cx: &mut Context<Self>) {
+        if self.review.metric == metric {
+            return;
+        }
+        self.review.metric = metric;
+        self.review.last_metric[metric.group() as usize] = Some(metric);
+        self.review.hover = None;
+        self.review.dragging = false;
+        self.request_pressure(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn show_metric_group(&mut self, group: MetricGroup, cx: &mut Context<Self>) {
+        let metric = self.review.last_metric[group as usize].unwrap_or_else(|| group.initial());
+        self.choose_metric(metric, cx);
+    }
+
     /// 难度峰值需要展开谱面物件。等 PP 计算完成后，仅在查看对应曲线时做一次。
     pub(crate) fn request_pressure(&mut self, cx: &mut Context<Self>) {
         let review = &mut self.review;
