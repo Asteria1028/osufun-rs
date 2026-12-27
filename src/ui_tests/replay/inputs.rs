@@ -69,7 +69,7 @@ fn input_pair(root: &std::path::Path, mode: u8, columns: usize) -> [PathBuf; 3] 
 fn input_misses_can_be_located_and_looped_without_shortcuts(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let temp = tempfile::tempdir().unwrap();
-    for (width, height) in [(930., 600.), (1120., 725.), (1420., 908.)] {
+    for (width, height) in [(930., 600.), (1120., 725.), (930., 840.), (1420., 908.)] {
         let (handle, view) = profile(cx, width, height);
         for mode in [1, 2, 3] {
             let [a, _, map] = input_pair(temp.path(), mode, 4);
@@ -126,6 +126,26 @@ fn input_misses_can_be_located_and_looped_without_shortcuts(cx: &mut TestAppCont
                 w.click("input-miss-loop", cx);
                 assert!(child.read(cx).player.playing && child.read(cx).loop_clip().is_some());
                 w.click("replay-loop-clear", cx);
+                if height >= 840. {
+                    let graph = w.find("input-activity-plot").bounds();
+                    assert!(
+                        graph.size.height >= px(36.)
+                            && graph.top() > focus.bottom()
+                            && graph.bottom() < w.find("replay-loop-a").bounds().top(),
+                        "{mode} {width}x{height} {graph:?}"
+                    );
+                    let p = &child.read(cx).player;
+                    let input = p.replay.as_ref().unwrap().lanes.as_ref().unwrap();
+                    let peak = input.activity.peak;
+                    let target = input.activity.point_at(0.5).ms;
+                    w.click("input-peak", cx);
+                    let p = &child.read(cx).player;
+                    assert!(!p.playing && p.position() == peak.ms);
+                    w.click("input-activity-plot", cx);
+                    assert!((child.read(cx).player.position() - target).abs() < 1.);
+                } else {
+                    assert!(w.try_find("input-activity-plot").is_none());
+                }
                 w.click("replay-back", cx);
             })
             .unwrap();

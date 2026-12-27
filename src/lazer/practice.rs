@@ -449,7 +449,7 @@ mod tests {
                             &m, &chart, &replay, &cancel,
                         )?;
                         assert_eq!(a.total, clean.total);
-                        assert_eq!(a.peak, clean.peak);
+                        assert_eq!(a.activity, clean.activity);
                         assert_eq!(a.lanes, clean.lanes);
                         assert_eq!(a.mania_result, clean.mania_result);
                         assert!(clean.score_at(replay.last_ms).is_none());

@@ -31,6 +31,7 @@ impl Playback {
         t: &ReplayTrack,
         ms: f32,
         short: bool,
+        activity: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let input = t.lanes.as_ref().unwrap();
@@ -226,12 +227,12 @@ impl Playback {
                                     .map(|lane| lane.presses_between(s.start, ms))
                                     .sum::<usize>();
                                 format!("区间已按 {presses} 次  ·  按住 {down}")
-                            } else if map_clock {
+                            } else if map_clock || activity {
                                 format!("已按 {count}/{}  ·  按住 {down}", input.total)
                             } else {
                                 format!(
                                     "峰值 {}  ·  已按 {count}/{}  ·  按住 {down}",
-                                    input.peak, input.total
+                                    input.activity.peak.count, input.total
                                 )
                             },
                             12.,

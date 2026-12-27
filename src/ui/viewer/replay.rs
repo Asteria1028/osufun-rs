@@ -59,7 +59,7 @@ impl Playback {
         if let Some(track) = self.player.replay.as_ref()
             && track.lanes.is_some()
         {
-            return self.input_view(track, f32::from(viewport.width), short, cx);
+            return self.input_view(track, viewport, short, cx);
         }
         let analyzing = self.review.open && !self.options_open;
         let pane = if analyzing {

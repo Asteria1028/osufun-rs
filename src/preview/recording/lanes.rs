@@ -1,5 +1,6 @@
 //! 非标准模式只读操作分析。不能把 mania 的列掩码、太鼓的四键或接水果的移动坐标
 //! 当作标准模式的光标和两键。按住区间一次建索引，拖动时只读与视窗相交的部分。
+mod activity;
 mod adaptive;
 mod catch;
 pub(crate) mod compare;
@@ -155,7 +156,7 @@ pub(crate) struct Inputs {
     pub mode: u8,
     pub lanes: Vec<Lane>,
     pub total: usize,
-    pub peak: u32,
+    pub activity: activity::Activity,
     /// 按 (谱面时刻, 列号) 排序，和弦中的漏键只标出对应轨道。
     pub missed: Vec<(f32, u8)>,
     /// 可能受取整影响的太鼓按键或 mania 松键，和漏击标记分开保存。
@@ -743,7 +744,7 @@ impl Inputs {
         let mut lanes = (0..count).map(|_| Lane::default()).collect::<Vec<_>>();
         let mut held = 0;
         let mut total = 0;
-        let mut window = adaptive::Peak::default();
+        let mut window = activity::RateTracker::new(replay);
         for (i, f) in replay.frames().iter().enumerate() {
             if i.is_multiple_of(2048) {
                 ensure!(!cancel.load(Ordering::Acquire), "已取消")
@@ -786,9 +787,9 @@ impl Inputs {
             drums: Default::default(),
             reference: None,
             mode,
+            activity: window.finish(replay, &lanes),
             lanes,
             total,
-            peak: window.highest,
             missed: vec![],
             borders: Box::default(),
             times: GradeTimes::default(),

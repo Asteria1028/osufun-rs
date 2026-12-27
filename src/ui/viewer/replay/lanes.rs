@@ -1,6 +1,7 @@
 //! 兼容无谱面操作回放和同图双局对比。按视图状态选择画布及侧栏，避免为隐藏面板创建元素。
 use super::*;
 use crate::preview::recording::lanes::Inputs;
+mod activity;
 mod chart;
 mod dual;
 mod stage;
@@ -11,11 +12,18 @@ impl Playback {
     pub(super) fn input_view(
         &self,
         t: &ReplayTrack,
-        width: f32,
+        viewport: Size<Pixels>,
         short: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let ms = self.scrub.unwrap_or(self.player.position());
+        let width = f32::from(viewport.width);
+        let activity = viewport.height >= px(840.)
+            && !self.clips_open()
+            && self.comparison.is_none()
+            && t.lanes
+                .as_ref()
+                .is_some_and(|i| !i.map_clock() && i.activity.peak.count > 0);
         let header = self.input_header(t, short, cx);
         let pane = if self.comparison.is_some() {
             (width * 0.28).clamp(324., 386.)
@@ -25,7 +33,7 @@ impl Playback {
         let info = if let Some(pair) = self.comparison.as_ref().and_then(|c| c.lanes()) {
             self.dual_stage(t, pair, ms, short)
         } else {
-            self.input_stage(t, ms, short, cx)
+            self.input_stage(t, ms, short, activity, cx)
         };
         let side = if self.clips_open() {
             motion::enter("input-clips", self.clips_panel(pane, cx), 8., 0).into_any_element()
@@ -38,7 +46,8 @@ impl Playback {
             )
             .into_any_element()
         } else {
-            self.input_panel(t, pane, short, ms, cx).into_any_element()
+            self.input_panel(t, pane, short, activity, ms, cx)
+                .into_any_element()
         };
         self.input_layout(header, info, side, short, ms, cx)
     }

@@ -246,7 +246,7 @@ impl Summary {
             );
             ensure!(
                 input.lanes == blind.lanes
-                    && input.peak == blind.peak
+                    && input.activity == blind.activity
                     && input.total == blind.total,
                 "清除结算后原始按键改变"
             );

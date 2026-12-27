@@ -281,6 +281,7 @@ impl Playback {
         t: &ReplayTrack,
         pane: f32,
         short: bool,
+        activity: bool,
         ms: f32,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -326,7 +327,7 @@ impl Playback {
                             .px(px(8.))
                             .child(icon(I::Repeat, 13., ACCENT))
                             .child(text(
-                                format!("K{} 最多未按 {:.0} ms", lane + 1, gap),
+                                format!("回看 K{} 长按 · 漏按 {:.0} ms", lane + 1, gap),
                                 12.,
                                 INK,
                             ))
@@ -345,7 +346,15 @@ impl Playback {
                     )
                 },
             )
-            .child(space())
+            .child(
+                col()
+                    .flex_1()
+                    .min_h_0()
+                    .justify_center()
+                    .when(activity, |r| {
+                        r.child(self.input_activity(input, data.last_ms, ms, cx))
+                    }),
+            )
             .child(self.replay_rates(data.rate_at(ms), cx))
             .child(self.replay_loop(cx))
     }

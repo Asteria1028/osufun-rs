@@ -1,7 +1,7 @@
 //! 估算非标准模式的 Adaptive Speed。只使用真正影响准度的操作，
 //! 不把长按断连、大音符第二手、连打和转盘奖励当作新节拍。
 //! https://github.com/ppy/osu/blob/master/osu.Game/Rulesets/Mods/ModAdaptiveSpeed.cs
-use super::{Beatmap, Inputs, Reference, Replay, mania, mask, pp};
+use super::{Beatmap, Inputs, Reference, Replay, activity::RateTracker, mania, mask, pp};
 use anyhow::{Result, ensure};
 use rosu_map::section::hit_objects::HitObjectKind;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,7 +128,7 @@ impl Feedback {
             )?);
         }
         // 只重算受时钟影响的峰值。沿用已经生成的按键区间、判定和计分结果。
-        let mut window = Peak::default();
+        let mut window = RateTracker::new(replay);
         let mut held = 0;
         for (i, f) in replay.frames().iter().enumerate() {
             if i.is_multiple_of(2048) {
@@ -141,36 +141,7 @@ impl Feedback {
             }
             held = now;
         }
-        data.peak = window.highest;
+        data.activity = window.finish(replay, &data.lanes);
         Ok(true)
-    }
-}
-
-/// 录像已按时间排序，1 秒窗口只须保留左边界的帧下标和按键状态。
-/// 同一毫秒出现再多次切换，也不需要复制一份变长队列。
-#[derive(Default)]
-pub(super) struct Peak {
-    first: usize,
-    previous: u32,
-    presses: u32,
-    pub(super) highest: u32,
-}
-
-impl Peak {
-    pub(super) fn add(&mut self, replay: &Replay, at: f32, fresh: u32) -> Result<()> {
-        let start = replay.advance(at, -1000.);
-        while let Some(frame) = replay
-            .frames()
-            .get(self.first)
-            .filter(|f| f.ms <= start && f.ms < at)
-        {
-            let now = mask(frame, replay.mode)?;
-            self.presses -= (now & !self.previous).count_ones();
-            self.previous = now;
-            self.first += 1;
-        }
-        self.presses += fresh;
-        self.highest = self.highest.max(self.presses);
-        Ok(())
     }
 }

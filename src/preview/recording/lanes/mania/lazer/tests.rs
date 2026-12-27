@@ -334,7 +334,8 @@ fn mismatched_grades_skip_scoring_but_keep_inputs_and_blind_reconstruction() -> 
     let blind = Inputs::new(&map, RAW, &r, &cancel)?;
     assert_eq!(blind.mania_result, Some((5, 485_200)));
     assert_eq!(input.lanes, blind.lanes);
-    assert_eq!((input.peak, input.total), (blind.peak, blind.total));
+    assert_eq!(input.activity, blind.activity);
+    assert_eq!(input.total, blind.total);
     Ok(())
 }
 

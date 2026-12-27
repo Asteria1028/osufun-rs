@@ -841,6 +841,23 @@ fn adaptive_lanes_follow_head_tail_and_ignore_taiko_bonuses() {
 }
 
 #[test]
+fn peak_excludes_unreachable_preroll_but_counts_the_window_at_zero() {
+    let r = recording(
+        3,
+        "-1500|15|0|0,20|0|0|0,980|3|0|0,10|0|0|0,1490|1|0|0,200|0|0|0,",
+        json!([]),
+        json!({}),
+    );
+    let raw=b"osu file format v14\n[General]\nMode:3\n[Difficulty]\nCircleSize:4\n[HitObjects]\n64,192,1000,1,0\n";
+    let map = rosu_map::Beatmap::from_bytes(raw).unwrap();
+    let input = Inputs::new(&map, raw, &r, &AtomicBool::new(false)).unwrap();
+    assert_eq!(input.total, 7);
+    assert_eq!(input.activity.peak.count, 2);
+    assert_eq!(input.activity.peak.ms, 0.);
+    assert_eq!(input.activity.peak, input.activity.point_at(0.));
+}
+
+#[test]
 fn raw_peak_excludes_the_oldest_boundary_and_keeps_all_chord_changes() {
     let r = Replay::test_mania_frames(&[
         (100., 3.),
@@ -856,7 +873,9 @@ fn raw_peak_excludes_the_oldest_boundary_and_keeps_all_chord_changes() {
     let map = rosu_map::Beatmap::from_bytes(raw).unwrap();
     let input = Inputs::new(&map, raw, &r, &AtomicBool::new(false)).unwrap();
     assert_eq!(input.total, 9);
-    assert_eq!(input.peak, 5);
+    assert_eq!(input.activity.peak.count, 5);
+    // 1099 和 1100 都是 5 次，定位应指向首次达到峰值的那一帧。
+    assert_eq!(input.activity.peak.ms, 1099.);
 }
 
 #[test]
@@ -900,7 +919,12 @@ fn local_adaptive_lanes() {
             }
             exact = exact.max(i - left + 1);
         }
-        assert_eq!(input.peak as usize, exact);
+        assert_eq!(input.activity.peak.count as usize, exact);
+        for point in input.activity.bins.iter().filter(|p| p.count > 0) {
+            let from = r.advance(point.ms, -1000.);
+            let actual: usize = input.lanes.iter().map(|l| l.at(point.ms, from).2).sum();
+            assert_eq!(actual, point.count as usize);
+        }
         peak = exact;
         for i in (0..10_000).rev() {
             let target = i as f64 * 450.;
