@@ -308,7 +308,7 @@ pub(super) fn compare(c: &mut Canvas, card: &Card<'_>) -> Result<()> {
     };
     let pp = [
         score_pp(first, card.analysis.map(|a| a.pp)),
-        score_pp(other, None),
+        score_pp(other, card.compare_estimate),
     ];
     for (i, (name, play, tint)) in [("本局", first, a), ("对照局", other, b)]
         .into_iter()

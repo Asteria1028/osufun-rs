@@ -78,6 +78,7 @@ fn card<'a>(plays: &'a [Play], a: &'a Analysis) -> Card<'a> {
         anonymous: false,
         best_rank: Some(9),
         compare: Some(&plays[1]),
+        compare_estimate: None,
         daily: plays,
     }
 }
@@ -163,6 +164,22 @@ fn privacy_skips_the_player_and_avatar_and_writes_an_opaque_png() -> Result<()> 
     art::avatar(&mut pixels, Some(&path), None);
     let offset = (y * WIDTH + x) as usize * 4;
     assert_eq!(&pixels.data()[offset..offset + 3], &[19, 222, 99]);
+    Ok(())
+}
+
+#[test]
+fn comparison_uses_recorded_pp_before_an_explicit_estimate() -> Result<()> {
+    let (mut rows, analysis) = example();
+    let mut c = card(&rows, &analysis);
+    c.template = Template::Compare;
+    c.compare_estimate = Some(432.1);
+    assert!(!layout::compose(&c, false)?.contains("432.1"));
+    rows[1].pp = None;
+    let mut c = card(&rows, &analysis);
+    c.template = Template::Compare;
+    c.compare_estimate = Some(432.1);
+    assert!(layout::compose(&c, false)?.contains("≈432.1 PP"));
+    assert_eq!(rows[1].pp, None);
     Ok(())
 }
 

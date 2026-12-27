@@ -108,6 +108,8 @@ pub struct Card<'a> {
     pub anonymous: bool,
     pub best_rank: Option<usize>,
     pub compare: Option<&'a Play>,
+    /// 对照成绩的本机估算不回写到原始 PP，展示时需要标记近似值。
+    pub compare_estimate: Option<f64>,
     /// 调用方按玩家及本地日期筛选的记录，可能只有当前页的部分成绩。
     pub daily: &'a [Play],
 }

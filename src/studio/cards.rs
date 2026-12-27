@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result, ensure};
 use chrono::{DateTime, Local, NaiveDate};
-use std::{io::Write, path::Path};
+use std::{io::Write, path::Path, sync::OnceLock};
 
 fn date(play: &Play) -> Option<NaiveDate> {
     let seconds = play.timestamp();
@@ -37,6 +37,33 @@ pub(crate) struct Options {
     pub compare: usize,
 }
 
+struct Candidate {
+    play: Play,
+    estimate: OnceLock<Option<f64>>,
+}
+
+impl Candidate {
+    /// 只对选中的离线成绩进行计算。卡片换色或切布局时直接复用数值，
+    /// 不持有整张谱面的解析结果。被取消的任务不能记为计算失败。
+    fn estimate(
+        &self,
+        cancel: &AtomicBool,
+        compute: impl FnOnce(&Play) -> Option<f64>,
+    ) -> Option<f64> {
+        if self.play.pp.is_some() || self.play.local.is_none() || cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(&cached) = self.estimate.get() {
+            return cached;
+        }
+        let pp = compute(&self.play);
+        if !cancel.load(Ordering::Relaxed) {
+            let _ = self.estimate.set(pp);
+        }
+        pp
+    }
+}
+
 struct Source {
     cache: scorecard::Cache,
     play: Play,
@@ -44,7 +71,7 @@ struct Source {
     avatar: Option<PathBuf>,
     best: Option<usize>,
     daily: Vec<Play>,
-    others: Vec<Play>,
+    others: Vec<Candidate>,
 }
 
 impl Source {
@@ -88,7 +115,13 @@ impl Source {
             avatar: d.avatar.clone(),
             best,
             daily,
-            others,
+            others: others
+                .into_iter()
+                .map(|play| Candidate {
+                    play,
+                    estimate: OnceLock::new(),
+                })
+                .collect(),
         })
     }
 }
@@ -122,6 +155,13 @@ pub(crate) struct Editor {
     pub saving: bool,
     pub scroll: ScrollHandle,
     revision: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Editor {
@@ -138,7 +178,7 @@ impl Editor {
         self.candidate(self.options.compare)
     }
     pub fn candidate(&self, index: usize) -> Option<&Play> {
-        self.source.others.get(index)
+        self.source.others.get(index).map(|c| &c.play)
     }
     pub fn preview(&self) -> Option<&Arc<RenderImage>> {
         self.enlarged
@@ -193,6 +233,7 @@ fn generate(
     analysis: Option<&Analysis>,
     opts: &Options,
     background: Option<&Path>,
+    compare_estimate: Option<f64>,
 ) -> Result<Output> {
     let cover;
     let background = match &opts.backdrop {
@@ -215,7 +256,8 @@ fn generate(
         background,
         anonymous: opts.anonymous,
         best_rank: source.best,
-        compare: source.others.get(opts.compare),
+        compare: source.others.get(opts.compare).map(|c| &c.play),
+        compare_estimate,
         daily: &source.daily,
     })?;
     Ok(Output {
@@ -277,6 +319,7 @@ impl Studio {
             saving: false,
             scroll: Default::default(),
             revision: 0,
+            cancel: Default::default(),
         });
         self.render_card(cx);
     }
@@ -399,16 +442,41 @@ impl Studio {
         }
         c.revision += 1;
         c.error = None;
+        c.cancel.store(true, Ordering::Relaxed);
+        c.cancel = Default::default();
+        let cancel = c.cancel.clone();
         let revision = c.revision;
         let weak = Arc::downgrade(&c.source);
         let source = weak.clone();
         let analysis = c.analysis.clone();
         let opts = c.options.clone();
         let background = c.background.clone();
+        let api = self.dl.api.clone();
+        let exe = self.library.lazer.clone();
+        let engine = self.library.settings.engine;
         let pending = self.card_work.start(move || {
-            source
-                .upgrade()
-                .map(|source| generate(&source, analysis.as_deref(), &opts, background.as_deref()))
+            let source = source.upgrade()?;
+            let estimate = if opts.template == Template::Compare {
+                source.others.get(opts.compare).and_then(|other| {
+                    other.estimate(&cancel, |play| {
+                        crate::performance::analyse(&api, play, exe.as_deref(), engine, &cancel)
+                            .ok()
+                            .map(|a| a.pp)
+                    })
+                })
+            } else {
+                None
+            };
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            Some(generate(
+                &source,
+                analysis.as_deref(),
+                &opts,
+                background.as_deref(),
+                estimate,
+            ))
         });
         cx.spawn(async move |view, cx| {
             let Ok(Some(result)) = pending.recv().await else {
@@ -535,6 +603,32 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_selected_local_plays_without_pp_need_a_prediction() {
+        use super::*;
+        let mut row = Candidate {
+            play: Play::default(),
+            estimate: OnceLock::new(),
+        };
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            row.estimate(&cancel, |_| panic!("官网记录无需读取谱面")),
+            None
+        );
+        row.play.local = Some(Default::default());
+        row.play.pp = Some(234.5);
+        assert_eq!(row.estimate(&cancel, |_| panic!("已有 PP")), None);
+        row.play.pp = None;
+        row.estimate(&cancel, |_| {
+            cancel.store(true, Ordering::Relaxed);
+            None
+        });
+        assert!(row.estimate.get().is_none());
+        cancel.store(false, Ordering::Relaxed);
+        assert_eq!(row.estimate(&cancel, |_| Some(98.3)), Some(98.3));
+        assert_eq!(row.estimate(&cancel, |_| panic!("已缓存")), Some(98.3));
+    }
+
     #[test]
     fn png_export_cannot_overwrite_an_existing_file() {
         let dir = tempfile::tempdir().unwrap();

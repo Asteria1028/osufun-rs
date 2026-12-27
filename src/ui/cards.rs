@@ -31,6 +31,10 @@ fn toolbar(c: &Editor, cx: &mut Context<Studio>) -> Div {
         .child(divider())
         .child(icon(I::Image, 20., ACCENT))
         .child(strong("成绩卡", 20., INK))
+        .when(c.output.is_none() && c.preview().is_some(), |r| {
+            r.child(Spinner::new().color(rgb(PINK).into()))
+                .child(text("更新中", 12., MUTED))
+        })
         .child(space())
         .child(
             action("copy-card", I::Copy, "复制图片", false)
@@ -93,21 +97,6 @@ fn preview(c: &Editor, width: f32, height: f32, cx: &mut Context<Studio>) -> Div
                     .rounded(px(10.))
                     .object_fit(ObjectFit::Contain),
             )
-            .when(c.output.is_none(), |el| {
-                el.child(
-                    row()
-                        .absolute()
-                        .top(px(10.))
-                        .right(px(10.))
-                        .rounded_full()
-                        .bg(rgba(0x101117ec))
-                        .px(px(12.))
-                        .py(px(5.))
-                        .gap(px(6.))
-                        .child(Spinner::new().color(rgb(PINK).into()))
-                        .child(text("更新中", 12., INK)),
-                )
-            })
             .test_support()
             .into_any_element()
     } else if let Some(err) = &c.error {
