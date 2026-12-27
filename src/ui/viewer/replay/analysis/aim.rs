@@ -350,11 +350,7 @@ impl Playback {
             .aim
             .detail(event_id, &track.data, &track.judgements)?;
         let replay = track.data.clone();
-        let hud_skin = track
-            .skin
-            .as_ref()
-            .filter(|_| track.options.skin_hud)
-            .cloned();
+        let hud_skin = track.hud_skin().cloned();
         Some(
             div()
                 .absolute()

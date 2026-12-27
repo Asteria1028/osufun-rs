@@ -70,6 +70,13 @@ fn bpm_at(tempos: &[(f32, f32)], ms: f32, rate: f32) -> Option<f32> {
 }
 
 impl ReplayTrack {
+    /// 游戏区、复盘标记和读数共用这个判断。只有完整的皮肤布局会改变游戏区。
+    pub(crate) fn hud_skin(&self) -> Option<&Arc<Skin>> {
+        self.skin
+            .as_ref()
+            .filter(|s| self.options.skin_hud && s.has_hud())
+    }
+
     pub(crate) fn end_marker(&self) -> Option<f32> {
         if let Some(inputs) = &self.lanes {
             return inputs.end_marker();

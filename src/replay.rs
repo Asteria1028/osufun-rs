@@ -151,6 +151,12 @@ impl Replay {
         &self.health
     }
 
+    /// 当前时刻已经记录的最后一笔血量。首个样本前留空，回退进度不会提前看到后面的失误。
+    pub(crate) fn health_at(&self, ms: f32) -> Option<f32> {
+        let i = self.health.partition_point(|&(time, _)| time <= ms);
+        self.health[..i].last().map(|&(_, hp)| hp)
+    }
+
     pub fn presses(&self) -> &[Press] {
         &self.presses
     }

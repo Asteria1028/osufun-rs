@@ -88,7 +88,6 @@ pub(crate) fn replay_field(
     ms: f32,
     mods: Mods,
     track: &crate::preview::recording::ReplayTrack,
-    hud: bool,
     ghost: Option<Spectators>,
 ) -> impl IntoElement + use<> {
     scene(
@@ -100,7 +99,7 @@ pub(crate) fn replay_field(
             skin: track.skin.clone(),
             judgement: track.judgements.clone(),
             score: track.score.at(ms),
-            hud,
+            hud: track.hud_skin().is_some(),
             ghost,
         }),
         false,
@@ -475,23 +474,19 @@ impl Painter<'_> {
         }
         if let Some(rec) = self.recording {
             self.effects(chart, &rec.judgement, r);
-            if let Some(skin) = self.skin {
+            if let Some(skin) = self.skin.filter(|_| rec.hud) {
                 skin.begin_hud();
-                if rec.hud && skin.has_hud() {
-                    skin.paint_hud(
-                        self.win,
-                        self.cx,
-                        self.bounds,
-                        crate::skin::HudFrame {
-                            ms: self.ms,
-                            replay: &rec.replay,
-                            judgements: &rec.judgement,
-                            score: rec.score,
-                        },
-                    );
-                } else {
-                    self.hud(rec);
-                }
+                skin.paint_hud(
+                    self.win,
+                    self.cx,
+                    self.bounds,
+                    crate::skin::HudFrame {
+                        ms: self.ms,
+                        replay: &rec.replay,
+                        judgements: &rec.judgement,
+                        score: rec.score,
+                    },
+                );
             }
             let pair = match rec.ghost.as_ref() {
                 Some(Spectators::Duel(g)) => Some(g),
@@ -966,87 +961,6 @@ impl Painter<'_> {
                 let size = r * if small { 0.54 } else { 0.74 };
                 self.label_color(pos, label.into(), size, a, hex);
             }
-        }
-    }
-
-    fn hud(&mut self, rec: &Recording) {
-        let Some(skin) = self.skin else { return };
-        let stats = rec.judgement.at(self.ms);
-        let combo = format!("{}x", stats.combo);
-        if !self.digits(Typeface::Combo, &combo, P(436., 412.), 0.43, 1.) {
-            self.digits(
-                Typeface::Combo,
-                &stats.combo.to_string(),
-                P(436., 412.),
-                0.43,
-                1.,
-            );
-        }
-        self.digits(
-            Typeface::Score,
-            &format!("{:.2}%", stats.accuracy * 100.),
-            P(528., 412.),
-            0.37,
-            1.,
-        );
-        let Some(bar) = skin.frame("scorebar-colour", self.ms) else {
-            return;
-        };
-        let hp = rec.replay.health();
-        let i = hp.partition_point(|&(ms, _)| ms <= self.ms);
-        if i == 0 {
-            return;
-        }
-        let fraction = hp[i - 1].1;
-        let p = P(256., 412.);
-        let factor = (161. / bar.width).min(15. / bar.height);
-        let width = bar.width * factor;
-        let left = p.0 - width * 0.5;
-        if let Some(bg) = skin.frame("scorebar-bg", self.ms) {
-            // 有些皮肤把装饰画做成整屏背景。在紧凑 HUD 中只保留血条附近的区域。
-            let anchor = if bg.height > bar.height * 2. {
-                P(
-                    left + bg.width * factor * 0.5,
-                    p.1 + (bg.height - bar.height) * factor * 0.5,
-                )
-            } else {
-                p
-            };
-            let center = self.field.point(anchor);
-            let bounds = Bounds::new(
-                self.field.point(P(left - 5., p.1 - 12.)),
-                size(
-                    px((width + 10.) * self.field.scale),
-                    px(24. * self.field.scale),
-                ),
-            );
-            self.win
-                .with_content_mask(Some(ContentMask { bounds }), |win| {
-                    skin.paint(win, bg, center, factor * self.field.scale, tint(WHITE, 1.));
-                });
-        }
-        let bounds = Bounds::new(
-            self.field.point(P(left, p.1 - 10.)),
-            size(
-                px(width * fraction * self.field.scale),
-                px(20. * self.field.scale),
-            ),
-        );
-        let center = self.field.point(p);
-        self.win
-            .with_content_mask(Some(ContentMask { bounds }), |win| {
-                skin.paint(win, bar, center, factor * self.field.scale, tint(WHITE, 1.));
-            });
-        let mark = P(left + fraction * width, p.1);
-        let danger = if fraction < 0.2 {
-            "scorebar-kidanger2"
-        } else if fraction < 0.5 {
-            "scorebar-kidanger"
-        } else {
-            "scorebar-ki"
-        };
-        if !self.sprite("scorebar-marker", mark, self.ms, factor, tint(WHITE, 1.)) {
-            self.sprite(danger, mark, self.ms, factor, tint(WHITE, 1.));
         }
     }
 

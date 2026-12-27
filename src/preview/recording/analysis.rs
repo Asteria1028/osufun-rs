@@ -404,12 +404,7 @@ impl Metric {
             Self::AimPressure | Self::SpeedPressure => info.pressure.as_ref()?.at(self, ms)?,
             Self::Kps => info.keys.at(ms).kps,
             Self::Stability => info.keys.at(ms).stability?,
-            Self::Health => {
-                // 原局血量不一定连续记录。保留最近的实测值，不凭空插值或补满血。
-                let samples = replay.health();
-                let i = samples.partition_point(|&(time, _)| time <= ms);
-                samples[i.checked_sub(1)?].1 * 100.
-            }
+            Self::Health => replay.health_at(ms)? * 100.,
             Self::Density => {
                 let before = replay.advance(ms, -1000.);
                 let end = chart.notes.partition_point(|n| n.start <= ms);

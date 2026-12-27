@@ -100,6 +100,26 @@ pub(crate) fn test_health_osr(hash: &str, nf: bool) -> Vec<u8> {
 }
 
 #[test]
+fn health_at_uses_only_samples_up_to_the_requested_time() {
+    let r = Replay::parse(&with_health(
+        MAP,
+        LAZER,
+        0,
+        "0|0|0|0,1000|256|192|1,",
+        r#"{"mods":[]}"#,
+        "100|0.5,400|1,800|0,",
+    ))
+    .unwrap();
+    assert_eq!(r.health_at(0.), None);
+    assert_eq!(r.health_at(100.), Some(0.5));
+    assert_eq!(r.health_at(1000.), Some(0.));
+    assert_eq!(r.health_at(799.), Some(1.));
+    assert_eq!(r.health_at(50.), None);
+    let no_samples = Replay::parse(&test_osr(MAP)).unwrap();
+    assert_eq!(no_samples.health_at(5000.), None);
+}
+
+#[test]
 fn client_build_only_corrects_the_known_rebalance_header_conflict() {
     use super::MOD_REBALANCE as NEW;
     for (header, client, expected) in [

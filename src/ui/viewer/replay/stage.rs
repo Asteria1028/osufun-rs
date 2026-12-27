@@ -89,7 +89,6 @@ impl Playback {
                 position,
                 p.mods,
                 track,
-                track.options.skin_hud,
                 self.comparison.as_ref().and_then(|c| c.spectators()),
             )))
             .when_some(story, |el, story| {
@@ -161,6 +160,9 @@ impl Playback {
                                 .child(text(msg.clone(), 12., GOLD).min_w_0().truncate())
                                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
                         )
+                    })
+                    .when_some(self.compact_hud(track, position), |r, hud| {
+                        r.child(space()).child(hud)
                     }),
             )
             .when(
@@ -175,6 +177,75 @@ impl Playback {
                 s.player.toggle_play();
                 cx.notify();
             }))
+    }
+
+    /// 紧凑布局按窗口逻辑像素排版，避免皮肤数字跟着谱面缩小到难以辨认。
+    /// 右栏已有实时读数时只保留血量，原局没记录的血量不补满。
+    fn compact_hud(&self, track: &ReplayTrack, ms: f32) -> Option<impl IntoElement + use<>> {
+        if track.hud_skin().is_some() {
+            return None;
+        }
+        let hp = track.data.health_at(ms);
+        let show_totals = self.review.open || self.options_open || self.clips_open();
+        if hp.is_none() && !show_totals {
+            return None;
+        }
+        Some(
+            row()
+                .id("replay-compact-hud")
+                .flex_shrink_0()
+                .h(px(28.))
+                .px(px(10.))
+                .gap(px(8.))
+                .rounded(px(8.))
+                .bg(rgba(0x090b18cf))
+                .when_some(hp, |hud, hp| {
+                    let tint = if hp < 0.2 {
+                        0xff7990
+                    } else if hp < 0.5 {
+                        GOLD
+                    } else {
+                        MINT
+                    };
+                    hud.child(
+                        row()
+                            .id("replay-health")
+                            .gap(px(5.))
+                            .child(icon(I::Heart, 14., tint))
+                            .child(
+                                div()
+                                    .w(px(48.))
+                                    .h(px(5.))
+                                    .rounded_full()
+                                    .bg(rgba(0xffffff38))
+                                    .child(
+                                        div().h_full().w(relative(hp)).rounded_full().bg(rgb(tint)),
+                                    ),
+                            )
+                            .tooltip(move |w, cx| {
+                                Tooltip::new(format!("录像血量 {:.1}%", hp * 100.)).build(w, cx)
+                            })
+                            .test_support(),
+                    )
+                })
+                .when(show_totals, |hud| {
+                    let stats = track.judgements.at(ms);
+                    hud.child(
+                        strong(format!("{}×", stats.combo), 14., MINT)
+                            .min_w(px(32.))
+                            .text_right(),
+                    )
+                    .child(divider().h(px(14.)))
+                    .child(
+                        strong(format!("{:.2}%", stats.accuracy * 100.), 14., INK)
+                            .id("replay-compact-accuracy")
+                            .min_w(px(62.))
+                            .text_right()
+                            .test_support(),
+                    )
+                })
+                .test_support(),
+        )
     }
 }
 
@@ -192,9 +263,7 @@ pub(super) fn score_badge(track: &ReplayTrack, ms: f32) -> impl IntoElement + us
         Some(false) => "回放结束时的分数与原局有差异",
         None => "本局仅显示录像结算分数",
     };
-    let in_skin = track.options.skin_hud
-        && track.skin.as_ref().is_some_and(|skin| skin.shows_score())
-        && points.is_some();
+    let in_skin = points.is_some() && track.hud_skin().is_some_and(|skin| skin.shows_score());
     let (label, value, tint) = match points {
         Some(n) => (
             match (in_skin, agrees) {

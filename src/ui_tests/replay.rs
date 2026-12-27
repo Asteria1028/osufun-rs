@@ -287,6 +287,7 @@ fn replay_drop_controls_and_layout(cx: &mut TestAppContext) {
                 );
             }
             let accuracy = w.find("replay-accuracy").bounds();
+            assert!(w.try_find("replay-compact-hud").is_none());
             assert!(
                 accuracy.size.width >= px(86.),
                 "{width}×{height} {accuracy:?}"
@@ -305,6 +306,11 @@ fn replay_drop_controls_and_layout(cx: &mut TestAppContext) {
             );
             w.click("replay-settings", cx);
             w.render_frame(cx);
+            let compact = w.find("replay-compact-hud").bounds();
+            let field = w.find("replay-field").bounds();
+            assert!(compact.right() < field.right() && compact.top() >= field.top());
+            assert!(w.find("replay-compact-accuracy").bounds().size.width >= px(62.));
+            assert!(w.try_find("replay-health").is_none());
             for id in [
                 "replay-lazer",
                 "replay-folder",
@@ -857,6 +863,7 @@ fn review_crosshair_stays_on_the_note_when_the_skin_frames_the_field(cx: &mut Te
                 w.render_frame(cx);
                 let bounds = w.find("replay-field").bounds();
                 assert_eq!(bounds, w.find("review-aim-overlay").bounds());
+                assert_eq!(w.try_find("replay-compact-hud").is_none(), hud);
                 let stage = if hud {
                     skin.framed_field(bounds).unwrap()
                 } else {
@@ -2055,6 +2062,15 @@ fn standard_replay_end_marker_pauses_at_failure_but_keeps_late_input(cx: &mut Te
                 w.click("replay-counted-until", cx);
                 assert!(!child.read(cx).player.playing);
                 assert_eq!(child.read(cx).player.position(), 2900.);
+                assert!(w.find("replay-health").visible());
+                assert!(w.try_find("replay-compact-accuracy").is_none());
+                w.click("replay-settings", cx);
+                let hud = w.find("replay-compact-hud").bounds();
+                assert!(w.find("replay-health").visible());
+                assert!(w.find("replay-compact-accuracy").visible());
+                assert!(w.find("replay-counted-until").bounds().right() < hud.left());
+                assert!(hud.right() < w.find("replay-field").bounds().right());
+                w.click("replay-stats-back", cx);
                 w.click("replay-next", cx);
                 assert_eq!(child.read(cx).player.position(), 5000.);
                 let key = child

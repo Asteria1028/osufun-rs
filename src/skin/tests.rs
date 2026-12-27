@@ -244,7 +244,7 @@ fn seek_repaint_release_and_show_again(cx: &mut gpui_kit::TestAppContext) {
     use md5::{Digest, Md5};
     use std::io::Write;
 
-    struct View(Player, f32, bool);
+    struct View(Player, f32);
     impl Render for View {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let rec = self.0.replay.as_ref().unwrap();
@@ -253,7 +253,6 @@ fn seek_repaint_release_and_show_again(cx: &mut gpui_kit::TestAppContext) {
                 self.1,
                 self.0.mods,
                 rec,
-                self.2,
                 None,
             )
         }
@@ -319,7 +318,7 @@ fn seek_repaint_release_and_show_again(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let mut content = None;
     let handle = cx.open_window(size(px(800.), px(600.)), |window, cx| {
-        let view = cx.new(|_| View(player, 480., true));
+        let view = cx.new(|_| View(player, 480.));
         content = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -337,7 +336,7 @@ fn seek_repaint_release_and_show_again(cx: &mut gpui_kit::TestAppContext) {
         cx.update_window(handle.into(), |_, window, cx| {
             content.update(cx, |view, cx| {
                 view.1 = ms;
-                view.2 = hud;
+                view.0.replay.as_mut().unwrap().options.skin_hud = hud;
                 cx.notify();
             });
             window.render_frame(cx);
