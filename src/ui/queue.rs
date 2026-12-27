@@ -1,4 +1,4 @@
-//! 下载任务按可见行构造，队列摘要在一次遍历中统计。
+//! 只构造可见的下载任务。摘要和侧栏共用下载队列的统计。
 mod batch;
 mod sources;
 
@@ -7,33 +7,6 @@ use crate::download::import::{ImportRequest, ImportState};
 use crate::studio::QueueAction;
 use gpui_kit::component::{Disableable, date_picker::DatePicker};
 use std::ops::Range;
-
-#[derive(Default)]
-struct Summary {
-    done: usize,
-    skipped: usize,
-    retry: bool,
-    active: bool,
-    can_import: bool,
-}
-
-impl Summary {
-    fn from_jobs(jobs: &[crate::download::Job]) -> Self {
-        let mut out = Self::default();
-        for job in jobs {
-            match job.status {
-                Status::Done => {
-                    out.done += 1;
-                    out.can_import |= job.has_package() && job.import != ImportState::Sending;
-                }
-                Status::Installed => out.skipped += 1,
-                Status::Failed(_) | Status::Canceled => out.retry = true,
-                Status::Queued | Status::Running => out.active = true,
-            }
-        }
-        out
-    }
-}
 
 fn mb(n: u64) -> String {
     format!("{:.1} MB", n as f64 / 1048576.)
@@ -181,13 +154,14 @@ impl Studio {
 
     pub(super) fn queue(&self, pane: f32, width: f32, cx: &mut Context<Self>) -> Div {
         let jobs = &self.library.jobs;
-        let Summary {
+        let crate::download::QueueStats {
             done,
             skipped,
             retry,
             active,
             can_import,
-        } = Summary::from_jobs(jobs);
+            ..
+        } = jobs.stats();
         let mut list = col().flex_1().min_w_0().child(
             row()
                 .h(px(82.))
@@ -234,7 +208,7 @@ impl Studio {
                         )),
                     )
                 })
-                .when(active || self.downloads.paused(), |bar| {
+                .when(active > 0 || self.downloads.paused(), |bar| {
                     bar.child(
                         action(
                             "pause",

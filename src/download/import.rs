@@ -100,20 +100,11 @@ impl Library {
         if !self.auto_import {
             return false;
         }
-        let mut busy = false;
-        let mut single = false;
-        let mut count = 0;
-        for job in &self.jobs {
-            if job.import == ImportState::Sending {
-                return false;
-            }
-            busy |= job.status == Status::Running || (!paused && job.status == Status::Queued);
-            if job.import == ImportState::Pending {
-                single |= !job.check_lazer;
-                count += 1;
-            }
-        }
-        count > 0 && (single || !busy || count >= GROUP_SIZE)
+        let stats = self.jobs.stats();
+        let busy = stats.running > 0 || (!paused && stats.active > 0);
+        !stats.sending
+            && stats.pending > 0
+            && (stats.pending_single || !busy || stats.pending >= GROUP_SIZE)
     }
 
     pub fn take_import(&mut self, request: ImportRequest) -> Option<ImportBatch> {

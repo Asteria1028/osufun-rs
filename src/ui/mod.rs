@@ -374,7 +374,7 @@ impl Studio {
 
     fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let compact = width < 100.;
-        let active = self.library.jobs.iter().filter(|j| j.active()).count();
+        let active = self.library.jobs.stats().active;
         let mut rail = col()
             .w(px(width))
             .flex_shrink_0()
@@ -417,11 +417,6 @@ impl Studio {
             }
             let on = self.tab == tab;
             let color = if on { ACCENT } else { MUTED };
-            let count = if active > 99 {
-                "99+".to_string()
-            } else {
-                active.to_string()
-            };
             let entry = button(("tab", index))
                 .relative()
                 .w_full()
@@ -432,6 +427,11 @@ impl Studio {
                 .child(icon(i, if compact { 20. } else { 18. }, color))
                 .child(strong(label, if compact { 11.5 } else { 14. }, color))
                 .when(tab == Tab::Downloads && active > 0, |b| {
+                    let count = if active > 99 {
+                        "99+".to_string()
+                    } else {
+                        active.to_string()
+                    };
                     b.when(!compact, |b| b.child(space())).child(
                         div()
                             .when(compact, |d| d.absolute().top(px(1.)).right(px(2.)))

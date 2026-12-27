@@ -217,13 +217,8 @@ impl Studio {
         if self.tab != Tab::Cleanup || self.cleanup.writing || self.cleanup.scanning {
             return;
         }
-        if self.bulk.scan.is_some()
-            || self
-                .library
-                .jobs
-                .iter()
-                .any(|job| job.active() || job.importing())
-        {
+        let queue = self.library.jobs.stats();
+        if self.bulk.scan.is_some() || queue.active > 0 || queue.importing() {
             self.message("请先等待下载、查缺或导入完成", cx);
             return;
         }

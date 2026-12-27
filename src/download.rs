@@ -2,6 +2,8 @@
 //! 游戏已有的谱面则由 [`crate::lazer::Index`] 查询。
 
 pub mod import;
+mod queue;
+pub(crate) use queue::{Jobs, QueueStats};
 
 use self::import::ImportState;
 use crate::api::{Api, Set};
@@ -161,7 +163,7 @@ pub struct Library {
     pub tapping: crate::tapping::Preferences,
     pub(crate) clips: crate::preview::recording::clips::Clips,
     pub kind: Package,
-    pub jobs: Vec<Job>,
+    pub jobs: Jobs,
     // 队列只持久化 jobs。这个按 (SID, 下标) 排序的辅助索引在加载或清理历史后重建。
     // 同一 SID 可以有多个下载规格和目录，入队去重还要比较目标路径。
     #[serde(skip)]
@@ -212,7 +214,7 @@ impl Default for Library {
             tapping: Default::default(),
             clips: Default::default(),
             kind: Package::Full,
-            jobs: vec![],
+            jobs: Jobs::default(),
             job_slots: Default::default(),
             favorites: vec![],
             concurrency: 4,
@@ -283,74 +285,6 @@ impl Library {
         }
         tmp.persist(path)?;
         Ok(())
-    }
-
-    fn reindex_jobs(&mut self) {
-        self.job_slots = self
-            .jobs
-            .iter()
-            .enumerate()
-            .map(|(i, j)| (j.map.sid, i))
-            .collect();
-    }
-    pub fn clear_inactive(&mut self) {
-        self.jobs.retain(|j| j.active() || j.importing());
-        self.jobs.shrink_to_fit();
-        self.reindex_jobs();
-    }
-    fn slots(&self, sid: u32) -> impl DoubleEndedIterator<Item = usize> + '_ {
-        self.job_slots
-            .range((sid, 0)..=(sid, usize::MAX))
-            .map(|&(_, i)| i)
-    }
-    pub fn jobs_for(&self, sid: u32) -> impl DoubleEndedIterator<Item = &Job> {
-        self.slots(sid).map(|i| &self.jobs[i])
-    }
-    pub fn current_job(&self, sid: u32) -> Option<&Job> {
-        self.jobs_for(sid)
-            .find(|job| job.kind == self.kind && job.path.parent() == Some(&self.dir))
-    }
-    pub fn transfer_job_mut(&mut self, sid: u32, token: &Arc<AtomicBool>) -> Option<&mut Job> {
-        // 清理历史会改变下标，同一张谱面也可能重试。Arc::ptr_eq 比较是否指向
-        // 同一次分配，即使两个任务的取消标记都为 false，也能分辨迟到的进度。
-        let i = self
-            .slots(sid)
-            .find(|&i| Arc::ptr_eq(&self.jobs[i].cancel, token))?;
-        self.jobs.get_mut(i)
-    }
-
-    pub fn enqueue(&mut self, maps: impl IntoIterator<Item = Set>, check_lazer: bool) -> usize {
-        self.enqueue_as(maps, check_lazer, self.kind)
-    }
-    pub fn enqueue_as(
-        &mut self,
-        maps: impl IntoIterator<Item = Set>,
-        check_lazer: bool,
-        kind: Package,
-    ) -> usize {
-        if self.job_slots.len() != self.jobs.len() {
-            self.reindex_jobs();
-        }
-        let mut added = 0;
-        for map in maps {
-            let mut job = Job::new(map, kind, &self.dir);
-            job.check_lazer = check_lazer;
-            let existing = self
-                .slots(job.map.sid)
-                .find(|&i| self.jobs[i].path == job.path);
-            if let Some(i) = existing {
-                let old = &mut self.jobs[i];
-                if old.active() || (old.status == Status::Done && old.path.is_file()) {
-                    continue;
-                }
-                *old = job;
-            } else {
-                self.job_slots.insert((job.map.sid, self.jobs.len()));
-                self.jobs.push(job);
-            }
-            added += 1;
-        }
-        added
     }
 }
 

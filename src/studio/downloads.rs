@@ -114,15 +114,13 @@ impl Downloads {
 
     /// 只填满当前空余的槽位，收到完成事件后再次补位。
     fn pump(&self, library: &mut Library, dl: &Downloader, location: Location, index: &Index) {
-        if !self.paused {
-            let running = library
-                .jobs
-                .iter()
-                .filter(|j| j.status == Status::Running)
-                .count();
-            let slots = library.concurrency.saturating_sub(running);
-            for job in library
-                .jobs
+        let stats = library.jobs.stats();
+        let slots = library.concurrency.saturating_sub(stats.running);
+        if !self.paused
+            && slots > 0
+            && let Some(first) = stats.first_queued
+        {
+            for job in library.jobs[first..]
                 .iter_mut()
                 .filter(|j| j.status == Status::Queued)
                 .take(slots)
@@ -258,13 +256,10 @@ impl Studio {
             }
             DownloadEvent::Progress(sid, token, latest) => {
                 if let Ok((n, total)) = latest.try_recv()
-                    && let Some(j) = self.library.transfer_job_mut(sid, &token)
+                    && self.library.update_progress(sid, &token, n, total)
+                    && self.tab == Tab::Downloads
                 {
-                    j.bytes = n;
-                    j.total = total;
-                    if self.tab == Tab::Downloads {
-                        cx.notify();
-                    }
+                    cx.notify();
                 }
             }
             DownloadEvent::Complete(sid, token, result) => {
@@ -273,20 +268,15 @@ impl Studio {
                     return;
                 };
                 job.finish(result, auto_import);
-                let finished = !self.library.jobs.iter().any(Job::active);
+                let stats = self.library.jobs.stats();
+                let finished = stats.active == 0;
                 self.save_queue(finished, cx);
                 self.pump(cx);
                 if finished {
-                    let failures = self
-                        .library
-                        .jobs
-                        .iter()
-                        .filter(|j| matches!(j.status, Status::Failed(_)))
-                        .count();
+                    let failures = stats.failed;
                     if failures > 0 {
                         self.message(format!("队列中有 {failures} 项失败，可在下载页重试"), cx);
-                    } else if self.library.settings.notify
-                        && !self.library.jobs.iter().any(Job::importing)
+                    } else if self.library.settings.notify && !self.library.jobs.stats().importing()
                     {
                         self.message("下载队列已处理完毕", cx);
                     }
