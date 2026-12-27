@@ -779,6 +779,7 @@ impl Render for Studio {
             .child(
                 row()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
                     .items_stretch()
                     .when(rail > 0., |r| r.child(self.sidebar(rail, cx)))
