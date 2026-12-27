@@ -178,7 +178,13 @@ fn review_tabs_filters_seek_and_zoom_share_the_replay_clock(cx: &mut TestAppCont
     let osr = temp.path().join("test.osr");
     let osz = temp.path().join("map.osz");
     std::fs::write(&osr, fixture(&osz)).unwrap();
-    for (width, height) in [(930., 600.), (1120., 725.), (1420., 908.)] {
+    for (width, height) in [
+        (930., 600.),
+        (1120., 725.),
+        (930., 872.),
+        (1420., 908.),
+        (2560., 1392.),
+    ] {
         let (handle, view) = profile(cx, width, height);
         cx.update(|cx| {
             view.update(cx, |s, _| {
@@ -252,12 +258,51 @@ fn review_tabs_filters_seek_and_zoom_share_the_replay_clock(cx: &mut TestAppCont
             );
             w.click(("review-filter", 5usize), cx);
             assert!(w.find("review-no-events").visible());
+            assert!(w.try_find("review-nearby").is_none());
             w.click(("review-filter", 3usize), cx);
             let s = child.read(cx);
             assert_eq!(s.review.filter, Filter::Miss);
             assert!(s.review.indices().len() > 1);
             assert!(!s.player.playing && w.find("review-aim-overlay").visible());
             let first = s.player.position();
+            if height >= 872. {
+                let nearby = w.find("review-nearby").bounds();
+                let timing = w.find("review-timing").bounds();
+                assert!(nearby.top() >= w.find("review-detail").bounds().bottom());
+                assert!(timing.top() >= nearby.bottom() && timing.bottom() <= controls.top());
+                assert!((px(95.)..=px(360.)).contains(&timing.size.height));
+                assert!(w.try_find(("review-jump", 12usize)).is_none());
+                let first_index = s
+                    .review
+                    .ordinal(s.player.replay.as_ref().unwrap(), first)
+                    .unwrap();
+                let target = (0usize..12)
+                    .rev()
+                    .find(|&i| w.try_find(("review-jump", i)).is_some())
+                    .unwrap();
+                assert!(target > first_index);
+                let event =
+                    s.player.replay.as_ref().unwrap().judgements.events[s.review.indices()[target]];
+                assert!(w.find(("review-jump", target)).visible());
+                let row_before = w.find(("review-jump", target)).bounds();
+                w.hover(("review-jump", target), cx);
+                w.click(("review-jump", target), cx);
+                assert_eq!(child.read(cx).player.position(), event.ms);
+                assert!(!child.read(cx).player.playing);
+                assert_eq!(w.find(("review-jump", target)).bounds(), row_before);
+                w.click(("review-jump", first_index), cx);
+                assert_eq!(child.read(cx).player.position(), first);
+                w.click(("review-jump", target), cx);
+                w.hover("review-timing", cx);
+                w.render_frame(cx);
+                assert!(w.find(("review-jump", target)).bounds().top() < row_before.top());
+                for _ in first_index..target {
+                    w.click("review-prev", cx);
+                }
+                assert_eq!(child.read(cx).player.position(), first);
+            } else {
+                assert!(w.try_find("review-nearby").is_none());
+            }
             w.click("review-next", cx);
             assert!(child.read(cx).player.position() > first);
             w.click("review-prev", cx);
@@ -340,12 +385,16 @@ fn review_tabs_filters_seek_and_zoom_share_the_replay_clock(cx: &mut TestAppCont
             assert!(!child.read(cx).review.open);
             w.click("replay-analysis", cx);
             assert!(w.find("review-stability").visible());
+            w.click("review-aim", cx);
+            assert_eq!(w.try_find("review-nearby").is_some(), height >= 872.);
             w.click("replay-back", cx);
             w.remove_window();
         })
         .unwrap();
+        let weak = child.downgrade();
         drop(child);
         cx.run_until_parked();
+        assert!(weak.upgrade().is_none());
     }
 }
 

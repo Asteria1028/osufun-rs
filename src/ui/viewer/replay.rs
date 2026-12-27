@@ -95,7 +95,7 @@ impl Playback {
                         } else if self.options_open {
                             self.options_panel(track, pane, short, cx)
                         } else if analyzing {
-                            self.review_panel(track, pane, short, position, cx)
+                            self.review_panel(track, pane, short, position, window, cx)
                         } else if comparing {
                             self.comparison_panel(track, pane, short, position, cx)
                         } else {

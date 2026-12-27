@@ -1,6 +1,37 @@
 use super::*;
 use crate::preview::Point2;
 use crate::preview::recording::aim::{AimStats, Direction};
+mod nearby;
+
+/// 单位用小一号字，避免在窄栏里把「+100.0 ms」与右边的距离读成同一个数。
+fn reading(
+    label: &'static str,
+    value: Option<String>,
+    unit: &'static str,
+    color: u32,
+    compact: bool,
+) -> Div {
+    let has_value = value.is_some();
+    let number = value.unwrap_or_else(|| "—".to_owned());
+    let font = if compact || number.len() > 5 {
+        16.
+    } else {
+        19.
+    };
+    col()
+        .flex_1()
+        .min_w_0()
+        .child(text(label, 11., MUTED))
+        .child(
+            row()
+                .gap(px(3.))
+                .min_w_0()
+                .child(strong(number, font, color).min_w_0().truncate())
+                .when(has_value, |r| {
+                    r.child(text(unit, 11., MUTED).flex_shrink_0())
+                }),
+        )
+}
 
 fn part(event: &Event) -> &'static str {
     match event.part {
@@ -27,6 +58,7 @@ fn timing(aim: &AimStats) -> impl IntoElement + use<> {
     col()
         .flex_1()
         .min_h(px(60.))
+        .max_h(px(360.))
         .gap(px(4.))
         .id("review-timing")
         .child(
@@ -101,6 +133,7 @@ impl Playback {
         info: &Analysis,
         position: f32,
         short: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let review = &self.review;
@@ -193,15 +226,7 @@ impl Playback {
                     format!("{:.0} px", (pt.0 - note.pos.0).hypot(pt.1 - note.pos.1))
                 })
                 .unwrap_or_else(|| "—".into());
-            let offset = detail
-                .offset_ms
-                .map_or_else(|| "—".into(), |value| format!("{value:+.1} ms"));
-            let distance = detail
-                .distance
-                .map_or_else(|| "—".into(), |v| format!("{v:.1} px"));
-            let radius = detail
-                .radius
-                .map_or_else(|| "—".into(), |r| format!("{r:.1} px"));
+            let compact = short || window.viewport_size().width < px(1260.);
             let (source, source_color) = if detail.matched {
                 ("命中按键", MINT)
             } else if let Some(direction) = detail.direction {
@@ -264,22 +289,23 @@ impl Playback {
                 .child(
                     row()
                         .gap(px(6.))
-                        .child(value(
+                        .child(reading(
                             match detail.offset_ms {
                                 Some(v) if v < 0. => "按早",
                                 Some(v) if v > 0. => "按晚",
                                 _ => "按键偏差",
                             },
-                            offset,
+                            detail.offset_ms.map(|v|format!("{v:+.1}")),
+                            "ms",
                             match detail.offset_ms {
                                 Some(v) if v < 0. => BLUE,
                                 Some(v) if v > 0. => ROSE,
                                 _ => INK,
                             },
-                            short,
+                            compact,
                         ))
-                        .child(value("距中心", distance, INK, short))
-                        .child(value("命中半径", radius, INK, short)),
+                        .child(reading("距中心", detail.distance.map(|v|format!("{v:.1}")), "px", INK, compact))
+                        .child(reading("命中半径", detail.radius.map(|v|format!("{v:.1}")), "px", INK, compact)),
                 )
                 .child(
                     row()
@@ -297,10 +323,7 @@ impl Playback {
                                         .build(w, cx)
                                 })
                                 .on_click(cx.listener(move |s, _, w, cx| {
-                                    w.focus(&s.focus, cx);
-                                    s.scrub = None;
-                                    s.review.locate(&mut s.player, index);
-                                    cx.notify();
+                                    s.locate_review_event(index, w, cx);
                                 }))
                                 .test_support(),
                         )
@@ -311,7 +334,14 @@ impl Playback {
                         .child(self.loop_button(ms, cx)),
                 )
                 .test_support();
-            panel = panel.child(c);
+            panel = panel.child(c).children(nearby::panel(
+                track,
+                review.filter,
+                indices,
+                index,
+                window,
+                cx,
+            ));
         } else {
             panel = panel.child(
                 col()

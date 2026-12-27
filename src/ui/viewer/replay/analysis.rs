@@ -29,6 +29,7 @@ impl Playback {
         width: f32,
         short: bool,
         position: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let tabs = row()
@@ -91,11 +92,20 @@ impl Playback {
         } else {
             column.child(motion::enter(
                 "review-aim-content",
-                self.aim_panel(track, info, position, short, cx),
+                self.aim_panel(track, info, position, short, window, cx),
                 5.,
                 0,
             ))
         }
+    }
+
+    fn locate_review_event(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.scrub = None;
+        self.review.dragging = false;
+        self.review.hover = None;
+        self.review.locate(&mut self.player, index);
+        cx.notify();
     }
 
     pub(super) fn inspect_ms(&mut self, ms: f32, cx: &mut Context<Self>) {
