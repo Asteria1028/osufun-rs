@@ -1,6 +1,6 @@
 use crate::{
-    download::Library,
-    studio::{Section, Studio, Tab},
+    studio::{Section, Tab},
+    ui_tests::offline_page,
 };
 use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
 
@@ -10,13 +10,8 @@ fn package_choice_preserves_an_active_scan_and_a_custom_batch(cx: &mut TestAppCo
     cx.update(gpui_kit::init);
     let mut view = None;
     let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
-        let mut library = Library::default();
-        library.settings.onboarded = true;
-        library.settings.animations = false;
-        library.catalog.ignore_config = true;
         let content = cx.new(|cx| {
-            let mut s = Studio::from_library(w, cx, Ok(library), false);
-            s.tab = Tab::Settings;
+            let mut s = offline_page(Tab::Settings, false, w, cx);
             s.hub.section = Section::Downloads;
             s.bulk.kind = Package::Mini;
             s.bulk.scan = Some(Default::default());
@@ -58,14 +53,9 @@ fn player_notice_opens_the_right_settings_without_changing_the_source(cx: &mut T
     cx.update(gpui_kit::init);
     let mut view = None;
     let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
-        let mut library = Library::default();
-        library.settings.onboarded = true;
-        library.settings.animations = false;
-        library.catalog.ignore_config = true;
-        library.profile.source = Source::Local;
         let content = cx.new(|cx| {
-            let mut s = Studio::from_library(w, cx, Ok(library), false);
-            s.tab = Tab::Favorites;
+            let mut s = offline_page(Tab::Favorites, false, w, cx);
+            s.library.profile.source = Source::Local;
             s
         });
         view = Some(content.clone());
@@ -119,13 +109,8 @@ fn settings_long_copy_keeps_actions_inside_the_window(cx: &mut TestAppContext) {
     for (width, height) in [(930., 600.), (951., 644.), (1050., 710.), (1420., 908.)] {
         let mut view = None;
         let handle = cx.open_window(size(px(width), px(height)), |w, cx| {
-            let mut library = Library::default();
-            library.settings.onboarded = true;
-            library.settings.animations = width > 1000.;
-            library.catalog.ignore_config = true;
             let content = cx.new(|cx| {
-                let mut s = Studio::from_library(w, cx, Ok(library), false);
-                s.tab = Tab::Settings;
+                let mut s = offline_page(Tab::Settings, width > 1000., w, cx);
                 s.hub.section = Section::About;
                 s.hub.update_status = Some("等待检查".repeat(48));
                 s

@@ -9,6 +9,28 @@ mod cards;
 mod practice;
 mod replay;
 
+/// 启动时就标记为已引导会自动打开「发现谱面」，其真实网络线程不可由测试时钟调度。
+/// 需要静态页面的用例等 Studio 初始化完再切换，保持与线上环境、玩家数据隔离。
+pub(crate) fn offline_page(
+    tab: Tab,
+    animations: bool,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<Studio>,
+) -> Studio {
+    let mut library = Library {
+        data_dir: Some("missing-test-library".into()),
+        lazer: None,
+        ..Default::default()
+    };
+    library.catalog.ignore_config = true;
+    library.settings.animations = animations;
+    let mut studio = Studio::from_library(window, cx, Ok(library), false);
+    studio.images.isolate_cover_cache();
+    studio.library.settings.onboarded = true;
+    studio.tab = tab;
+    studio
+}
+
 fn assert_round_hover(window: &gpui_kit::Window, id: &'static str) {
     let bounds = window.find(id).bounds().scale(window.scale_factor());
     // GPUI paints a rectangular interior separately. Only the layers whose

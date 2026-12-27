@@ -1,7 +1,4 @@
-use crate::{
-    download::Library,
-    studio::{Studio, Tab},
-};
+use crate::{studio::Tab, ui_tests::offline_page};
 use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
 
 #[gpui_kit::test]
@@ -10,15 +7,7 @@ fn speed_both_charts_visible_and_keyboard_rounds_cancel_cleanly(cx: &mut TestApp
     for (width, height) in [(930., 600.), (1220., 768.), (1420., 908.)] {
         let mut view = None;
         let handle = cx.open_window(size(px(width), px(height)), |w, cx| {
-            let mut library = Library::default();
-            library.settings.onboarded = true;
-            library.catalog.ignore_config = true;
-            library.settings.animations = width > 1000.;
-            let content = cx.new(|cx| {
-                let mut s = Studio::from_library(w, cx, Ok(library), false);
-                s.tab = Tab::Speed;
-                s
-            });
+            let content = cx.new(|cx| offline_page(Tab::Speed, width > 1000., w, cx));
             view = Some(content.clone());
             Root::new(content, w, cx)
         });
