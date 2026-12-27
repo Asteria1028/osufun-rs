@@ -444,6 +444,28 @@ fn practice_loads_selected_native_comparison_paused_and_releases_both(cx: &mut T
         });
     });
     cx.run_until_parked();
+    // PP 已经算好时，从同一首歌的分析页返回也要保留两项录像对照。
+    let before = cx
+        .update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let p = &view.read(cx).practice;
+            let row = p.selected.as_ref().unwrap();
+            assert!(p.comparisons.previous.is_some() && p.comparisons.highest.is_some());
+            let before = (row.score_key, row.fc.unwrap(), p.comparisons);
+            w.click("practice-skills", cx);
+            before
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("skills-back", cx);
+        let p = &view.read(cx).practice;
+        let row = p.selected.as_ref().unwrap();
+        assert_eq!((row.score_key, row.fc.unwrap(), p.comparisons), before);
+        assert!(!p.projecting);
+    })
+    .unwrap();
     for (id, index) in [("practice-previous", 1), ("practice-highest", 2)] {
         let requests = crate::test_audio::preview_requests();
         cx.update_window(handle.into(), |_, w, cx| {

@@ -936,14 +936,6 @@ impl Studio {
 
     pub(crate) fn close_practice_skills(&mut self, cx: &mut Context<Self>) {
         self.practice.stop_skills();
-        if self
-            .practice
-            .selected
-            .as_ref()
-            .is_some_and(|r| r.fc.is_none())
-        {
-            self.project_practice(cx);
-        }
         cx.notify();
     }
 
@@ -969,7 +961,8 @@ impl Studio {
             .history
             .first()
             .map(|test| test.peak as f32);
-        p.stop_projection();
+        // 分析页仍然属于选中的同一条成绩。保留对照录像并允许已发起的 PP 查询完成，
+        // 选中其他成绩、重建列表或离开练习室时再由 choose / invalidate 统一取消。
         p.stop_skills();
         p.skills_cancel = Default::default();
         let flag = p.skills_cancel.clone();
