@@ -292,9 +292,7 @@ impl Studio {
                 self.music.stop();
             }
             self.bulk.editing_directory = false;
-            self.selecting = false;
-            self.feed.selecting_range = None;
-            self.selection.clear();
+            self.set_selection_mode(false);
             self.show_options = false;
             win.focus(&self.focus, cx);
         }

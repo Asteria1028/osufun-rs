@@ -38,6 +38,17 @@ impl Selection {
 }
 
 impl Studio {
+    /// 工具栏和 Esc 共用同一条退出路径，避免迟到的分页结果把刚取消的选择加回来。
+    pub fn set_selection_mode(&mut self, enabled: bool) {
+        self.selecting = enabled;
+        if !enabled {
+            self.feed.selecting_range = None;
+            self.selection.clear();
+        } else if self.music.clip.is_some() {
+            self.music.stop();
+        }
+    }
+
     pub fn toggle_selection(&mut self, map: Set) {
         let selected = self.selection.edit();
         if selected.remove(&map.sid).is_none() {

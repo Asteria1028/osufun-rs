@@ -484,8 +484,23 @@ mod tests {
             .unwrap();
         }
         cx.update_window(handle.into(), |_, w, cx| {
-            w.click("multi", cx);
-            assert!(!view.read(cx).selecting);
+            for by_key in [false, true] {
+                view.update(cx, |s, cx| {
+                    s.set_selection_mode(true);
+                    s.feed.selecting_range = Some(36..126);
+                    s.toggle_selection(Set::from_id(40));
+                    w.focus(&s.focus, cx);
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                if by_key {
+                    w.press("escape", cx);
+                } else {
+                    w.click("multi", cx);
+                }
+                let s = view.read(cx);
+                assert!(!s.selecting && s.selection.is_empty() && s.feed.selecting_range.is_none());
+            }
             w.remove_window();
         })
         .unwrap();
