@@ -11,6 +11,7 @@ mod library;
 mod motion;
 mod movie;
 mod music;
+mod navigation;
 mod notice;
 mod planner;
 mod practice;
@@ -29,7 +30,7 @@ use cover::{CoverStyle, cover_image};
 use gpui_kit::{
     assets::IconName as I,
     component::{
-        Icon, InteractiveElementExt, TitleBar,
+        Icon, InteractiveElementExt,
         input::{Input, Textarea},
         scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode},
         spinner::Spinner,
@@ -38,6 +39,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
+use navigation::logo;
 use std::time::Duration;
 
 pub const BG: u32 = 0x101117;
@@ -332,337 +334,40 @@ fn empty(i: I, title: &str, msg: &str) -> Div {
                 .text_center(),
         )
 }
-fn logo() -> Div {
-    row()
-        .gap(px(10.))
-        .child(
-            row()
-                .size(px(34.))
-                .rounded_full()
-                .justify_center()
-                .gap(px(2.5))
-                .bg(linear_gradient(
-                    150.,
-                    linear_color_stop(rgb(0xff8caa), 0.),
-                    linear_color_stop(rgb(0xe8478b), 1.),
-                ))
-                .children(
-                    [8., 15., 21., 12.]
-                        .into_iter()
-                        .map(|h| div().h(px(h)).w(px(3.)).bg(rgb(0xffffff)).rounded_full()),
-                ),
-        )
-        .child(
-            row()
-                .child(strong("osu!", 23., INK).font_weight(FontWeight::BOLD))
-                .child(strong("fun", 23., PINK).font_weight(FontWeight::BOLD)),
-        )
-}
-
 impl Studio {
-    fn nav_width(&self, width: f32) -> f32 {
-        if !self.library.settings.onboarded
-            || matches!(self.tab, Tab::Welcome | Tab::Settings | Tab::Music)
-        {
-            0.
-        } else if width >= 1280. && !self.preview.is_open() {
-            (width * 0.125).clamp(162., 190.)
+    /// 顶层页面与编辑器共用入口动效，但使用不同的 ID，面板内刷新不会重播整页动画。
+    fn active_page(
+        &mut self,
+        width: f32,
+        height: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pane = (width * 0.278).clamp(326., 408.);
+        let (id, body): (ElementId, Div) = if self.movies.show {
+            ("movie-queue-page".into(), self.movie_queue(width, cx))
+        } else if let Some(editor) = self.preview.editor.as_ref() {
+            (
+                "movie-editor-page".into(),
+                self.movie_editor(editor, width, height, cx),
+            )
+        } else if self.preview.is_open() {
+            ("viewer-page".into(), self.viewer(pane, cx))
         } else {
-            78.
-        }
-    }
-
-    fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let compact = width < 100.;
-        let active = self.library.jobs.stats().active;
-        let mut rail = col()
-            .w(px(width))
-            .flex_shrink_0()
-            .min_h_0()
-            .bg(rgb(PANEL))
-            .border_r_1()
-            .border_color(rgb(LINE))
-            .px(px(if compact { 7. } else { 12. }))
-            .py(px(16.))
-            .gap(px(5.));
-        let tabs = [
-            (Tab::Discover, I::Compass, "发现谱面"),
-            (Tab::Favorites, I::Heart, "我的收藏"),
-            (Tab::Downloads, I::Download, "下载队列"),
-            (Tab::Profile, I::UserRound, "个人数据"),
-            (Tab::Speed, I::Keyboard, "手速测试"),
-            (Tab::Cleanup, I::HardDrive, "曲库清理"),
-            (Tab::Practice, I::Crosshair, "练习室"),
-        ];
-        for (index, (tab, i, label)) in tabs.into_iter().enumerate() {
-            if index == 0 || index == 3 {
-                if index == 3 {
-                    rail = rail.child(rule().my(px(9.)));
-                }
-                if !compact {
-                    rail = rail.child(
-                        strong(
-                            if index == 0 {
-                                "谱面"
-                            } else {
-                                "玩家与工具"
-                            },
-                            12.,
-                            FAINT,
-                        )
-                        .pl(px(13.))
-                        .mb(px(5.)),
-                    );
-                }
-            }
-            let on = self.tab == tab;
-            let color = if on { ACCENT } else { MUTED };
-            let entry = button(("tab", index))
-                .relative()
-                .w_full()
-                .h(px(if compact { 54. } else { 44. }))
-                .when(compact, |b| b.flex_col().gap(px(4.)))
-                .when(!compact, |b| b.justify_start().gap(px(10.)).px(px(12.)))
-                .child(motion::selection(on, SOFT))
-                .child(icon(i, if compact { 20. } else { 18. }, color))
-                .child(strong(label, if compact { 11.5 } else { 14. }, color))
-                .when(tab == Tab::Downloads && active > 0, |b| {
-                    let count = if active > 99 {
-                        "99+".to_string()
-                    } else {
-                        active.to_string()
-                    };
-                    b.when(!compact, |b| b.child(space())).child(
-                        div()
-                            .when(compact, |d| d.absolute().top(px(1.)).right(px(2.)))
-                            .child(motion::enter(
-                                ("queue-count", active),
-                                strong(count, 10.5, BG)
-                                    .rounded_full()
-                                    .bg(rgb(PINK))
-                                    .px(px(4.)),
-                                -4.,
-                                0,
-                            )),
-                    )
-                })
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    w.focus(&s.focus, cx);
-                    s.navigate(tab, cx)
-                }))
-                .test_support();
-            rail = rail.child(entry);
-        }
-        let count = self.bulk.count();
-        let hint = self.bulk.library_status();
-        rail.child(space()).child(rule().mb(px(6.))).child(
-            button("library-status")
-                .h(px(if compact { 42. } else { 56. }))
-                .w_full()
-                .when(!compact, |b| b.justify_start().px(px(10.)).gap(px(9.)))
-                .child(icon(
-                    I::Database,
-                    17.,
-                    if count.is_some() { MINT } else { FAINT },
-                ))
-                .when(!compact, |b| {
-                    b.child(
-                        col()
-                            .gap(px(1.))
-                            .child(strong("本机曲库", 12., INK))
-                            .child(text(
-                                count.map_or_else(|| "查看配置".into(), |n| format!("{n} 套谱面")),
-                                11.5,
-                                MUTED,
-                            )),
-                    )
-                })
-                .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
-                .on_click(cx.listener(|s, _, w, cx| {
-                    w.focus(&s.focus, cx);
-                    s.settings_page(crate::studio::Section::Lazer, cx)
-                })),
-        )
-    }
-
-    fn header_search(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        if self.profile_search_visible() {
-            return self.profile_search(width, cx);
-        }
-        let submitted_search = !matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice)
-            && !self.query.text.is_empty();
-        row()
-            .occlude()
-            .w(px((width * 0.34).clamp(280., 498.)))
-            .h(px(36.))
-            .rounded(px(10.))
-            .bg(rgb(CARD))
-            .border_1()
-            .border_color(rgb(LINE))
-            .px(px(12.))
-            .gap(px(6.))
-            .child(icon(I::Search, 16., MUTED))
-            .when(
-                matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice),
-                |r| {
-                    r.child(
-                        strong("本机", 11., ACCENT)
-                            .bg(rgb(SOFT))
-                            .rounded(px(5.))
-                            .px(px(5.))
-                            .py(px(2.)),
-                    )
-                },
-            )
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(self.search_field())
-                        .appearance(false)
-                        .cleanable(!submitted_search),
-                ),
-            )
-            .when(submitted_search, |r| {
-                r.child(
-                    tool("clear-query", I::X, "清空搜索")
-                        .size(px(23.))
-                        .on_click(cx.listener(|s, _, w, cx| s.clear_search(w, cx)))
-                        .test_support(),
-                )
-            })
-            .when(width >= 1050., |el| {
-                el.child(
-                    text(
-                        format!(
-                            "Ctrl {}",
-                            speed::key_label(&self.library.settings.shortcuts[0])
-                        ),
-                        11.,
-                        MUTED,
-                    )
-                    .bg(rgb(RAISED))
-                    .rounded(px(4.))
-                    .px(px(6.))
-                    .py(px(2.)),
-                )
-            })
-    }
-
-    fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let titlebar = TitleBar::new();
-        #[cfg(target_os = "linux")]
-        let titlebar = {
-            let tray = self.library.settings.tray;
-            titlebar.on_close_window(move |_, w, cx| {
-                if !(tray && crate::platform::to_tray(w, cx)) {
-                    w.remove_window();
-                }
-            })
+            let body = match self.tab {
+                Tab::Discover | Tab::Favorites => self.library_view(width - pane, pane, height, cx),
+                Tab::Downloads => self.queue(pane, width, cx),
+                Tab::Profile => self.dashboard_view(width, height, cx),
+                Tab::Speed => self.speed_view(width, height, window, cx),
+                Tab::Settings => self.settings_center(width, height, cx),
+                Tab::Welcome => self.guide(width, height, cx),
+                Tab::Cleanup => self.cleanup_page(pane, width, cx),
+                Tab::Music => self.music_page(width, height, cx),
+                Tab::Practice => self.practice_page(width, height, cx),
+            };
+            (("page", self.tab as usize).into(), body)
         };
-        if self.tab == Tab::Welcome || !self.library.settings.onboarded {
-            return titlebar
-                .h(px(64.))
-                .pl(px(24.))
-                .bg(rgb(PANEL))
-                .border_color(rgb(LINE))
-                .child(logo())
-                .child(
-                    row()
-                        .gap(px(10.))
-                        .mr(px(16.))
-                        .child(text("首次设置", 13., MUTED))
-                        .child(
-                            button("guide-skip")
-                                .occlude()
-                                .px(px(14.))
-                                .bg(rgb(CARD))
-                                .child("跳过引导")
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    w.focus(&s.focus, cx);
-                                    s.finish_guide(cx)
-                                })),
-                        ),
-                );
-        }
-        let mini =
-            self.music.current.is_some() && self.tab != Tab::Music && !self.preview.is_open();
-        let music_mode =
-            self.tab == Tab::Music || (self.tab == Tab::Settings && self.hub.back == Tab::Music);
-        titlebar
-            .h(px(58.))
-            .pl(px(20.))
-            .bg(rgb(PANEL))
-            .border_color(rgb(LINE))
-            .child(
-                row()
-                    .flex_1()
-                    .min_w(px(144.))
-                    .gap(px(7.))
-                    .child(logo())
-                    .when(!self.movies.jobs.is_empty(), |r| {
-                        r.child(self.queue_badge(cx))
-                    }),
-            )
-            .child(self.header_search(width, cx))
-            .child(
-                row()
-                    .flex_1()
-                    .justify_end()
-                    .gap(px(8.))
-                    .mr(px(12.))
-                    .when(mini, |r| r.child(self.mini_player(width, cx)))
-                    .child(self.mode_switch(music_mode, width, cx))
-                    .child(
-                        tool("open-settings", I::Settings, "设置中心")
-                            .occlude()
-                            .when(self.tab == Tab::Settings, |b| {
-                                b.bg(rgb(SOFT)).text_color(rgb(ACCENT))
-                            })
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus, cx);
-                                if s.tab == Tab::Settings {
-                                    s.leave_settings(cx)
-                                } else {
-                                    s.settings_page(s.hub.section, cx)
-                                }
-                            }))
-                            .test_support(),
-                    )
-                    .child(divider()),
-            )
-    }
-
-    fn packages(&self, cx: &mut Context<Self>) -> Div {
-        let locked = self.tab == Tab::Downloads && self.bulk.scan.is_some();
-        row()
-            .gap(px(4.))
-            .rounded(px(9.))
-            .p(px(4.))
-            .bg(rgb(BG))
-            .children(
-                Package::OPTIONS
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, kind)| {
-                        let on = if self.tab == Tab::Downloads {
-                            self.bulk.kind
-                        } else {
-                            self.library.kind
-                        } == kind;
-                        button(("package", index))
-                            .flex_1()
-                            .h(px(30.))
-                            .child(motion::selection(on, SOFT))
-                            .child(kind.title())
-                            .text_color(rgb(if on { ACCENT } else { MUTED }))
-                            .when(locked, |b| {
-                                b.opacity(0.58).cursor_default().tooltip(|w, cx| {
-                                    Tooltip::new("检查期间本批次的下载规格已锁定").build(w, cx)
-                                })
-                            })
-                            .on_click(cx.listener(move |s, _, _, cx| s.select_package(kind, cx)))
-                            .test_support()
-                    }),
-            )
+        motion::enter(id, body, 8., 0)
     }
 }
 
@@ -683,55 +388,8 @@ impl Render for Studio {
         let rail = self.nav_width(viewport);
         let width = viewport - rail;
         let height = f32::from(window.viewport_size().height);
-        let visible = window.is_visible();
-        self.music.animate(
-            (self.tab == Tab::Music || self.music.clip.is_some())
-                && !self.preview.is_open()
-                && visible
-                && animate,
-        );
-        // 拖动时滑块由用户控制，松开后才恢复用音频进度更新滑块，避免两个来源互相拉扯。
-        if visible && !self.music.scrubbing && (self.tab == Tab::Music || self.music.clip.is_some())
-        {
-            let fraction = self
-                .music
-                .duration
-                .filter(|d| !d.is_zero())
-                .map_or(0., |d| {
-                    (self.music.position.as_secs_f32() / d.as_secs_f32()).clamp(0., 1.)
-                });
-            if self.music.timeline.read(cx).value().end() != fraction {
-                self.music
-                    .timeline
-                    .update(cx, |slider, cx| slider.set_value(fraction, window, cx));
-            }
-        }
-        let pane = (width * 0.278).clamp(326., 408.);
-        let body = if self.movies.show {
-            self.movie_queue(width, cx)
-        } else if let Some(editor) = self.preview.editor.as_ref() {
-            self.movie_editor(editor, width, height, cx)
-        } else if self.preview.is_open() {
-            self.viewer(pane, cx)
-        } else if self.tab == Tab::Welcome {
-            self.guide(width, height, cx)
-        } else if self.tab == Tab::Cleanup {
-            self.cleanup_page(pane, width, cx)
-        } else if self.tab == Tab::Practice {
-            self.practice_page(width, height, cx)
-        } else if self.tab == Tab::Settings {
-            self.settings_center(width, height, cx)
-        } else if self.tab == Tab::Downloads {
-            self.queue(pane, width, cx)
-        } else if self.tab == Tab::Profile {
-            self.dashboard_view(width, height, cx)
-        } else if self.tab == Tab::Music {
-            self.music_page(width, height, cx)
-        } else if self.tab == Tab::Speed {
-            self.speed_view(width, height, window, cx)
-        } else {
-            self.library_view(width - pane, pane, height, cx)
-        };
+        self.sync_music_controls(window, animate, cx);
+        let body = self.active_page(width, height, window, cx);
         col()
             .size_full()
             .relative()
@@ -758,19 +416,7 @@ impl Render for Studio {
                     .min_h_0()
                     .items_stretch()
                     .when(rail > 0., |r| r.child(self.sidebar(rail, cx)))
-                    .child(motion::enter(
-                        (
-                            "page",
-                            if self.preview.is_open() {
-                                9
-                            } else {
-                                self.tab as usize
-                            },
-                        ),
-                        body,
-                        8.,
-                        0,
-                    )),
+                    .child(body),
             )
             .when(self.cleanup.writing, |el| {
                 el.child(

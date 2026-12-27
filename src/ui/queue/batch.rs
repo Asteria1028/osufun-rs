@@ -2,6 +2,40 @@
 use super::*;
 
 impl Studio {
+    pub(in crate::ui) fn packages(&self, cx: &mut Context<Self>) -> Div {
+        let locked = self.tab == Tab::Downloads && self.bulk.scan.is_some();
+        row()
+            .gap(px(4.))
+            .rounded(px(9.))
+            .p(px(4.))
+            .bg(rgb(BG))
+            .children(
+                Package::OPTIONS
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, kind)| {
+                        let on = if self.tab == Tab::Downloads {
+                            self.bulk.kind
+                        } else {
+                            self.library.kind
+                        } == kind;
+                        button(("package", index))
+                            .flex_1()
+                            .h(px(30.))
+                            .child(motion::selection(on, SOFT))
+                            .child(kind.title())
+                            .text_color(rgb(if on { ACCENT } else { MUTED }))
+                            .when(locked, |b| {
+                                b.opacity(0.58).cursor_default().tooltip(|w, cx| {
+                                    Tooltip::new("检查期间本批次的下载规格已锁定").build(w, cx)
+                                })
+                            })
+                            .on_click(cx.listener(move |s, _, _, cx| s.select_package(kind, cx)))
+                            .test_support()
+                    }),
+            )
+    }
+
     pub(super) fn manual_settings(&self, cx: &mut Context<Self>) -> Div {
         col()
             .gap(px(12.))

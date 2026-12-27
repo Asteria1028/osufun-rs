@@ -6,6 +6,37 @@ use gpui_kit::component::slider::Slider;
 use std::ops::Range;
 
 impl Studio {
+    pub(super) fn sync_music_controls(
+        &mut self,
+        window: &mut Window,
+        animate: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let visible = window.is_visible();
+        self.music.animate(
+            (self.tab == Tab::Music || self.music.clip.is_some())
+                && !self.preview.is_open()
+                && visible
+                && animate,
+        );
+        // 拖动时滑块由用户控制，松开后才恢复用音频进度更新滑块，避免两个来源互相拉扯。
+        if visible && !self.music.scrubbing && (self.tab == Tab::Music || self.music.clip.is_some())
+        {
+            let fraction = self
+                .music
+                .duration
+                .filter(|d| !d.is_zero())
+                .map_or(0., |d| {
+                    (self.music.position.as_secs_f32() / d.as_secs_f32()).clamp(0., 1.)
+                });
+            if self.music.timeline.read(cx).value().end() != fraction {
+                self.music
+                    .timeline
+                    .update(cx, |slider, cx| slider.set_value(fraction, window, cx));
+            }
+        }
+    }
+
     fn meter(&self, color: u32) -> Div {
         row()
             .h(px(18.))
