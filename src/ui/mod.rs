@@ -375,13 +375,7 @@ impl Render for Studio {
             .size_full()
             .relative()
             .bg(rgb(BG))
-            .font(Font {
-                fallbacks: Some(FontFallbacks::from_fonts(vec![
-                    "Microsoft YaHei UI".into(),
-                    "Yu Gothic UI".into(),
-                ])),
-                ..font("Segoe UI")
-            })
+            .font(crate::platform::ui_font(cx))
             .text_size(px(14.))
             .line_height(px(20.))
             .text_color(rgb(INK))

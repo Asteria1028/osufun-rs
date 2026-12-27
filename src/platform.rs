@@ -9,6 +9,9 @@ mod linux;
 #[cfg(not(windows))]
 pub use linux::*;
 
+mod typography;
+pub(crate) use typography::ui_font;
+
 use std::path::{Path, PathBuf};
 
 pub fn data_roots(exe: Option<&Path>) -> Vec<PathBuf> {

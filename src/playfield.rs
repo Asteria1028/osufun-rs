@@ -186,7 +186,7 @@ impl Painter<'_> {
     fn label_color(&mut self, p: P, text: String, sz: f32, alpha: f32, hex: u32) {
         let run = TextRun {
             len: text.len(),
-            font: font("Segoe UI").bold(),
+            font: crate::platform::ui_font(self.cx).bold(),
             color: color(hex, alpha),
             underline: None,
             strikethrough: None,

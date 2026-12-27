@@ -56,7 +56,10 @@ fn main() {
         gpui_kit::init(cx);
         component::set_locale("zh-CN");
         Theme::change(ThemeMode::Dark, None, cx);
+        // 提示框等元素由外层 Root 绘制，也要和正文使用同一主字体。
+        let family = platform::ui_font(cx).family;
         let theme = Theme::global_mut(cx);
+        theme.font_family = family;
         theme.primary = rgb(ui::PINK).into();
         theme.ring = rgb(ui::PINK).into();
         theme.background = rgb(ui::BG).into();

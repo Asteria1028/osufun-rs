@@ -188,7 +188,7 @@ impl Panel<'_> {
         let size = px((height * p.scale.1).clamp(8., 96.));
         let run = TextRun {
             len: text.len(),
-            font: font("Segoe UI").bold(),
+            font: crate::platform::ui_font(self.cx).bold(),
             color: color(tint, 1.),
             underline: None,
             strikethrough: None,
