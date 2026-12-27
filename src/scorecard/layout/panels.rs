@@ -55,16 +55,6 @@ fn combo_label(card: &Card<'_>) -> &'static str {
     }
 }
 
-fn misses(p: &Play) -> u64 {
-    let j = &p.statistics;
-    u64::from(j.miss)
-        + if p.ruleset_id == 2 {
-            u64::from(j.large_tick_miss)
-        } else {
-            0
-        }
-}
-
 fn metrics(c: &mut Canvas, card: &Card<'_>, x: u32, y: u32, width: u32) {
     let p = card.play;
     let column = width / 3;
@@ -95,9 +85,9 @@ pub(super) fn simple(c: &mut Canvas, card: &Card<'_>) {
     let p = card.play;
     let (rank, color) = grade(p);
     let label = if card.template == Template::Best {
-        format!("评级 {rank}   ·   {} Miss", misses(p))
+        format!("评级 {rank}   ·   {} Miss", p.misses())
     } else {
-        format!("{} Miss", misses(p))
+        format!("{} Miss", p.misses())
     };
     let score = score_pp(p, card.analysis.map(|a| a.pp));
     let width = score.chars().map(units).sum::<f32>().max(1.);
@@ -125,35 +115,22 @@ pub(super) fn detailed(c: &mut Canvas, card: &Card<'_>) {
     metrics(c, card, 510, 422, 1020);
 
     let p = card.play;
-    let j = &p.statistics;
-    let stats: &[(&str, u64, &str)] = match p.ruleset_id {
-        1 => &[
-            ("良", j.great.into(), GOLD),
-            ("可", j.ok.into(), MINT),
-            ("MISS", misses(p), RED),
-        ],
-        2 => &[
-            ("水果", j.great.into(), BLUE),
-            ("水滴", j.large_tick_hit.into(), MINT),
-            ("小滴", j.small_tick_hit.into(), GOLD),
-            ("漏滴", j.small_tick_miss.into(), LILAC),
-            ("MISS", misses(p), RED),
-        ],
-        3 => &[
-            ("MAX", j.perfect.into(), LILAC),
-            ("300", j.great.into(), BLUE),
-            ("200", j.good.into(), MINT),
-            ("100", j.ok.into(), GOLD),
-            ("50", j.meh.into(), "#ffab70"),
-            ("MISS", misses(p), RED),
-        ],
-        _ => &[
-            ("300", j.great.into(), BLUE),
-            ("100", j.ok.into(), MINT),
-            ("50", j.meh.into(), GOLD),
-            ("MISS", misses(p), RED),
-        ],
-    };
+    use crate::profile::Hit;
+    let stats = p
+        .hit_counts()
+        .map(|(hit, label, n)| {
+            let color = match hit {
+                Hit::Perfect | Hit::MissedDrop => LILAC,
+                Hit::Great | Hit::Fruit => BLUE,
+                Hit::Good | Hit::Drop | Hit::DrumOk => MINT,
+                Hit::Ok if p.ruleset_id == 0 => MINT,
+                Hit::Meh if p.ruleset_id == 3 => "#ffab70",
+                Hit::DrumGreat | Hit::SmallDrop | Hit::Meh | Hit::Ok => GOLD,
+                Hit::Miss => RED,
+            };
+            (label, n, color)
+        })
+        .collect::<Vec<_>>();
     c.panel(64, 611, 825, 201);
     c.label(100, 662, Icon::Hits, c.accent, "判定分布");
     let total = stats.iter().map(|s| s.1).sum::<u64>();
@@ -164,7 +141,7 @@ pub(super) fn detailed(c: &mut Canvas, card: &Card<'_>) {
         MUTED,
         &format!("{} 次", grouped(total)),
     );
-    distribution(c, stats, 100, 686, 754);
+    distribution(c, &stats, 100, 686, 754);
     map_details(c, card);
 }
 
@@ -286,7 +263,7 @@ pub(super) fn fc(c: &mut Canvas, card: &Card<'_>) -> Result<()> {
         [
             ("准确率", acc(p), MINT),
             (combo_label(card), combo(card), INK),
-            ("MISS", misses(p).to_string(), RED),
+            ("MISS", p.misses().to_string(), RED),
             ("SS 预估 PP", ss, GOLD),
         ],
     );
@@ -318,7 +295,7 @@ pub(super) fn compare(c: &mut Canvas, card: &Card<'_>) -> Result<()> {
             acc(t),
             format!("{}×", grouped(t.max_combo.into())),
             grouped(t.total_score),
-            grouped(misses(t)),
+            grouped(t.misses()),
         ]
     };
     let left = metrics(first);
@@ -357,7 +334,7 @@ pub(super) fn compare(c: &mut Canvas, card: &Card<'_>) -> Result<()> {
         ("准确率", accuracy(first).cmp(&accuracy(other))),
         ("最高连击", first.max_combo.cmp(&other.max_combo)),
         ("总分", first.total_score.cmp(&other.total_score)),
-        ("MISS", misses(other).cmp(&misses(first))),
+        ("MISS", other.misses().cmp(&first.misses())),
     ]
     .into_iter()
     .enumerate()

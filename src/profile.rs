@@ -1,8 +1,10 @@
 //! 个人资料和最近成绩。只缓存面板所用的公开字段，这条查询路径无需游戏凭据或浏览器会话。
+mod judgments;
 pub(crate) mod records;
 use crate::{api::Api, download::cache_dir, lazer::Location};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local, Utc};
+pub(crate) use judgments::Hit;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
