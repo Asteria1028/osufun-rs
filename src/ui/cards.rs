@@ -251,7 +251,7 @@ fn compare_list(s: &Studio, c: &Editor, cx: &mut Context<Studio>) -> Div {
 
 impl Studio {
     pub(super) fn editor_pixels(&self, window: &Window) -> f32 {
-        let viewport = window.viewport_size();
+        let viewport = content_size(window);
         let width = f32::from(viewport.width);
         canvas_width(
             width - self.nav_width(width),

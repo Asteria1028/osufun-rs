@@ -26,6 +26,50 @@ fn wait_render(cx: &mut TestAppContext, view: &Entity<Studio>, zoom: bool) {
     }
 }
 
+/// Linux 客户端装饰会占用内容宽度。检查面板实际留白，覆盖平铺、还原和切换装饰。
+fn check_editor_frame(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    use gpui_kit::{Decorations, Tiling};
+    for decorations in [
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+        Decorations::Client {
+            tiling: Tiling {
+                left: true,
+                top: true,
+                bottom: true,
+                right: false,
+            },
+        },
+        Decorations::Client {
+            tiling: Tiling {
+                left: true,
+                top: true,
+                bottom: true,
+                right: true,
+            },
+        },
+        Decorations::Server,
+    ] {
+        cx.simulate_window_decorations_change(handle, decorations);
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let frame = w.find("card-preview").bounds();
+            let left = w.find("leave-cards").bounds().left();
+            assert!(
+                frame.left() >= left + px(13.),
+                "{decorations:?} {frame:?} {left:?}"
+            );
+            let bottom = w.viewport_size().height - gpui_kit::component::window_paddings(w).bottom;
+            assert!(
+                w.find("library-status").bounds().bottom() <= bottom - px(8.),
+                "{decorations:?}"
+            );
+        })
+        .unwrap();
+    }
+}
+
 #[gpui_kit::test]
 fn scorecard_editor_isolated_export_and_release(cx: &mut TestAppContext) {
     // 编辑器和生产环境共用真实的单线程渲染队列，需要允许外部线程唤醒测试窗口。
@@ -114,6 +158,7 @@ fn scorecard_editor_isolated_export_and_release(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_render(cx, &view, false);
+    check_editor_frame(cx, handle.into());
     let normal = cx
         .update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);

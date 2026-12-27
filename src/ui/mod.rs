@@ -349,6 +349,23 @@ impl Studio {
     }
 }
 
+/// GPUI 的 viewport 包含窗口阴影。Root 的 WindowBorder 还在每条未贴边的边上画 1px 边框。
+/// 平铺、最大化和恢复时各边会独立变化，页面断点和手绘预览都按同一块内容区计算。
+fn content_size(window: &Window) -> Size<Pixels> {
+    let outer = window.viewport_size();
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return outer;
+    };
+    let pad = gpui_kit::component::window_paddings(window);
+    let border = |tiled| if tiled { px(0.) } else { px(1.) };
+    size(
+        (outer.width - pad.left - pad.right - border(tiling.left) - border(tiling.right))
+            .max(px(0.)),
+        (outer.height - pad.top - pad.bottom - border(tiling.top) - border(tiling.bottom))
+            .max(px(0.)),
+    )
+}
+
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // cx.notify() 通知 GPUI 状态已变化。真正构造界面时才清空上一帧的可见图片标记。
@@ -362,10 +379,11 @@ impl Render for Studio {
             theme.ring = rgb(PINK).into();
             theme.background = rgb(BG).into();
         }
-        let viewport = f32::from(window.viewport_size().width);
+        let content = content_size(window);
+        let viewport = f32::from(content.width);
         let rail = self.nav_width(viewport);
         let width = viewport - rail;
-        let height = f32::from(window.viewport_size().height);
+        let height = f32::from(content.height);
         self.sync_music_controls(window, animate, cx);
         if self.cards.is_some() {
             self.resize_card(self.editor_pixels(window), cx);
@@ -390,7 +408,7 @@ impl Render for Studio {
                     .min_w_0()
                     .min_h_0()
                     .items_stretch()
-                    .when(rail > 0., |r| r.child(self.sidebar(rail, cx)))
+                    .when(rail > 0., |r| r.child(self.sidebar(rail, height, cx)))
                     .child(body),
             )
             .when(self.cleanup.writing, |el| {

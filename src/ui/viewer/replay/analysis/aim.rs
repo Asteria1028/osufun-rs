@@ -202,7 +202,7 @@ impl Playback {
                     format!("{:.0} px", (pt.0 - note.pos.0).hypot(pt.1 - note.pos.1))
                 })
                 .unwrap_or_else(|| "—".into());
-            let compact = short || window.viewport_size().width < px(1260.);
+            let compact = short || content_size(window).width < px(1260.);
             let (source, source_color) = if detail.matched {
                 ("命中按键", MINT)
             } else if let Some(direction) = detail.direction {

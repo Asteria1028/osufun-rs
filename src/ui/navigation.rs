@@ -43,8 +43,10 @@ impl Studio {
         }
     }
 
-    pub(super) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn sidebar(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let compact = width < 100.;
+        let short = height < 590.;
+        let entry_height = if compact { 54. } else { 44. };
         let active = self.library.jobs.stats().active;
         let mut rail = col()
             .w(px(width))
@@ -54,8 +56,8 @@ impl Studio {
             .border_r_1()
             .border_color(rgb(LINE))
             .px(px(if compact { 7. } else { 12. }))
-            .py(px(16.))
-            .gap(px(5.));
+            .py(px(if short { 12. } else { 16. }))
+            .gap(px(if short { 4. } else { 5. }));
         let tabs = [
             (Tab::Discover, I::Compass, "发现谱面"),
             (Tab::Favorites, I::Heart, "我的收藏"),
@@ -91,7 +93,11 @@ impl Studio {
             let entry = button(("tab", index))
                 .relative()
                 .w_full()
-                .h(px(if compact { 54. } else { 44. }))
+                .h(px(if short {
+                    entry_height - 4.
+                } else {
+                    entry_height
+                }))
                 .when(compact, |b| b.flex_col().gap(px(4.)))
                 .when(!compact, |b| b.justify_start().gap(px(10.)).px(px(12.)))
                 .child(motion::selection(on, SOFT))
@@ -152,7 +158,8 @@ impl Studio {
                 .on_click(cx.listener(|s, _, w, cx| {
                     w.focus(&s.focus, cx);
                     s.settings_page(crate::studio::Section::Lazer, cx)
-                })),
+                }))
+                .test_support(),
         )
     }
 
@@ -298,7 +305,8 @@ impl Studio {
                             }))
                             .test_support(),
                     )
-                    .child(divider()),
+                    // Linux 的窗口按钮可能在左侧或由桌面绘制，右侧不留孤立的分隔线。
+                    .when(cfg!(windows), |r| r.child(divider())),
             )
     }
 }

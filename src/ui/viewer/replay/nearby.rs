@@ -50,7 +50,7 @@ pub(super) fn mistakes(
 ) -> Option<impl IntoElement + use<>> {
     let indices = track.judgements.mistakes();
     if indices.len() < 2
-        || window.viewport_size().height < px(REVIEW_SPACE + EXTRA_STATS + MIN_ROWS as f32 * ROW)
+        || content_size(window).height < px(REVIEW_SPACE + EXTRA_STATS + MIN_ROWS as f32 * ROW)
     {
         return None;
     }
@@ -66,7 +66,7 @@ pub(super) fn panel(
     window: &mut Window,
     cx: &mut Context<Playback>,
 ) -> Option<impl IntoElement + use<>> {
-    let height = f32::from(window.viewport_size().height);
+    let height = f32::from(content_size(window).height);
     let range = visible_range(
         if scope == Scope::Mistakes {
             height - EXTRA_STATS

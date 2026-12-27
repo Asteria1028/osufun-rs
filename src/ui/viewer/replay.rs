@@ -50,7 +50,7 @@ impl Playback {
         })
     }
     pub(super) fn replay_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let viewport = window.viewport_size();
+        let viewport = content_size(window);
         let short = f32::from(viewport.height) < 725.;
         let comparing = self.comparison.is_some() && !self.options_open;
         if comparing && !self.clips_open() {

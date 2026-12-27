@@ -52,6 +52,21 @@ fn movie_editor_layout_interaction_and_stale_dialog(cx: &mut TestAppContext) {
         })
         .unwrap();
         wait_movie(cx, &view);
+        // 裁剪按钮与预览图应落在同一个面板内，不能把窗口阴影当作可用宽度。
+        cx.simulate_window_decorations_change(
+            handle.into(),
+            gpui_kit::Decorations::Client {
+                tiling: Default::default(),
+            },
+        );
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let inset = w.find("exit-movie").bounds().left() + px(14.);
+            assert!(w.find("movie-frame").bounds().left() >= inset);
+            assert!(w.find(("movie-in", 0usize)).bounds().left() >= inset);
+        })
+        .unwrap();
+        cx.simulate_window_decorations_change(handle.into(), gpui_kit::Decorations::Server);
         let first = cx
             .update_window(handle.into(), |_, w, cx| {
                 // 文件选择器由测试模拟，覆盖未安装和安装后两种状态，测试机不依赖 FFmpeg。
