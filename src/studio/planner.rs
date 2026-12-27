@@ -10,6 +10,7 @@ pub(crate) struct Planner {
     pub choice: Choice,
     pub amount: Entity<InputState>,
     pub goal: Entity<InputState>,
+    pub required: Option<f64>,
     pub changes_only: bool,
     pub visible_rows: Vec<usize>,
     pub scroll: UniformListScrollHandle,
@@ -52,6 +53,9 @@ impl Planner {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     w.focus(&s.focus, cx);
                 }
+                if let Some(p) = s.planner.as_mut() {
+                    p.update_target(cx);
+                }
                 cx.notify();
             }
         })
@@ -69,6 +73,7 @@ impl Planner {
             choice: Choice::New,
             amount,
             goal,
+            required: None,
             changes_only: false,
             visible_rows: Vec::new(),
             scroll: Default::default(),
@@ -87,6 +92,13 @@ impl Planner {
 
     pub fn target(&self, cx: &App) -> Option<f64> {
         input_pp(&self.goal.read(cx).value()).filter(|v| *v <= 10_000_000.)
+    }
+
+    // 只在目标、选中行或模拟结果变化时反算，滚动和动效重绘不触发计算。
+    fn update_target(&mut self, cx: &App) {
+        self.required = self
+            .target(cx)
+            .and_then(|t| self.plan.required_pp(self.choice, t));
     }
 
     /// 改变计划后重建视图下标，不在滚动时重新排序。已有 BP 默认显示当前假设值。
@@ -117,6 +129,7 @@ impl Planner {
         {
             self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         }
+        self.update_target(cx);
     }
 }
 
@@ -228,6 +241,19 @@ impl Studio {
             return self.message("请填写有效的单曲 PP，例如 325.5", cx);
         };
         self.apply_plan(pp, false, w, cx);
+    }
+
+    pub(crate) fn fill_required_pp(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.planner.as_ref() else {
+            return;
+        };
+        if let Some(pp) = p.required {
+            p.amount.update(cx, |input, cx| {
+                input.set_value(format!("{pp:.2}"), w, cx);
+                input.focus(w, cx);
+            });
+            cx.notify();
+        }
     }
 
     pub(crate) fn plan_fc(&self, index: usize) -> Fc {

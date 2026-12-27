@@ -8,6 +8,7 @@ const SLOTS: usize = 100;
 pub(crate) const LIMIT: usize = 32;
 const HISTORY: usize = 32;
 const DECAY: f64 = 0.95;
+const MAX_PP: u32 = 100_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Choice {
@@ -73,7 +74,7 @@ impl Plan {
             );
             let pp = play.pp.unwrap_or(f64::NAN);
             ensure!(
-                pp.is_finite() && (0. ..=100_000.).contains(&pp),
+                pp.is_finite() && (0. ..=f64::from(MAX_PP)).contains(&pp),
                 "BP 列表缺少有效 PP"
             );
             base.push(Original { bid, pp, rank: 0 });
@@ -140,6 +141,61 @@ impl Plan {
         self.rows.iter().find(|r| r.choice == choice)
     }
 
+    /// 其他计划项不动，求仅提升这一局就能达标的最小单曲 PP。
+    /// 在 0.01 PP 的输入精度上二分，直接归并到现有有序列表，不复制计划和撤销记录。
+    pub fn required_pp(&self, choice: Choice, target: f64) -> Option<f64> {
+        if !target.is_finite() || target <= self.projected() {
+            return None;
+        }
+        let current = if choice == Choice::New {
+            0.
+        } else {
+            self.row(choice)?.pp
+        };
+        if self.count() >= LIMIT && self.changed(choice).is_none() {
+            return None;
+        }
+        let meets = |cents: u32| {
+            let pp = f64::from(cents) / 100.;
+            let mut rest = self
+                .rows
+                .iter()
+                .filter(|row| row.choice != choice)
+                .peekable();
+            let mut inserted = false;
+            let mut weight = 1.;
+            let mut sum = 0.;
+            for _ in 0..SLOTS {
+                // 同分时按原有顺序插入，权重只取决于排序后的 PP。
+                let value = if !inserted && rest.peek().is_none_or(|row| pp > row.pp) {
+                    inserted = true;
+                    pp
+                } else if let Some(row) = rest.next() {
+                    row.pp
+                } else {
+                    break;
+                };
+                sum += value * weight;
+                weight *= DECAY;
+            }
+            self.baseline() + (sum - self.initial).max(0.) >= target
+        };
+        let mut low = (current * 100.).floor() as u32 + 1;
+        let mut high = MAX_PP * 100;
+        if low > high || !meets(high) {
+            return None;
+        }
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if meets(mid) {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        Some(f64::from(low) / 100.)
+    }
+
     fn remember(&mut self) {
         if self.history.len() == HISTORY {
             self.history.pop_front();
@@ -149,7 +205,7 @@ impl Plan {
 
     pub fn set(&mut self, choice: Choice, pp: f64, fc: bool) -> Result<Choice> {
         ensure!(
-            pp.is_finite() && pp > 0. && pp <= 100_000.,
+            pp.is_finite() && pp > 0. && pp <= f64::from(MAX_PP),
             "请填写 0 到 100,000 之间的有效单曲 PP"
         );
         let entry = self.changed(choice);
@@ -315,6 +371,45 @@ mod tests {
         assert_eq!((p.gain, p.projected()), (0., 1300.));
         p.undo();
         assert!((p.gain - gain).abs() < 1e-8);
+        Ok(())
+    }
+
+    #[test]
+    fn target_hint_is_the_first_reachable_cent_and_does_not_edit_the_plan() -> Result<()> {
+        for n in [1, 32, 100] {
+            let best = (0..n)
+                .map(|i| play(i + 1, 405.3 - 2.1 * f64::from(i)))
+                .collect::<Vec<_>>();
+            for account in [None, Some(9000.)] {
+                for gap in [0.01, 0.12, 10., 200.7] {
+                    for choice in [
+                        Choice::New,
+                        Choice::Extra(0),
+                        Choice::Existing(0),
+                        Choice::Existing(n as usize - 1),
+                    ] {
+                        let mut plan = Plan::new(&best, 77, 0, account)?;
+                        plan.set(Choice::New, 220.3, false)?;
+                        plan.set(Choice::Existing(0), 420., true)?;
+                        let before = plan.projected();
+                        let target = before + gap;
+                        let required = plan.required_pp(choice, target).unwrap();
+                        assert_eq!(plan.projected(), before);
+                        assert_eq!(plan.history.len(), 2);
+                        assert!(plan.required_pp(choice, before).is_none());
+                        assert!(plan.required_pp(choice, f64::INFINITY).is_none());
+                        assert!(plan.required_pp(choice, 10_000_000.).is_none());
+                        plan.set(choice, required, false)?;
+                        assert!(plan.projected() >= target);
+                        plan.undo();
+                        let lower = ((required * 100.).round() - 1.) / 100.;
+                        if plan.set(choice, lower, false).is_ok() {
+                            assert!(plan.projected() < target);
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

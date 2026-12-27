@@ -31,8 +31,8 @@ fn heading(choice: Choice, best: &[Play]) -> String {
                 play.beatmapset.title.clone()
             }
         }
-        Choice::Extra(n) => format!("假设成绩 {}", n + 1),
-        Choice::New => "新增假设成绩".into(),
+        Choice::Extra(n) => format!("模拟成绩 {}", n + 1),
+        Choice::New => "模拟新成绩".into(),
     }
 }
 
@@ -42,20 +42,24 @@ fn description(slot: &Slot, best: &[Play]) -> String {
         let source = if slot.fc {
             "满连预估"
         } else if slot.edited {
-            "手动替换"
+            "模拟提分"
         } else {
-            "原成绩"
+            ""
         };
-        format!(
-            "{}   ·   {}   ·   {}",
-            source,
-            play.mods_text(),
-            play.beatmap.version
-        )
+        let mut line = if source.is_empty() {
+            play.mods_text()
+        } else {
+            format!("{source}   ·   {}", play.mods_text())
+        };
+        if !play.beatmap.version.is_empty() {
+            line.push_str("   ·   ");
+            line.push_str(&play.beatmap.version);
+        }
+        line
     } else if slot.rank.is_none() {
-        "未进入 BP 100，无加权收益".into()
+        "未进入前 100 名".into()
     } else {
-        "假设为未上榜的新难度".into()
+        "模拟新增成绩".into()
     }
 }
 
@@ -182,11 +186,11 @@ impl Studio {
                             .child(strong(gap_text, 12.5, tint).truncate()),
                     ),
             )
-            .child(bar_track("planner-progress", progress, MINT, 4.));
+            .child(bar_track("planner-progress", progress, MINT, 5.));
         let info = if account {
-            "按 BP 前 100 名估算，每后移一位权重乘以 0.95。奖励 PP 和榜外成绩的变化不计入。"
+            "模拟前 100 名的加权变化。方案仅在本次查看时保留，不影响实际成绩。"
         } else {
-            "缺少账号总 PP，目标仅按当前 BP 列表的加权合计计算。奖励 PP 和榜外变化不计入。"
+            "缺少账号总 PP，仅模拟当前列表的加权总和。方案仅在本次查看时保留。"
         };
         col()
             .flex_1()
@@ -195,7 +199,7 @@ impl Studio {
             .gap(px(gap))
             .p(px(if compact { 12. } else { 18. }))
             .child(header)
-            .child(summary)
+            .child(motion::enter("plan-summary", summary, 6., 0))
             .child(
                 row()
                     .flex_1()
@@ -211,7 +215,12 @@ impl Studio {
                     .gap(px(6.))
                     .flex_shrink_0()
                     .child(icon(I::Info, 13., FAINT))
-                    .child(text(info, 11.5, MUTED).min_w_0().truncate()),
+                    .child(text(info, 11.5, MUTED).min_w_0().truncate())
+                    .id("planner-weights")
+                    .tooltip(|w, cx| {
+                        Tooltip::new("每后移一名，权重乘以 0.95。未计入奖励 PP 和榜外成绩的变化。")
+                            .build(w, cx)
+                    }),
             )
     }
 
@@ -297,7 +306,7 @@ impl Studio {
         let rank = slot.rank.map_or_else(|| "榜外".into(), |n| format!("#{n}"));
         let old = match (slot.before, slot.rank) {
             (None, _) => "新增".into(),
-            (Some(n), Some(now)) if n == now => "—".into(),
+            (Some(n), Some(now)) if n == now => String::new(),
             (Some(n), _) => format!("原 #{n}"),
         };
         let name = heading(choice, best);
@@ -320,7 +329,7 @@ impl Studio {
                         .w(px(50.))
                         .flex_shrink_0()
                         .child(strong(rank, 14., tint))
-                        .child(text(old, 11., MUTED)),
+                        .when(!old.is_empty(), |c| c.child(text(old, 11., MUTED))),
                 )
                 .child(
                     col()
@@ -369,11 +378,11 @@ impl Studio {
         let capacity = edited || p.plan.count() < LIMIT;
         let name = heading(p.choice, best);
         let label = if edited {
-            "更新计划"
+            "更新模拟"
         } else if previous.is_some() {
-            "替换成绩"
+            "模拟提分"
         } else {
-            "加入方案"
+            "加入模拟"
         };
         let subtitle = if let Some((_, play)) = previous {
             format!(
@@ -383,7 +392,7 @@ impl Studio {
                 play.beatmap.version
             )
         } else {
-            "每次新增代表另一张未上榜的难度".into()
+            "按尚未上榜的新难度计算".into()
         };
         let mut body =
             col()
@@ -396,7 +405,7 @@ impl Studio {
                         .child(strong(format!("计划 {}/{LIMIT}", p.plan.count()), 13., INK))
                         .child(space())
                         .child(
-                            action("planner-new", I::Plus, "新增假设", false)
+                            action("planner-new", I::Plus, "模拟新成绩", false)
                                 .px(px(9.))
                                 .h(px(29.))
                                 .when(p.plan.count() >= LIMIT, |b| b.opacity(0.4))
@@ -440,7 +449,10 @@ impl Studio {
                 Fc::Request => ("计算这局满连 PP".into(), true),
                 Fc::Waiting => ("正在估算满连…".into(), false),
                 Fc::Retry => ("重试估算满连 PP".into(), true),
-                Fc::Ready(value) => (format!("导入满连预估  {value:.2} PP"), true),
+                Fc::Ready(value) if slot.is_some_and(|s| s.fc && s.pp == value) => {
+                    (format!("已采用满连预估  {value:.2} PP"), false)
+                }
+                Fc::Ready(value) => (format!("采用满连预估  {value:.2} PP"), true),
                 Fc::NoGain => ("满连预估未超过原成绩".into(), false),
             };
             body = body.child(
@@ -462,9 +474,9 @@ impl Studio {
                     .child(icon(I::Minus, 14., ACCENT))
                     .child(strong(
                         if previous.is_some() {
-                            "恢复原成绩"
+                            "撤回这项模拟"
                         } else {
-                            "移除这项假设"
+                            "移除模拟成绩"
                         },
                         12.5,
                         ACCENT,
@@ -473,11 +485,54 @@ impl Studio {
                     .test_support(),
             );
         }
-        body = body.child(text(
-            "点击左侧成绩可单独改分。方案仅在本次查看时保留，不会修改实际成绩。",
-            11.5,
-            MUTED,
-        ));
+        if let Some(required) = p.required {
+            let prompt = col()
+                .gap(px(6.))
+                .p(px(10.))
+                .bg(rgb(CARD))
+                .rounded(px(10.))
+                .child(
+                    row()
+                        .gap(px(5.))
+                        .child(icon(I::Crosshair, 14., MINT))
+                        .child(text(
+                            if previous.is_some() {
+                                "本局达标所需 PP"
+                            } else {
+                                "新成绩达标所需 PP"
+                            },
+                            12.,
+                            MUTED,
+                        )),
+                )
+                .child(
+                    row()
+                        .gap(px(5.))
+                        .child(
+                            strong(format!("{required:.2}"), 20., MINT)
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(strong("PP", 12., MINT))
+                        .child(space())
+                        .child(
+                            button("planner-fill")
+                                .bg(rgb(RAISED))
+                                .px(px(11.))
+                                .h(px(28.))
+                                .child("填入")
+                                .tooltip(|w, cx| {
+                                    Tooltip::new("只填入单曲 PP，确认模拟后才会加入方案")
+                                        .build(w, cx)
+                                })
+                                .on_click(cx.listener(|s, _, w, cx| s.fill_required_pp(w, cx)))
+                                .test_support(),
+                        ),
+                );
+            body = body.child(motion::enter("target-score", prompt, 4., 0));
+        } else if !capacity {
+            body = body.child(text("方案已满，移除一项后可继续。", 12., GOLD));
+        }
         panel()
             .w(px(width))
             .flex_shrink_0()
@@ -578,6 +633,7 @@ mod tests {
                     "planner-apply",
                     "planner-new",
                     "planner-fc",
+                    "planner-fill",
                 ] {
                     let tile = w.find(id);
                     let bounds = tile.bounds();
@@ -589,6 +645,13 @@ mod tests {
                         "{id} {width} {bounds:?}"
                     );
                 }
+                w.click("planner-fill", cx);
+                let active = view.read(cx).planner.as_ref().unwrap();
+                assert_eq!(active.plan.count(), 0);
+                assert_eq!(
+                    active.amount.read(cx).value().as_ref(),
+                    format!("{:.2}", active.required.unwrap())
+                );
                 w.click("planner-fc", cx);
                 let active = view.read(cx).planner.as_ref().unwrap();
                 assert_eq!(active.plan.rows[0].choice, Choice::Existing(1));
