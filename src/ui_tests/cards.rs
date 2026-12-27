@@ -1,0 +1,166 @@
+use super::*;
+use crate::{
+    performance::Analysis,
+    profile::{self, Play, Source},
+    scorecard::{Layout, Palette, Template},
+    studio::cards::Backdrop,
+};
+use gpui_kit::Entity;
+use std::time::{Duration, Instant};
+
+fn wait_render(cx: &mut TestAppContext, view: &Entity<Studio>) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        cx.run_until_parked();
+        if cx.update(|cx| {
+            let editor = view.read(cx).cards.as_ref().expect("编辑器");
+            assert!(editor.error.is_none(), "{:?}", editor.error);
+            editor.output.is_some()
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "渲染超时");
+        std::thread::sleep(Duration::from_millis(8));
+    }
+}
+
+#[gpui_kit::test]
+fn scorecard_editor_isolated_export_and_release(cx: &mut TestAppContext) {
+    // 编辑器和生产环境共用真实的单线程渲染队列，需要允许外部线程唤醒测试窗口。
+    cx.background_executor.allow_parking();
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let mut view = None;
+    let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
+        let content = cx.new(|cx| {
+            let mut lib = Library::default();
+            lib.settings.animations = false;
+            lib.settings.live = false;
+            lib.catalog.ignore_config = true;
+            let mut s = Studio::from_library(w, cx, Ok(lib), false);
+            s.tab = Tab::Profile;
+            s.library.settings.onboarded = true;
+            let mut overview = profile::compose("demo", Source::Local, None, &[]);
+            for (id, time, user_id) in [
+                (1, "2026-03-19T13:03:00Z", 7),
+                (2, "2026-03-19T13:05:00Z", 7),
+                (3, "2026-03-19T13:05:00Z", 8),
+                (4, "2026-03-23T13:05:00Z", 7),
+            ] {
+                let mut play = Play {
+                    id,
+                    user_id,
+                    rank: "A".into(),
+                    passed: true,
+                    accuracy: 0.95,
+                    pp: Some(161.),
+                    total_score: 790000,
+                    max_combo: 850,
+                    ended_at: time.into(),
+                    ..Default::default()
+                };
+                play.beatmap.id = 1;
+                play.beatmapset.title = format!("Demo {id}");
+                play.beatmap.version = "Extra".into();
+                play.statistics.great = 380;
+                play.statistics.miss = 1;
+                overview.plays.push(play);
+            }
+            s.dashboard.overview = Some(overview);
+            s.dashboard.selected = Some(0);
+            s.dashboard.analysis = Some(Analysis {
+                pp: 161.,
+                fc: 225.,
+                max_combo: 1000,
+                stars: 5.,
+                ..Default::default()
+            });
+            s
+        });
+        view = Some(content.clone());
+        Root::new(content, w, cx)
+    });
+    let view = view.unwrap();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("open-card", cx);
+        w.render_frame(cx);
+        for id in ["save-card", "copy-card", "card-anon", "leave-cards"] {
+            let e = w.find(id);
+            assert!(
+                e.visible() && e.bounds().right() <= px(930.) && e.bounds().bottom() <= px(600.),
+                "{id}"
+            );
+        }
+        let c = view.read(cx).cards.as_ref().unwrap();
+        assert_eq!(c.day_count(), 2);
+        assert_eq!(c.choices(), 2);
+        assert!(c.unavailable(Template::Best).is_some());
+        assert!(c.unavailable(Template::Fc).is_none());
+        w.click("card-anon", cx);
+        view.update(cx, |s, cx| {
+            // 模拟自动刷新和快速切换模板，过时任务的返回值不应重置编辑器。
+            s.dashboard.selected = Some(3);
+            for template in [
+                Template::Fc,
+                Template::Compare,
+                Template::Simple,
+                Template::Daily,
+            ] {
+                s.edit_card(
+                    |o| {
+                        o.backdrop = Backdrop::Gradient;
+                        o.palette = Palette::Aqua;
+                        o.layout = Layout::Mirrored;
+                        o.template = template;
+                    },
+                    cx,
+                );
+            }
+            s.save_card(cx);
+        });
+    })
+    .unwrap();
+    wait_render(cx, &view);
+    let (png, texture) = cx
+        .update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let bounds = w.find("card-preview").bounds();
+            assert!(bounds.left() > px(0.) && bounds.right() <= px(930.));
+            let editor = view.read(cx).cards.as_ref().unwrap();
+            assert_eq!(editor.play().id, 1);
+            assert!(editor.options.anonymous);
+            assert_eq!(editor.options.template, Template::Daily);
+            let result = editor.output.as_ref().unwrap();
+            let pair = (
+                std::sync::Arc::downgrade(&result.png),
+                std::sync::Arc::downgrade(&result.image),
+            );
+            w.click("copy-card", cx);
+            w.click("save-card", cx);
+            pair
+        })
+        .unwrap();
+    let file = temp.path().join("test");
+    cx.simulate_new_path_selection(|_| Some(file.clone()));
+    cx.run_until_parked();
+    let data = std::fs::read(file.with_extension("png")).unwrap();
+    assert_eq!(data, png.upgrade().unwrap().bytes);
+    let img = image::load_from_memory(&data).unwrap();
+    assert_eq!((img.width(), img.height()), (1600, 900));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("save-card", cx);
+        view.update(cx, |s, cx| s.navigate(Tab::Speed, cx));
+        w.render_frame(cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    let stale = temp.path().join("late.png");
+    cx.simulate_new_path_selection(|_| Some(stale.clone()));
+    cx.run_until_parked();
+    assert!(!stale.exists());
+    assert!(png.upgrade().is_none() && texture.upgrade().is_none());
+    cx.update_window(handle.into(), |_, w, _| w.remove_window())
+        .unwrap();
+}

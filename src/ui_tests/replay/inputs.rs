@@ -1,0 +1,391 @@
+//! 无音频双局操作图。通过拖放、候选切换和键盘跳转覆盖三种玩法。
+use super::*;
+use md5::{Digest, Md5};
+use std::{io::Write, sync::Arc};
+
+fn input_pair(root: &std::path::Path, mode: u8, columns: usize) -> [PathBuf; 3] {
+    let (objects, first, second) = match mode {
+        1 => (
+            "64,192,500,1,0\n64,192,800,1,2\n64,192,1100,1,0",
+            (
+                "0|0|0|0,500|0|0|1,40|0|0|0,260|0|0|1,40|0|0|0,260|0|0|4,400|0|0|0,",
+                r#"{"mods":[],"statistics":{"great":2,"miss":1}}"#,
+            ),
+            (
+                "0|0|0|0,500|0|0|2,40|0|0|0,260|0|0|8,40|0|0|0,260|0|0|4,400|0|0|0,",
+                r#"{"mods":[{"acronym":"DT"}],"statistics":{"great":2,"miss":1}}"#,
+            ),
+        ),
+        2 => (
+            "100,192,500,1,0\n250,192,1000,1,0\n100,192,1500,1,0\n250,192,1500,1,0",
+            (
+                "0|100|0|0,500|100|0|1,500|100|0|0,500|100|0|1,500|100|0|0,",
+                r#"{"mods":[],"statistics":{"great":2,"miss":2}}"#,
+            ),
+            (
+                "0|250|0|0,500|250|0|0,500|250|0|1,500|400|0|0,500|400|0|0,",
+                r#"{"mods":[],"statistics":{"great":1,"miss":3}}"#,
+            ),
+        ),
+        _ => (
+            "64,192,500,1,0\n192,192,500,1,0\n320,192,1000,1,0\n448,192,1500,1,0",
+            (
+                "0|0|0|0,500|1|0|0,20|0|0|0,480|4|0|0,20|0|0|0,480|8|0|0,500|0|0|0,",
+                r#"{"mods":[],"statistics":{"perfect":3,"miss":1}}"#,
+            ),
+            (
+                "250|0|0|0,250|4|0|0,20|0|0|0,980|1|0|0,",
+                r#"{"mods":[{"acronym":"WU"},{"acronym":"MR"}],"statistics":{"perfect":2,"miss":2}}"#,
+            ),
+        ),
+    };
+    let raw = format!(
+        "osu file format v14\n[General]\nMode:{mode}\n[Metadata]\nTitle:Four views\nArtist:Example\nVersion:Test\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,200,4,1,0,100,1,0\n[HitObjects]\n{objects}\n"
+    );
+    let raw = raw.replace("CircleSize:4", &format!("CircleSize:{columns}"));
+    let map = root.join(format!("{mode}.osz"));
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&map).unwrap());
+    zip.start_file("notes.osu", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(raw.as_bytes()).unwrap();
+    zip.finish().unwrap();
+    let hash = format!("{:x}", Md5::digest(raw.as_bytes()));
+    let save = |suffix: &str, (frames, extra): (&str, &str)| {
+        let frames = if columns == 20 {
+            frames.replace("|8|0|0,", "|524288|0|0,")
+        } else {
+            frames.to_owned()
+        };
+        let mut data = crate::replay::test_modded_frames(&hash, &frames, extra);
+        data[0] = mode;
+        let path = root.join(format!("{mode}-{suffix}.osr"));
+        std::fs::write(&path, data).unwrap();
+        path
+    };
+    [save("a", first), save("b", second), map]
+}
+
+#[gpui_kit::test]
+fn paired_lazer_inputs_sync_jump_loop_and_release(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.background_executor.allow_parking();
+    let temp = tempfile::tempdir().unwrap();
+    for (width, height) in [(930., 600.), (1420., 908.)] {
+        let (handle, view) = profile(cx, width, height);
+        for mode in [3, 1, 2] {
+            let [a, b, map] = input_pair(temp.path(), mode, 4);
+            drop_files(cx, handle, vec![a.clone(), b.clone(), map]);
+            wait_for_load(cx, &view);
+            cx.run_until_parked();
+            let (child, weak_data, weak_inputs) = cx
+                .update_window(handle.into(), |_, w, cx| {
+                    w.render_frame(cx);
+                    let child = view.read(cx).preview.playback().unwrap().clone();
+                    let v = child.read(cx);
+                    let c = v.comparison.as_ref().unwrap();
+                    let pair = c
+                        .lanes()
+                        .unwrap_or_else(|| panic!("mode {mode} {:?}", c.error));
+                    assert!(pair.comparable);
+                    assert!(pair.differences.len() >= 2);
+                    if mode == 3 {
+                        assert_eq!(pair.differences[0].lane, 0);
+                        assert_eq!(pair.differences[0].other_lane, 3);
+                    }
+                    let weak_data = Arc::downgrade(&pair.data);
+                    let weak_inputs = Arc::downgrade(&pair.inputs);
+                    let first = w.find("compare-input-a").bounds();
+                    let second = w.find("compare-input-b").bounds();
+                    assert_eq!(first.left(), second.left());
+                    assert_eq!(first.right(), second.right());
+                    assert!(second.top() > first.bottom() && first.size.height > px(95.));
+                    for id in [
+                        "replay-compare",
+                        "input-compare-stats",
+                        "compare-change",
+                        "compare-next",
+                        "compare-loop",
+                        "replay-clips",
+                    ] {
+                        let el = w.find(id);
+                        assert!(
+                            el.visible()
+                                && el.bounds().right() <= px(width)
+                                && el.bounds().bottom() <= px(height),
+                            "{mode} {id} {el:?}"
+                        );
+                    }
+                    assert!(!v.player.playing);
+                    w.click("compare-next", cx);
+                    assert_eq!(child.read(cx).player.position(), 500.);
+                    (child, weak_data, weak_inputs)
+                })
+                .unwrap();
+            cx.simulate_keystrokes(handle.into(), "k");
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                let v = child.read(cx);
+                let c = v.comparison.as_ref().unwrap();
+                assert_eq!(c.selected_at(v.player.position()), Some(1));
+                let acc = w.find("compare-accuracy");
+                assert!(acc.visible() && acc.bounds().right() <= px(width));
+                w.click("compare-loop", cx);
+                w.render_frame(cx);
+                assert!(child.read(cx).loop_clip().is_some());
+                w.click("compare-scope", cx);
+                assert!(child.read(cx).comparison.as_ref().unwrap().cumulative);
+                // 新片段应当自动显示自己的数据，即使上一段手动切换过「看累计」。
+                child.update(cx, |v, cx| {
+                    v.player.loop_start = Some(480.);
+                    v.player.loop_end = Some(720.);
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                let c = child.read(cx).comparison.as_ref().unwrap();
+                assert!(!c.cumulative);
+                let segment = c.input_segment().unwrap();
+                assert_eq!(segment.range, (480., 720.));
+                assert!(segment.stats.is_some());
+                w.click("compare-scope", cx);
+                w.render_frame(cx);
+                assert!(child.read(cx).comparison.as_ref().unwrap().cumulative);
+                child.update(cx, |v, cx| {
+                    v.player.clear_loop();
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                assert!(
+                    child
+                        .read(cx)
+                        .comparison
+                        .as_ref()
+                        .unwrap()
+                        .input_segment()
+                        .is_none()
+                );
+                assert!(w.try_find("compare-scope").is_none());
+                w.click("replay-play", cx);
+                w.click("compare-change", cx);
+                w.render_frame(cx);
+                w.render_frame(cx);
+                assert!(weak_data.upgrade().is_none());
+                assert!(weak_inputs.upgrade().is_none());
+                assert!(w.find("compare-file").visible());
+                assert!(w.try_find("race-files").is_none());
+            })
+            .unwrap();
+            cx.run_until_parked();
+            drop_files(cx, handle, vec![a]);
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let s = child.read(cx).comparison.as_ref().unwrap();
+                assert!(s.lanes().is_none() && s.error.is_some());
+            });
+            drop_files(cx, handle, vec![b]);
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                assert!(
+                    child
+                        .read(cx)
+                        .comparison
+                        .as_ref()
+                        .unwrap()
+                        .lanes()
+                        .is_some()
+                );
+                w.click("replay-compare", cx);
+                assert!(child.read(cx).comparison.is_none());
+                w.click("replay-back", cx);
+                w.render_frame(cx);
+            })
+            .unwrap();
+            let weak = child.downgrade();
+            drop(child);
+            cx.run_until_parked();
+            assert!(weak.upgrade().is_none());
+        }
+        cx.update_window(handle.into(), |_, w, _| w.remove_window())
+            .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn native_taiko_borderline_hits_keep_the_chart_and_hide_uncertain_scores(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = b"osu file format v14\n[General]\nMode:1\n[Metadata]\nTitle:Drum edges\nArtist:Test\nVersion:4\n[Difficulty]\nOverallDifficulty:7\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,500,1,0\n256,192,1000,1,8\n";
+    let mut bytes = crate::replay::test_modded_frames(
+        &format!("{:x}", Md5::digest(raw)),
+        "0|0|0|0,471|0|0|1,20|0|0|0,538|0|0|8,20|0|0|0,500|0|0|0,",
+        r#"{"client_version":"2025.424.0-lazer","mods":[{"acronym":"NF"}],"statistics":{"great":1,"ok":1}}"#,
+    );
+    bytes[0] = 1;
+    bytes[1..5].copy_from_slice(&30_000_016_i32.to_le_bytes());
+    let map = tmp.path().join("edge.osu");
+    let play = tmp.path().join("edge.osr");
+    std::fs::write(&map, raw).unwrap();
+    std::fs::write(&play, bytes).unwrap();
+    let (handle, view) = profile(cx, 930., 600.);
+    drop_files(cx, handle, vec![play, map]);
+    wait_for_load(cx, &view);
+    cx.update_window(handle.into(), |_, w, cx| {
+        let child = view.read(cx).preview.playback().unwrap().clone();
+        let player = &child.read(cx).player;
+        let input = player.replay.as_ref().unwrap().lanes.as_ref().unwrap();
+        assert!(input.reference.is_some() && !input.checked);
+        assert!(input.missed.is_empty() && input.score_at(1100.).is_none());
+        assert_eq!(&*input.borders, &[(471., 1), (1029., 3)]);
+        for ms in [471., 1029., 471.] {
+            w.render_frame(cx);
+            let button = w.find("input-border");
+            assert!(button.visible() && button.bounds().right() <= px(930.));
+            w.click("input-border", cx);
+            let p = &child.read(cx).player;
+            assert!(!p.playing);
+            assert_eq!(p.position(), ms);
+        }
+        w.click("replay-back", cx);
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn mania_rounded_releases_can_be_reviewed_without_claiming_exact_grades(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = b"osu file format v14\n[General]\nMode:3\n[Metadata]\nTitle:Release\nArtist:Test\nVersion:4\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n[HitObjects]\n192,192,500,128,0,1000:0:0:0:0:\n64,192,1200,128,0,1800:0:0:0:0:\n";
+    let map = tmp.path().join("tail.osu");
+    let play = tmp.path().join("tail.osr");
+    std::fs::write(&map, raw).unwrap();
+    std::fs::write(
+        &play,
+        crate::replay::test_mania_rounded_releases(&format!("{:x}", Md5::digest(raw))),
+    )
+    .unwrap();
+    let (handle, view) = profile(cx, 930., 600.);
+    drop_files(cx, handle, vec![play, map]);
+    wait_for_load(cx, &view);
+    cx.update_window(handle.into(), |_, w, cx| {
+        let child = view.read(cx).preview.playback().unwrap().clone();
+        for (at, combo) in [(975., 2), (1825., 4), (975., 2)] {
+            w.render_frame(cx);
+            let label = w.find("input-current-combo");
+            assert!(label.visible() && label.bounds().right() <= px(930.));
+            assert!(
+                w.try_find("input-progress").is_none() && w.try_find("input-accuracy").is_none()
+            );
+            assert!(w.try_find("input-early-release").is_none());
+            w.click("input-border", cx);
+            let player = &child.read(cx).player;
+            let input = player.replay.as_ref().unwrap().lanes.as_ref().unwrap();
+            assert!(!player.playing && !input.checked && input.score_at(at).is_none());
+            assert_eq!(player.position(), at);
+            assert_eq!(input.verified_combo(at), Some(combo));
+        }
+        w.click("replay-back", cx);
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn paired_mania_verified_regrabs_distinguish_segment_and_current_scores(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.background_executor.allow_parking();
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = b"osu file format v14\n[General]\nMode:3\n[Metadata]\nArtist:Fixture\nTitle:Check\nVersion:Check\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n64,192,1000,128,0,2000:0:0:0:0:\n192,192,1300,1,0\n192,192,1700,1,0\n64,192,2500,128,0,2500:0:0:0:0:\n";
+    let hash = format!("{:x}", Md5::digest(raw));
+    let map = tmp.path().join("holds.osu");
+    std::fs::write(&map, raw).unwrap();
+    let [a, b] = [100, 120].map(|delay| {
+        let path = tmp.path().join(format!("regrab-{delay}.osr"));
+        std::fs::write(&path, crate::replay::test_mania_regrab(&hash, delay)).unwrap();
+        path
+    });
+    let (handle, view) = profile(cx, 930., 600.);
+    drop_files(cx, handle, vec![a, b, map]);
+    wait_for_load(cx, &view);
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let child = view.read(cx).preview.playback().unwrap().clone();
+        let metrics = child.read(cx).comparison.as_ref().unwrap();
+        let pair = metrics
+            .lanes()
+            .unwrap_or_else(|| panic!("{:?}", metrics.error));
+        let v = &child.read(cx).player;
+        let input = v.replay.as_ref().unwrap().lanes.as_ref().unwrap();
+        assert_eq!(input.score_at(1100.), Some((0, 155963)));
+        assert_eq!(pair.inputs.score_at(1100.), Some((1, 155963)));
+        assert_eq!(
+            pair.range(input, 1100., 1120.).unwrap().map(|s| s.releases),
+            [Some(1), Some(0)]
+        );
+        assert_eq!(
+            pair.range(input, 1120., 1500.).unwrap().map(|s| s.releases),
+            [Some(0), Some(1)]
+        );
+        assert!(w.find("compare-live-score").visible());
+        assert!(w.find("compare-live-combo").visible());
+        assert!(w.find("compare-releases").visible());
+        child.update(cx, |v, cx| {
+            v.player.loop_start = Some(1000.);
+            v.player.loop_end = Some(1110.);
+            cx.notify();
+        });
+        w.render_frame(cx);
+        assert!(w.try_find("compare-live-score").is_none());
+        assert!(w.try_find("compare-live-combo").is_none());
+        assert!(w.find("compare-releases").visible());
+        assert!(w.find("compare-accuracy").visible());
+        w.click("compare-scope", cx);
+        w.render_frame(cx);
+        assert!(w.find("compare-live-score").visible());
+        w.click("replay-back", cx);
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn paired_lazer_twenty_keys_keep_all_numbers_legible(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.background_executor.allow_parking();
+    let temp = tempfile::tempdir().unwrap();
+    let files = input_pair(temp.path(), 3, 20);
+    // 覆盖最小窗和切到常规布局的临界高度。
+    for height in [600., 725., 908.] {
+        let (handle, view) = profile(cx, 930., height);
+        drop_files(cx, handle, files.to_vec());
+        wait_for_load(cx, &view);
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            for (id, chart) in [
+                ("lane-num-a", "compare-input-a"),
+                ("lane-num-b", "compare-input-b"),
+            ] {
+                let area = w.find(chart).bounds();
+                let mut prior = Vec::new();
+                for i in 0..20usize {
+                    let number = w.find((id, i));
+                    let b = number.bounds();
+                    assert!(number.visible() && b.left() >= px(0.) && b.right() < area.left());
+                    for prev in &prior {
+                        assert!(
+                            !b.intersects(prev),
+                            "{id} key {i} at {height}: {prev:?} {b:?}"
+                        );
+                    }
+                    prior.push(b);
+                }
+            }
+            w.click("replay-back", cx);
+            w.remove_window();
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+}

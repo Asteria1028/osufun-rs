@@ -5,6 +5,8 @@ use crate::{
     studio::{Section, Studio, Tab},
 };
 use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
+mod cards;
+mod practice;
 mod replay;
 
 fn assert_round_hover(window: &gpui_kit::Window, id: &'static str) {
@@ -245,6 +247,33 @@ fn player_layout_search_and_samples(cx: &mut TestAppContext) {
             assert_eq!(view.read(cx).music.animated, width > 1300.);
             assert!(view.read(cx).music.words.local());
             window.click("lyric-file", cx);
+        })
+        .unwrap();
+        let mono = temp.path().join("original.lrc");
+        std::fs::write(&mono, "[00:01]A\n[00:08]B\n[00:12]C").unwrap();
+        cx.simulate_path_prompt_response(move |_| Some(vec![mono]));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("lyric-translation-file").visible());
+            assert!(w.try_find("toggle-lyric-translation").is_none());
+            w.click("lyric-earlier", cx);
+            w.click("lyric-translation-file", cx);
+        })
+        .unwrap();
+        let translated = temp.path().join("second.LRC");
+        std::fs::write(&translated, "[00:01.02]甲\n[00:08.035]乙\n[00:11.98]丙").unwrap();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(move |_| Some(vec![translated]));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("lyric-translation-file").is_none());
+            assert!(w.find("toggle-lyric-translation").visible());
+            assert_eq!(view.read(cx).music.words.offset, 500);
+            w.click(("lyric-translation", 1usize), cx);
+            assert!((view.read(cx).music.position.as_secs_f32() - 7.5).abs() < 0.001);
+            w.click("lyric-file", cx);
         })
         .unwrap();
         let txt = temp.path().join("long.txt");
@@ -523,13 +552,21 @@ fn playback_owns_controls_and_releases_the_child_on_close(cx: &mut TestAppContex
             assert!(bar.visible() && bar.bounds().size.width > px(100.));
             w.click("timeline", cx);
             let p = &child.read(cx).player;
-            assert!((p.position / p.media.chart.duration - 0.5).abs() < 0.02);
+            assert!((p.position() / p.media.chart.duration - 0.5).abs() < 0.02);
             w.click("mute", cx);
             assert!(!child.read(cx).player.muted);
             w.click("restart", cx);
             assert!(child.read(cx).player.playing);
             w.click("play", cx);
             assert!(!child.read(cx).player.playing);
+            let before = child.read(cx).player.position();
+            assert_eq!(child.read(cx).player.dance(), Some(false));
+            for expected in [true, false] {
+                w.click("preview-dance", cx);
+                assert_eq!(child.read(cx).player.dance(), Some(expected));
+                assert_eq!(child.read(cx).player.position(), before);
+                assert!(!child.read(cx).player.playing);
+            }
             let weak = child.downgrade();
             w.click("back", cx);
             w.render_frame(cx);
@@ -541,6 +578,116 @@ fn playback_owns_controls_and_releases_the_child_on_close(cx: &mut TestAppContex
     assert!(child.upgrade().is_none());
     cx.update_window(handle.into(), |_, w, _| w.remove_window())
         .unwrap();
+}
+
+#[gpui_kit::test]
+fn preview_da_adjustments_at_minimum_width(cx: &mut TestAppContext) {
+    use crate::preview::{Mods, Parameter};
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, view) = preview_window(cx, &temp, false);
+    let settle = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(250));
+        cx.run_until_parked();
+    };
+    let first = cx
+        .update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("HR", cx);
+            window.render_frame(cx);
+            window.click("DA", cx);
+            window.render_frame(cx);
+            // 合成接口没有难度参数，而原谱含 CS 4、AR 9。连续微调从原谱值开始。
+            for _ in 0..7 {
+                window.click("da-plus-one", cx);
+            }
+            window.render_frame(cx);
+            window.click("da-ar", cx);
+            window.render_frame(cx);
+            for _ in 0..19 {
+                window.click("da-minus-one", cx);
+            }
+            window.render_frame(cx);
+            let mods = view.read(cx).preview.mods();
+            assert!(mods.active("DA") && !mods.hard && !mods.easy);
+            assert_eq!(mods.da.get(Parameter::Cs), Some(11.));
+            assert_eq!(mods.da.get(Parameter::Ar), Some(-10.));
+            assert_eq!(
+                view.read(cx)
+                    .preview
+                    .playback()
+                    .unwrap()
+                    .read(cx)
+                    .player
+                    .mods,
+                mods
+            );
+            // 930 × 600 时参数条、至少一行难度、下载入口都能完整显示。
+            let panel = window.find("da-controls").bounds();
+            let diffs = window.find("diff-list").bounds();
+            let download = window.find("preview-download").bounds();
+            assert!(panel.bottom() <= diffs.top() && diffs.size.height >= px(43.));
+            assert!(diffs.bottom() <= download.top() && download.bottom() <= px(600.));
+            for id in [
+                "da-cs",
+                "da-ar",
+                "da-od",
+                "da-hp",
+                "da-minus-one",
+                "da-minus",
+                "da-plus",
+                "da-plus-one",
+                "da-reset",
+            ] {
+                let button = window.find(id);
+                assert!(
+                    button.visible() && button.bounds().right() <= px(930.),
+                    "{id}"
+                );
+            }
+            mods
+        })
+        .unwrap();
+    settle(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let ratings = view.read(cx).preview.ratings(first).unwrap();
+        let standard = ratings[0].unwrap();
+        assert!((standard.value - standard.base).abs() > 0.01);
+        assert!(
+            ratings[1..]
+                .iter()
+                .all(|v| v.is_some_and(|s| s.base == s.value))
+        );
+        window.click("da-reset", cx);
+        window.render_frame(cx);
+        let partial = view.read(cx).preview.mods();
+        assert_eq!(partial.da.get(Parameter::Ar), None);
+        assert_eq!(partial.da.get(Parameter::Cs), Some(11.));
+        window.click("da-od", cx);
+        window.render_frame(cx);
+        window.click("da-plus", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).preview.mods().da.get(Parameter::Od),
+            Some(8.1)
+        );
+    })
+    .unwrap();
+    settle(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let p = &view.read(cx).preview;
+        assert!(p.ratings(first).is_none());
+        assert!(p.ratings(p.mods()).is_some() && p.ratings(Mods::default()).is_some());
+        window.click("reset-mods", cx);
+        let p = &view.read(cx).preview;
+        assert_eq!(p.mods(), Mods::default());
+        assert!(p.da_edit.is_none());
+        window.remove_window();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
