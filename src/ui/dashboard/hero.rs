@@ -175,8 +175,8 @@ impl Studio {
                         .rounded(px(15.))
                         .bg(linear_gradient(
                             45.,
-                            linear_color_stop(rgba((tint << 8) | 0x05), 0.),
-                            linear_color_stop(rgba((tint << 8) | 0x6a), 1.),
+                            linear_color_stop(rgb(tint).opacity(0.02), 0.),
+                            linear_color_stop(rgb(tint).opacity(0.416), 1.),
                         )),
                 ),
             })

@@ -96,8 +96,8 @@ pub(super) fn line_plot<T: Copy + Into<Option<f32>> + 'static>(
                             path,
                             linear_gradient(
                                 180.,
-                                linear_color_stop(rgba((hex << 8) | 0x52), 0.),
-                                linear_color_stop(rgba((hex << 8) | 0x06), 1.),
+                                linear_color_stop(rgb(hex).opacity(0.32), 0.),
+                                linear_color_stop(rgb(hex).opacity(0.024), 1.),
                             ),
                         )
                     }

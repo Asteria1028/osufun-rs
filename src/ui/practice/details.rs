@@ -122,8 +122,8 @@ impl Studio {
                 None => el.child(div().absolute().inset_0().rounded_t(px(14.)).bg(
                     linear_gradient(
                         116.,
-                        linear_color_stop(rgba((tint << 8) | 0x25), 0.),
-                        linear_color_stop(rgba(0x25273a00), 1.),
+                        linear_color_stop(rgb(tint).opacity(0.145), 0.),
+                        linear_color_stop(rgb(CARD).opacity(0.), 1.),
                     ),
                 )),
             })

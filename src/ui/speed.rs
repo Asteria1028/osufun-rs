@@ -120,11 +120,11 @@ impl Studio {
             .justify_center()
             .rounded(px(11.))
             .border_1()
-            .border_color(rgba((color << 8) | 0x88))
+            .border_color(rgb(color).opacity(0.53))
             .bg(if on {
                 rgb(color)
             } else {
-                rgba((color << 8) | 0x1d)
+                rgb(color).opacity(0.11)
             })
             .child(strong(
                 if binding { "…".into() } else { key },
@@ -142,7 +142,7 @@ impl Studio {
             .border_1()
             .border_color(if on { rgb(color) } else { rgb(LINE) })
             .bg(if on {
-                rgba((color << 8) | 0x2a)
+                rgb(color).opacity(0.16)
             } else {
                 rgba(0x12131f87)
             })
@@ -296,8 +296,8 @@ impl Studio {
             .justify_between()
             .bg(linear_gradient(
                 128.,
-                linear_color_stop(rgb(0x331f36), 0.),
-                linear_color_stop(rgb(0x1a2032), 0.86),
+                linear_color_stop(rgb(PANEL).blend(rgb(SOFT).opacity(0.69)), 0.),
+                linear_color_stop(rgb(PANEL).blend(rgb(BLUE).opacity(0.06)), 0.86),
             ))
             .child(
                 row()

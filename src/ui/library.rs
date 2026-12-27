@@ -402,9 +402,16 @@ impl Studio {
             } else {
                 CARD
             }))
-            .bg(rgb(if selected { 0x2e202e } else { CARD }))
+            .bg(if selected {
+                rgb(CARD).blend(rgb(SOFT).opacity(0.65))
+            } else {
+                rgb(CARD)
+            })
             .when(!selected, |b| {
-                b.hover(|h| h.bg(rgb(0x282a38)).border_color(rgb(0x5f526c)))
+                b.hover(|h| {
+                    h.bg(rgb(RAISED))
+                        .border_color(rgb(LINE).blend(rgb(ACCENT).opacity(0.25)))
+                })
             })
             .child(art)
             .child(info)

@@ -24,11 +24,11 @@ impl Studio {
             .gap(px(if compact { 9. } else { 13. }))
             .bg(linear_gradient(
                 135.,
-                linear_color_stop(rgb(0x44243f), 0.),
-                linear_color_stop(rgb(0x20213a), 1.),
+                linear_color_stop(rgb(SOFT), 0.),
+                linear_color_stop(rgb(CARD).blend(rgb(LILAC).opacity(0.06)), 1.),
             ))
             .border_1()
-            .border_color(rgb(0x553550))
+            .border_color(rgb(LINE).blend(rgb(PINK).opacity(0.2)))
             .rounded(px(16.))
             .child(
                 row()
@@ -215,7 +215,7 @@ impl Studio {
                 .border_1()
                 .border_color(rgb(if selected { PINK } else { LINE }))
                 .bg(rgb(PANEL))
-                .child(motion::selection(selected, 0x332131))
+                .child(motion::selection(selected, SOFT))
                 .when(!selected, |b| b.hover(|h| h.bg(rgb(CARD))))
                 .child(
                     row()

@@ -358,7 +358,7 @@ impl Studio {
                 .flex_shrink_0()
                 .border_1()
                 .border_color(if on {
-                    rgba(0xff669962)
+                    rgb(PINK).opacity(0.38)
                 } else {
                     transparent_black().into()
                 })
