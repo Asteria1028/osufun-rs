@@ -160,20 +160,22 @@ impl Studio {
                             .child(
                                 text(
                                     if configured {
-                                        "已配置 API v2，按上架日期扫描始终使用官方记录。"
+                                        "已配置官网凭据。按日期补图使用官方上架记录。"
                                     } else {
-                                        "官方搜索和详情需要 API v2 凭据，未配置时使用 Sayobot。"
+                                        "当前使用 Sayobot。连接官网后可用官方搜索和谱面详情。"
                                     },
                                     12.,
-                                    if configured { MUTED } else { GOLD },
+                                    MUTED,
                                 )
                                 .flex_1(),
                             )
                             .child(
-                                action("network-account", I::KeyRound, "账号与数据", false)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.settings_page(Section::Account, cx)
-                                    })),
+                                action("network-account", I::KeyRound, "官网连接", false)
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        w.focus(&s.focus, cx);
+                                        s.official_settings_page(cx)
+                                    }))
+                                    .test_support(),
                             ),
                     )
                     .child(setting(

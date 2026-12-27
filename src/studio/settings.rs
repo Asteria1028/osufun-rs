@@ -311,6 +311,12 @@ impl Studio {
         self.save(cx);
         self.navigate(Tab::PAGES[start], cx)
     }
+    /// 从需要官网权限的操作跳转时直接展示连接表单。正常打开账号页仍从玩家选择开始。
+    pub(crate) fn official_settings_page(&mut self, cx: &mut Context<Self>) {
+        self.settings_page(Section::Account, cx);
+        self.hub.scroll.scroll_to_bottom();
+    }
+
     pub fn settings_page(&mut self, section: Section, cx: &mut Context<Self>) {
         if section == Section::Account {
             self.library.catalog.inspect_config();

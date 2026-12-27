@@ -278,11 +278,11 @@ impl Studio {
                     .child(
                         text(
                             if configured {
-                                "osu! API v2 · 已关联配置"
+                                "官网连接 · 已配置"
                             } else if options.config_error.is_some() {
-                                "更新 API v2 凭据"
+                                "检查官网连接设置"
                             } else {
-                                "前往设置配置 API v2"
+                                "按日期补图需先连接官网"
                             },
                             12.5,
                             INK,
@@ -290,12 +290,13 @@ impl Studio {
                         .flex_1()
                         .truncate(),
                     )
-                    .child(icon(I::FolderOpen, 15., MUTED))
-                    .tooltip(|w, cx| Tooltip::new("在账号与数据中管理 OAuth 凭据").build(w, cx))
+                    .child(icon(I::ChevronRight, 15., MUTED))
+                    .tooltip(|w, cx| Tooltip::new("在设置中管理 osu! 官网连接").build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus, cx);
-                        s.settings_page(crate::studio::Section::Account, cx)
-                    })),
+                        s.official_settings_page(cx)
+                    }))
+                    .test_support(),
             );
         if let Some(label) = self.bulk.checkpoint.clone() {
             form = form.child(

@@ -60,12 +60,12 @@ impl Studio {
             ),
             (
                 I::KeyRound,
-                "API v2",
+                "官网连接",
                 api,
                 if api {
-                    "已配置 · 可测试".into()
+                    "已配置".into()
                 } else {
-                    "未配置 · 仅按日期补图需要".into()
+                    "可选 · 尚未配置".into()
                 },
             ),
         ];

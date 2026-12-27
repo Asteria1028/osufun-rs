@@ -327,8 +327,7 @@ impl Studio {
         }
         self.library.catalog.inspect_config();
         if !self.library.catalog.configured() {
-            self.settings_page(Section::Account, cx);
-            self.message("按上架日期需要 osu! API v2 凭据，请在下方配置", cx);
+            self.official_settings_page(cx);
             return;
         }
         if self.bulk.editing_directory {

@@ -39,6 +39,22 @@ fn settings_long_copy_keeps_actions_inside_the_window(cx: &mut TestAppContext) {
             view.read(cx).hub.scroll.scroll_to_bottom();
             w.render_frame(cx);
             inside(w, "copy-diag");
+            w.click(("category", Section::Network as usize), cx);
+            w.click("network-account", cx);
+            w.render_frame(cx);
+            inside(w, "api-save");
+            inside(w, "api-create");
+            w.click(("category", Section::Account as usize), cx);
+            w.click("jump-official", cx);
+            w.render_frame(cx);
+            inside(w, "api-save");
+            view.update(cx, |s, cx| s.navigate(Tab::Downloads, cx));
+            w.render_frame(cx);
+            w.click("config-path", cx);
+            w.render_frame(cx);
+            inside(w, "api-save");
+            assert_eq!(view.read(cx).hub.section, Section::Account);
+            assert!(view.read(cx).hub.back == Tab::Downloads);
             w.remove_window();
         })
         .unwrap();

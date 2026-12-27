@@ -11,8 +11,7 @@ mod tests;
 use super::*;
 use crate::{
     cache::{self, Clean, Kind},
-    preferences::{Engine, KEY_LABELS, NAV_KEYS, Scrolling},
-    profile::Source,
+    preferences::{KEY_LABELS, NAV_KEYS, Scrolling},
     studio::{Binding, Confirm, Section},
 };
 use gpui_kit::component::switch::Switch;
@@ -128,7 +127,8 @@ fn chip(label: impl Into<SharedString>, color: u32) -> Div {
         .rounded(px(8.))
         .bg(rgb(CARD))
         .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
-        .child(text(label, 12., color))
+        .min_w_0()
+        .child(text(label, 12., color).min_w_0().truncate())
 }
 fn path_picker(exe: bool, path: Option<&std::path::Path>, cx: &mut Context<Studio>) -> Div {
     let title = if exe {
@@ -259,6 +259,17 @@ impl Studio {
                 |r| r.child(chip("批量检查中", GOLD)),
             )
             .child(space())
+            .when(active == Section::Account, |r| {
+                r.child(
+                    action("jump-official", I::KeyRound, "官网连接", false)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            w.focus(&s.focus, cx);
+                            s.hub.scroll.scroll_to_bottom();
+                            cx.notify();
+                        }))
+                        .test_support(),
+                )
+            })
             .when(active != Section::About, |r| {
                 r.child(
                     action("reset-section", I::RotateCcw, "恢复本页默认", false)
@@ -365,7 +376,7 @@ impl Studio {
                 if self.library.catalog.vault {
                     (
                         "清除 API v2 凭据？".into(),
-                        "将从 系统凭据管理器中移除本工具保存的 OAuth 凭据。按日期补图需要重新配置。"
+                        "将移除保存在系统中的官网凭据。按日期补图和查询官网数据需要重新配置。"
                             .into(),
                         "移除凭据",
                     )
