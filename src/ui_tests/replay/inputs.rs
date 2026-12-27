@@ -466,3 +466,123 @@ fn paired_lazer_twenty_keys_keep_all_numbers_legible(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
 }
+
+#[gpui_kit::test]
+fn other_ruleset_inputs_seek_and_do_not_open_unverified_judgements(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, view) = profile(cx, 930., 600.);
+    for (mode, checked) in [
+        (3, true),
+        (3, false),
+        (1, false),
+        (1, true),
+        (2, false),
+        (2, true),
+    ] {
+        let file = temp.path().join(format!("{mode}.osz"));
+        let map = format!(
+            "osu file format v14\n[General]\nMode:{mode}\n[Metadata]\nTitle:Inputs\nArtist:Unit\nVersion:Test\n[Difficulty]\nCircleSize:4\nOverallDifficulty:6\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n64,192,500,1,0\n192,192,800,1,0\n320,192,1100,1,0\n448,192,1400,1,0\n"
+        );
+        let hash = format!("{:x}", Md5::digest(map.as_bytes()));
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        archive
+            .start_file("input.osu", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(map.as_bytes()).unwrap();
+        archive.finish().unwrap();
+        let path = temp.path().join("input.osr");
+        let data = crate::replay::test_input_osr(&hash, mode, checked);
+        assert!(crate::replay::Replay::parse(&data).is_err());
+        std::fs::write(&path, data).unwrap();
+        drop_files(cx, handle, vec![file, path]);
+        wait_for_load(cx, &view);
+        let weak = cx
+            .update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                let child = view.read(cx).preview.playback().unwrap().clone();
+                let p = &child.read(cx).player;
+                let track = p.replay.as_ref().unwrap();
+                let input = track.lanes.as_ref().unwrap();
+                assert!(p.media.chart.notes.is_empty() && p.media.background.is_none());
+                assert_eq!(p.media.chart.mode, mode);
+                let weak = std::sync::Arc::downgrade(input);
+                assert_eq!(input.checked, checked);
+                assert_eq!(input.total, if mode == 2 { 2 } else { 4 });
+                assert!(input.lanes[0].at(515., -485.).0);
+                assert!(!input.lanes[0].at(750., -250.).0);
+                assert!(!child.read(cx).input_progress);
+                if checked {
+                    let counts_at = |ms| {
+                        let (counts, total) = input.progress(ms).unwrap();
+                        assert_eq!(total, 4);
+                        counts.iter().sum::<u32>()
+                    };
+                    assert_eq!(counts_at(499.), 0);
+                    assert_eq!(counts_at(500.), 1);
+                    assert_eq!(counts_at(2000.), 4);
+                    assert_eq!(counts_at(800.), 2);
+                    assert!(input.progress(f32::NAN).is_none());
+                } else {
+                    assert!(input.progress(1200.).is_none());
+                }
+                for id in [
+                    "input-history",
+                    "replay-timeline",
+                    "replay-play",
+                    "replay-back",
+                ] {
+                    let el = w.find(id);
+                    assert!(
+                        el.visible()
+                            && el.bounds().right() <= px(930.)
+                            && el.bounds().bottom() <= px(600.),
+                        "{id}"
+                    );
+                }
+                w.click("replay-play", cx);
+                if checked {
+                    w.click("input-progress", cx);
+                    w.render_frame(cx);
+                    assert!(child.read(cx).input_progress);
+                    assert!(w.find("input-progress").visible());
+                }
+                w.click("replay-timeline", cx);
+                assert!((child.read(cx).player.position() - 1000.).abs() < 25.);
+                w.render_frame(cx);
+                if checked {
+                    let acc = w.find("input-accuracy");
+                    assert!(
+                        acc.visible()
+                            && acc.bounds().right() <= w.find("input-progress").bounds().left()
+                    );
+                } else {
+                    assert!(w.try_find("input-accuracy").is_none());
+                }
+                w.click("replay-clips", cx);
+                w.click("clip-save", cx);
+                assert_eq!(child.read(cx).clips.as_ref().unwrap().entries().len(), 1);
+                w.click(("clip-play", 0usize), cx);
+                assert!(child.read(cx).player.playing);
+                assert!(child.read(cx).loop_clip().is_some());
+                w.click("replay-play", cx);
+                w.click("replay-loop-clear", cx);
+                if checked {
+                    assert!(child.read(cx).input_progress);
+                    w.click("input-progress", cx);
+                    assert!(!child.read(cx).input_progress);
+                }
+                w.click(("replay-speed", 1usize), cx);
+                assert_eq!(child.read(cx).player.watch_rate, 0.5);
+                w.click("replay-back", cx);
+                w.render_frame(cx);
+                w.render_frame(cx);
+                weak
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(weak.upgrade().is_none());
+    }
+    cx.update_window(handle.into(), |_, w, _| w.remove_window())
+        .unwrap();
+}
