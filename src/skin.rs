@@ -118,6 +118,30 @@ pub(crate) enum Typeface {
     Combo,
 }
 
+/// lazer 的 LegacyMainCirclePiece 先按底图选整套资源。皮肤常用一张透明的
+/// sliderendcircle 隐藏尾圈，这时缺少同名 overlay 就应留空。
+#[derive(Clone, Copy)]
+pub(crate) enum CirclePart {
+    Hit,
+    Head,
+    Tail,
+}
+
+impl CirclePart {
+    pub fn layers(self, skin: Option<&Skin>) -> (&'static str, &'static str) {
+        let pair = match self {
+            Self::Hit => return ("hitcircle", "hitcircleoverlay"),
+            Self::Head => ("sliderstartcircle", "sliderstartcircleoverlay"),
+            Self::Tail => ("sliderendcircle", "sliderendcircleoverlay"),
+        };
+        if skin.is_some_and(|s| s.images.contains_key(pair.0)) {
+            pair
+        } else {
+            ("hitcircle", "hitcircleoverlay")
+        }
+    }
+}
+
 impl Digits {
     pub fn glyph(&self, c: char) -> Option<&Sprite> {
         self.glyphs.get(&c)

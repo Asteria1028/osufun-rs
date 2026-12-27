@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn slider_uses_cover_only_from_the_selected_base_layer() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let cancel = AtomicBool::new(false);
+    for name in ["hitcircle", "hitcircleoverlay", "sliderstartcircleoverlay"] {
+        std::fs::write(root.join(format!("{name}.png")), png(16, 16)).unwrap();
+    }
+    image::RgbaImage::new(400, 400)
+        .save(root.join("sliderendcircle@2x.png"))
+        .unwrap();
+    let skin = Skin::load(root, &cancel).unwrap();
+    let (base, cover) = CirclePart::Tail.layers(Some(&skin));
+    let tail = skin.frame(base, 0.).unwrap();
+    assert_eq!((tail.width, tail.height), (200., 200.));
+    assert_eq!(tail.image.as_bytes(0).unwrap(), &[0, 0, 0, 0]);
+    assert!(skin.frame(cover, 0.).is_none());
+    assert_eq!(
+        CirclePart::Head.layers(Some(&skin)),
+        ("hitcircle", "hitcircleoverlay")
+    );
+    assert_eq!(
+        CirclePart::Tail.layers(None),
+        ("hitcircle", "hitcircleoverlay")
+    );
+    std::fs::write(root.join("sliderendcircleoverlay.png"), png(24, 24)).unwrap();
+    let skin = Skin::load(root, &cancel).unwrap();
+    let (_, cover) = CirclePart::Tail.layers(Some(&skin));
+    assert_eq!(skin.frame(cover, 0.).unwrap().width, 24.);
+}
+
+#[test]
 fn refuses_paths_outside_skin() {
     for name in [
         "C:\\outside.png",

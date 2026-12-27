@@ -59,6 +59,10 @@ pub(super) fn decode_skin(bytes: &[u8], budget: usize) -> Result<(Arc<RenderImag
     let (pixels, w, h) = read_pixels(bytes, 8 * 1024 * 1024)?;
     let limit = budget / 4;
     ensure!(limit > 0, "贴图预算不足");
+    // 完全透明的占位资源仍算存在，保留其布局尺寸，像素压成可直接跳过的单点。
+    if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+        return Ok((render_image(RgbaImage::new(1, 1)), w, h));
+    }
     let pixels = if (w * h) as usize <= limit {
         pixels
     } else {

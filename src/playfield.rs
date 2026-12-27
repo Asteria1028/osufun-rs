@@ -6,7 +6,7 @@ use crate::preview::{
     recording::judgement::{Event, Grade, Judgements, Part},
 };
 use crate::replay::Replay;
-use crate::skin::{Skin, Typeface, sprite::SpriteStyle};
+use crate::skin::{CirclePart, Skin, Typeface, sprite::SpriteStyle};
 use gpui_kit::*;
 use std::sync::Arc;
 
@@ -413,16 +413,20 @@ impl Painter<'_> {
             }
             let radius = r * (1. + after / 300.);
             let scale = radius / 64.;
-            let base = n.path.is_empty()
-                || !self.sprite("sliderstartcircle", pos, age, scale, tint(hex, a));
-            if base && !self.sprite("hitcircle", pos, age, scale, tint(hex, a)) {
+            let piece = if n.path.is_empty() {
+                CirclePart::Hit
+            } else {
+                CirclePart::Head
+            };
+            let (base, overlay) = piece.layers(self.skin);
+            if !self.sprite(base, pos, age, scale, tint(hex, a)) {
                 self.dot(pos, radius + 3., 0x080b17, 0.4 * a);
                 self.circle(pos, radius, color(hex, 0.88 * a), 3., color(WHITE, a));
                 self.ring(pos, radius * 0.80, 1., WHITE, a * 0.28);
             }
             let above = self.skin.is_none_or(|s| s.settings.overlay_above);
             if !above {
-                self.overlay(n, pos, age, scale, a);
+                self.sprite(overlay, pos, age, scale, tint(WHITE, a));
             }
             let digit_radius = if self.skin.is_some_and(|s| s.settings.legacy) {
                 radius
@@ -434,7 +438,7 @@ impl Painter<'_> {
                 self.label(pos, text, r * 0.91, a);
             }
             if above {
-                self.overlay(n, pos, age, scale, a);
+                self.sprite(overlay, pos, age, scale, tint(WHITE, a));
             }
         }
         if let Some(rec) = self.recording {
@@ -550,14 +554,6 @@ impl Painter<'_> {
         self.dot(cursor, 3.2, WHITE, 1.);
     }
 
-    fn overlay(&mut self, n: &Note, pos: P, age: f32, scale: f32, a: f32) {
-        if n.path.is_empty()
-            || !self.sprite("sliderstartcircleoverlay", pos, age, scale, tint(WHITE, a))
-        {
-            self.sprite("hitcircleoverlay", pos, age, scale, tint(WHITE, a));
-        }
-    }
-
     fn combo_milestone(&mut self, skin: &Skin, judgements: &Judgements) {
         let end = judgements.events.partition_point(|e| e.ms <= self.ms);
         for event in judgements.events[..end].iter().rev().take(96) {
@@ -648,14 +644,11 @@ impl Painter<'_> {
         let tail = n.path.last().unwrap().flip(self.mods);
         let target = if reversed { head } else { tail };
         let scale = r / 64.;
-        if !self.sprite("sliderendcircle", target, age, scale, tint(hex, a))
-            && !self.sprite("hitcircle", target, age, scale, tint(hex, a))
-        {
+        let (base, overlay) = CirclePart::Tail.layers(self.skin);
+        if !self.sprite(base, target, age, scale, tint(hex, a)) {
             self.ring(target, r * 0.72, 1.6, hex, a * 0.8);
         }
-        if !self.sprite("sliderendcircleoverlay", target, age, scale, tint(WHITE, a)) {
-            self.sprite("hitcircleoverlay", target, age, scale, tint(WHITE, a));
-        }
+        self.sprite(overlay, target, age, scale, tint(WHITE, a));
         if span < n.spans - 1 {
             let edge = if reversed {
                 1

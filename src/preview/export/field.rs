@@ -6,7 +6,7 @@ use crate::{
         Mods, Note, Point2 as P,
         recording::judgement::{Grade, Part},
     },
-    skin::{Skin, Sprite, Typeface},
+    skin::{CirclePart, Skin, Sprite, Typeface},
 };
 use resvg::tiny_skia::{
     FilterQuality, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
@@ -762,8 +762,13 @@ impl Draw<'_> {
             }
             let radius = r * (1. + after / 300.);
             let scale = radius / 64.;
-            let use_circle = !slider || !self.sprite("sliderstartcircle", pos, age, scale, ink);
-            if use_circle && !self.sprite("hitcircle", pos, age, scale, ink) {
+            let piece = if slider {
+                CirclePart::Head
+            } else {
+                CirclePart::Hit
+            };
+            let (base, cover) = piece.layers(self.skin);
+            if !self.sprite(base, pos, age, scale, ink) {
                 self.circle(pos, radius + 3., 0., DARK, 0.4 * a);
                 self.circle(pos, radius, 0., hex, 0.88 * a);
                 self.circle(pos, radius, 3., WHITE, a);
@@ -771,9 +776,7 @@ impl Draw<'_> {
             }
             let overlay = |draw: &mut Self| {
                 let ink = Ink::new(WHITE, a);
-                if !slider || !draw.sprite("sliderstartcircleoverlay", pos, age, scale, ink) {
-                    draw.sprite("hitcircleoverlay", pos, age, scale, ink);
-                }
+                draw.sprite(cover, pos, age, scale, ink);
             };
             let above = self.skin.is_none_or(|s| s.settings.overlay_above);
             if !above {
@@ -849,26 +852,11 @@ impl Draw<'_> {
         }
         .flip(mods);
         let scale = r / 64.;
-        if !self.sprite("sliderendcircle", end, age, scale, Ink::new(hex, opacity))
-            && !self.sprite("hitcircle", end, age, scale, Ink::new(hex, opacity))
-        {
+        let (base, cover) = CirclePart::Tail.layers(self.skin);
+        if !self.sprite(base, end, age, scale, Ink::new(hex, opacity)) {
             self.circle(end, r * 0.72, 1.7, hex, opacity * 0.85);
         }
-        if !self.sprite(
-            "sliderendcircleoverlay",
-            end,
-            age,
-            scale,
-            Ink::new(WHITE, opacity),
-        ) {
-            self.sprite(
-                "hitcircleoverlay",
-                end,
-                age,
-                scale,
-                Ink::new(WHITE, opacity),
-            );
-        }
+        self.sprite(cover, end, age, scale, Ink::new(WHITE, opacity));
         if span < n.spans - 1 && n.path.len() > 1 {
             let edge = if reverse { 1 } else { n.path.len() - 2 };
             let p = n.path[edge].flip(mods);
