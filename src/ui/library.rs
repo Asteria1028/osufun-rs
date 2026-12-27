@@ -155,9 +155,9 @@ impl Studio {
     fn selection_bar(&self, cx: &mut Context<Self>) -> Div {
         let favorites = self.tab == Tab::Favorites;
         let maps = self.maps();
-        let all = !maps.is_empty()
-            && self.selection.len() >= maps.len()
-            && maps.iter().all(|m| self.selection.contains_key(&m.sid));
+        let here = self.selected_in_list();
+        let all = !maps.is_empty() && here == maps.len();
+        let elsewhere = self.selection.len() - here;
         let group = if favorites {
             api::PAGE_SIZE
         } else {
@@ -181,14 +181,14 @@ impl Studio {
             .on_click(cx.listener(move |s, _, _, cx| s.toggle_loaded(all, cx)))
             .test_support();
         let mut bar = row()
-            .px(px(22.))
+            .px(px(12.))
             .h(px(54.))
-            .gap(px(10.))
+            .gap(px(6.))
             .flex_shrink_0()
             .border_t_1()
             .border_color(rgb(LINE))
             .bg(rgb(PANEL))
-            .child(toggle);
+            .when(!maps.is_empty(), |b| b.child(toggle));
         if maps.len() > group || (!favorites && self.feed.has_more()) {
             bar = bar.child(
                 button("select-range")
@@ -208,7 +208,27 @@ impl Studio {
             );
         }
         bar.child(space())
-            .when(!favorites, |r| {
+            .when(
+                elsewhere > 0 && (favorites || !maps.is_empty() || !self.feed.loading()),
+                |bar| {
+                    bar.child(
+                        button("clear-elsewhere")
+                            .px(px(7.))
+                            .bg(rgb(CARD))
+                            .child(text(format!("列表外 {elsewhere}"), 12., GOLD))
+                            .child(icon(I::X, 13., MUTED))
+                            .tooltip(|w, cx| {
+                                Tooltip::new(
+                                    "下载会包含列表外的选择。点此只保留当前列表内勾选的谱面。",
+                                )
+                                .build(w, cx)
+                            })
+                            .on_click(cx.listener(|s, _, _, cx| s.keep_list_selection(cx)))
+                            .test_support(),
+                    )
+                },
+            )
+            .when(!favorites && elsewhere == 0, |r| {
                 r.child(
                     text(format!("已加载 {} 张", maps.len()), 12., MUTED)
                         .min_w_0()
@@ -226,25 +246,8 @@ impl Studio {
                     self.selection.is_empty() || self.feed.selecting_range.is_some(),
                     |b| b.opacity(0.5),
                 )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    if s.feed.selecting_range.is_some() {
-                        s.message("正在加载后续谱面", cx);
-                        return;
-                    }
-                    if s.selection.is_empty() {
-                        s.message("请先选择谱面", cx);
-                        return;
-                    }
-                    if s.library.settings.skip_installed && s.bulk.count().is_none() {
-                        s.settings_page(crate::studio::Section::Lazer, cx);
-                        s.message("请先核对 lazer 数据目录，已保留所选谱面", cx);
-                        return;
-                    }
-                    let selection = std::mem::take(&mut s.selection);
-                    s.selecting = false;
-                    s.enqueue_batch(selection.into_values().collect(), cx);
-                    s.navigate(Tab::Downloads, cx);
-                })),
+                .on_click(cx.listener(|s, _, _, cx| s.enqueue_selection(cx)))
+                .test_support(),
             )
     }
 

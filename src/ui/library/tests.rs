@@ -48,6 +48,22 @@ fn favorite_grid_virtualizes_selects_from_visible_row_and_clears(cx: &mut TestAp
         assert!(view.read(cx).selection.contains_key(&start));
         w.click("select-all", cx);
         assert_eq!(view.read(cx).selection.len(), 10001);
+        assert_eq!(view.read(cx).selected_in_list(), 10001);
+        view.update(cx, |s, cx| {
+            s.toggle_selection(Set::from_id(20000));
+            s.toggle_selection(Set::from_id(20001));
+            cx.notify();
+        });
+        w.render_frame(cx);
+        let clear = w.find("clear-elsewhere").bounds();
+        assert!(clear.left() > w.find("select-range").bounds().right());
+        assert!(clear.right() < w.find("download-chosen").bounds().left());
+        assert_eq!(view.read(cx).selection.len(), 10003);
+        w.click("clear-elsewhere", cx);
+        w.render_frame(cx);
+        assert_eq!(view.read(cx).selection.len(), 10001);
+        assert!(view.read(cx).selection.contains_key(&start));
+        assert!(w.try_find("clear-elsewhere").is_none());
         w.click("select-all", cx);
         assert!(view.read(cx).selection.is_empty());
         view.read(cx)

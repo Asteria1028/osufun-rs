@@ -1,6 +1,8 @@
 //! 发现页的查询状态。[`Discovery`] 只处理数据，[`Studio`] 把它接到 GPUI 和后台请求上。
 
 use super::*;
+mod selection;
+pub(super) use selection::Selection;
 use std::{collections::HashSet, ops::Range};
 
 /// 分页进度和已显示数量分开维护。按模式过滤或按 SID 去重后，一整页也可能没有新卡片。
@@ -124,9 +126,8 @@ impl Studio {
             }
             self.favorites_panel = Inspector::default();
             self.favorites_grid = GridScroll::default();
-            self.selecting = false;
+            self.selecting = !self.selection.is_empty();
             self.show_options = false;
-            self.selection.clear();
         }
     }
     /// 卡片每次绘制都要判断收藏状态，避免每个可见项遍历完整收藏夹。
@@ -160,12 +161,13 @@ impl Studio {
         cx.notify();
     }
     pub fn favorite(&mut self, map: Set, cx: &mut Context<Self>) {
+        self.selection.invalidate();
         let fav = &mut self.library.favorites;
         if let Some(i) = fav.iter().position(|m| m.sid == map.sid) {
             fav.remove(i);
             self.favorite_ids.remove(&map.sid);
             if self.tab == Tab::Favorites {
-                self.selection.remove(&map.sid);
+                self.selection.edit().remove(&map.sid);
                 // 最后一张向前补位。移除中间项时，同一个位置显示后继谱面。
                 if self
                     .favorites_panel
@@ -187,12 +189,6 @@ impl Studio {
         }
         self.save(cx);
     }
-    pub fn toggle_selection(&mut self, map: Set) {
-        if self.selection.remove(&map.sid).is_none() {
-            self.selection.insert(map.sid, map);
-        }
-    }
-
     pub(super) fn receive_detail(
         &mut self,
         tab: Tab,
@@ -252,6 +248,7 @@ impl Studio {
             self.music.stop();
         }
         self.images.clear_covers(cx);
+        self.selection.invalidate();
         self.feed.reset();
         self.discover_grid = GridScroll::default();
         self.discover_panel = Inspector::default();
@@ -316,6 +313,9 @@ impl Studio {
         let Some(added) = self.feed.complete(token, result) else {
             return;
         };
+        if !added.is_empty() {
+            self.selection.invalidate();
+        }
         if self.tab == Tab::Discover {
             if added.start == 0 && !added.is_empty() {
                 self.restore_discovery(cx);
@@ -340,58 +340,6 @@ impl Studio {
         } else if self.feed.can_load() {
             self.request_more(cx);
         }
-    }
-
-    pub fn toggle_loaded(&mut self, all: bool, cx: &mut Context<Self>) {
-        let maps = if self.tab == Tab::Favorites {
-            &self.library.favorites
-        } else {
-            &self.feed.items
-        };
-        for map in maps {
-            if all {
-                self.selection.remove(&map.sid);
-            } else {
-                self.selection.entry(map.sid).or_insert_with(|| map.clone());
-            }
-        }
-        cx.notify();
-    }
-
-    pub fn select_group(&mut self, cx: &mut Context<Self>) {
-        if self.tab == Tab::Favorites {
-            // 本地列表连续滚动，保留原来一次选择一批收藏的粒度。
-            let first = self.favorites_grid.first_item();
-            for map in self
-                .library
-                .favorites
-                .iter()
-                .skip(first)
-                .take(api::PAGE_SIZE)
-            {
-                self.selection.entry(map.sid).or_insert_with(|| map.clone());
-            }
-        } else if self.feed.selecting_range.take().is_none() {
-            let first = self.discover_grid.first_item();
-            self.feed.selecting_range = Some(first..first + Discovery::GROUP_SIZE);
-            self.finish_selection(cx);
-        }
-        cx.notify();
-    }
-
-    fn finish_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(range) = self.feed.selecting_range.take() else {
-            return;
-        };
-        if self.feed.items.len() < range.end && self.feed.has_more() && self.feed.error.is_none() {
-            self.feed.selecting_range = Some(range);
-            self.request_more(cx);
-            return;
-        }
-        for m in self.feed.items.iter().skip(range.start).take(range.len()) {
-            self.selection.insert(m.sid, m.clone());
-        }
-        self.message(format!("已选择 {} 张谱面", self.selection.len()), cx);
     }
 }
 
@@ -444,6 +392,43 @@ mod tests {
             status: 0,
             ..Default::default()
         }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui_kit::test]
+    fn outside_selection_tracks_new_results_and_favorite_changes(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::{studio::Tab, ui_tests::offline_page};
+        use gpui_kit::{AppContext, base::Root, size};
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut s = offline_page(Tab::Favorites, false, w, cx);
+                s.selecting = true;
+                s.toggle_selection(Set::from_id(45));
+                s.toggle_selection(Set::from_id(73));
+                let (token, _) = s.feed.begin().unwrap();
+                s.receive_list(token, Ok(page(&[45, 93], 2)), cx);
+                s.tab = Tab::Discover;
+                assert_eq!(s.selected_in_list(), 1);
+                let (token, _) = s.feed.begin().unwrap();
+                s.receive_list(token, Ok(page(&[73, 93], 0)), cx);
+                assert_eq!(s.selected_in_list(), 2);
+                s.favorite(Set::from_id(73), cx);
+                s.tab = Tab::Favorites;
+                assert_eq!(s.selected_in_list(), 1);
+                s.favorite(Set::from_id(73), cx);
+                assert!(s.selecting && s.selection.contains_key(&45));
+                assert_eq!(s.selected_in_list(), 0);
+                s.keep_list_selection(cx);
+                assert!(!s.selecting && s.selection.is_empty());
+                s
+            });
+            Root::new(view, w, cx)
+        });
+        cx.update_window(handle.into(), |_, w, _| w.remove_window())
+            .unwrap();
     }
 
     #[test]

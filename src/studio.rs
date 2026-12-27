@@ -34,7 +34,7 @@ use async_channel::Sender;
 use bulk::{Bulk, BulkEvent};
 use dashboard::Dashboard;
 pub(crate) use discovery::Discovery;
-use discovery::GridScroll;
+use discovery::{GridScroll, Selection};
 use gpui_kit::{
     component::input::{InputEvent, InputState, TextareaState},
     *,
@@ -42,7 +42,7 @@ use gpui_kit::{
 use settings::Hub;
 pub use settings::{Binding, Confirm, Section};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     path::PathBuf,
     sync::{
         Arc,
@@ -146,7 +146,7 @@ pub struct Studio {
     popular_work: Latest<1>,
     pub images: Images,
     pub selecting: bool,
-    pub selection: BTreeMap<u32, Set>,
+    pub selection: Selection,
     pub downloads: downloads::Downloads,
     pub toast: Option<Toast>,
     pub preview: viewer::Preview,
@@ -382,7 +382,7 @@ impl Studio {
             popular_work: Default::default(),
             images,
             selecting: false,
-            selection: BTreeMap::new(),
+            selection: Selection::default(),
             downloads: downloads::Downloads::new(tx.clone()),
             toast: None,
             preview: viewer::Preview::default(),
