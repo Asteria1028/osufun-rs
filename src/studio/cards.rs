@@ -99,12 +99,25 @@ pub(crate) struct Output {
     pub used_photo: bool,
 }
 
+/// 预览放大和选择对照成绩互斥，Esc 每次只退一层。
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CardView {
+    #[default]
+    Edit,
+    Compare,
+    Preview,
+}
+
 pub(crate) struct Editor {
     source: Arc<Source>,
     analysis: Option<Arc<Analysis>>,
     background: Option<PathBuf>,
     pub options: Options,
     pub output: Option<Output>,
+    updating: Option<Arc<RenderImage>>,
+    enlarged: Option<Arc<RenderImage>>,
+    pub view: CardView,
+    pub comparisons: UniformListScrollHandle,
     pub error: Option<String>,
     pub saving: bool,
     pub scroll: ScrollHandle,
@@ -122,7 +135,19 @@ impl Editor {
         self.source.others.len()
     }
     pub fn other(&self) -> Option<&Play> {
-        self.source.others.get(self.options.compare)
+        self.candidate(self.options.compare)
+    }
+    pub fn candidate(&self, index: usize) -> Option<&Play> {
+        self.source.others.get(index)
+    }
+    pub fn preview(&self) -> Option<&Arc<RenderImage>> {
+        self.enlarged
+            .as_ref()
+            .or_else(|| self.output.as_ref().map(|o| &o.image))
+            .or(self.updating.as_ref())
+    }
+    pub fn ready(&self) -> bool {
+        self.output.is_some() && !self.saving
     }
     pub fn unavailable(&self, t: Template) -> Option<&'static str> {
         match t {
@@ -143,8 +168,18 @@ impl Editor {
     }
 
     fn discard(&mut self, cx: &mut App) {
+        self.shrink(cx);
         if let Some(previous) = self.output.take() {
             cx.drop_image(previous.image, None);
+        }
+        if let Some(image) = self.updating.take() {
+            cx.drop_image(image, None);
+        }
+    }
+
+    fn shrink(&mut self, cx: &mut App) {
+        if let Some(image) = self.enlarged.take() {
+            cx.drop_image(image, None);
         }
     }
 
@@ -168,7 +203,7 @@ fn generate(
         Backdrop::Gradient => None,
         Backdrop::Photo(path) => Some(path.as_path()),
     };
-    let (png, mut small, used_photo) = scorecard::preview(&Card {
+    let (png, small, used_photo) = scorecard::preview(&Card {
         cache: Some(&source.cache),
         template: opts.template,
         palette: opts.palette,
@@ -183,14 +218,18 @@ fn generate(
         compare: source.others.get(opts.compare),
         daily: &source.daily,
     })?;
-    for pixel in small.pixels_mut() {
-        pixel.0.swap(0, 2)
-    }
     Ok(Output {
-        image: Arc::new(RenderImage::new(vec![image::Frame::new(small)])),
+        image: texture(small),
         png: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
         used_photo,
     })
+}
+
+fn texture(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 
 fn save_png(mut path: PathBuf, data: &[u8]) -> Result<PathBuf> {
@@ -230,6 +269,10 @@ impl Studio {
             background: d.background.clone(),
             options: Default::default(),
             output: None,
+            updating: None,
+            enlarged: None,
+            view: CardView::Edit,
+            comparisons: Default::default(),
             error: None,
             saving: false,
             scroll: Default::default(),
@@ -242,6 +285,71 @@ impl Studio {
         if let Some(mut c) = self.cards.take() {
             c.discard(cx);
             cx.notify();
+        }
+    }
+
+    pub fn card_view(&mut self, view: CardView, cx: &mut Context<Self>) {
+        let Some(c) = self.cards.as_mut() else { return };
+        if view == CardView::Compare {
+            if c.options.template != Template::Compare || c.other().is_none() {
+                return;
+            }
+            c.comparisons
+                .scroll_to_item(c.options.compare, ScrollStrategy::Center);
+        }
+        c.view = view;
+        if view == CardView::Preview {
+            self.enlarge_card(cx);
+        } else {
+            c.shrink(cx);
+        }
+        cx.notify();
+    }
+
+    /// 只在放大时解码已经生成的 PNG。先显示缩略图，避免阻塞 UI 线程或重复排版。
+    fn enlarge_card(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = self
+            .cards
+            .as_ref()
+            .filter(|c| c.view == CardView::Preview && c.enlarged.is_none())
+        else {
+            return;
+        };
+        let Some(out) = &c.output else { return };
+        let source = Arc::downgrade(&c.source);
+        let revision = c.revision;
+        let png = Arc::downgrade(&out.png);
+        let pending = self.card_work.start(move || {
+            let data = png.upgrade()?;
+            let image =
+                image::load_from_memory_with_format(&data.bytes, image::ImageFormat::Png).ok()?;
+            Some(texture(image.into_rgba8()))
+        });
+        cx.spawn(async move |view, cx| {
+            let Ok(Some(image)) = pending.recv().await else {
+                return;
+            };
+            let _ = view.update(cx, |s, cx| {
+                if let Some(c) = s.cards.as_mut().filter(|c| {
+                    c.same(&source, revision) && c.view == CardView::Preview && c.enlarged.is_none()
+                }) {
+                    c.enlarged = Some(image);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn back_from_cards(&mut self, cx: &mut Context<Self>) {
+        if self
+            .cards
+            .as_ref()
+            .is_some_and(|c| c.view != CardView::Edit)
+        {
+            self.card_view(CardView::Edit, cx);
+        } else {
+            self.close_cards(cx);
         }
     }
 
@@ -271,14 +379,24 @@ impl Studio {
         if let Some(reason) = c.unavailable(next.template) {
             return self.message(reason, cx);
         }
+        // 改变身份信息或替换私人照片时连预览也立即撤下，渲染失败不能露出旧内容。
+        if next.anonymous != c.options.anonymous
+            || next.no_avatar != c.options.no_avatar
+            || next.backdrop != c.options.backdrop
+        {
+            c.discard(cx);
+        }
         c.options = next;
         self.render_card(cx);
     }
 
     fn render_card(&mut self, cx: &mut Context<Self>) {
         let Some(c) = self.cards.as_mut() else { return };
-        // 立即撤下旧图，切换匿名时即使渲染失败也不能误复制上一张。
-        c.discard(cx);
+        // 修改样式时最多保留一张缩略图。PNG 随 output 一起撤下，更新期间不可复制和保存。
+        c.shrink(cx);
+        if let Some(previous) = c.output.take() {
+            c.updating = Some(previous.image);
+        }
         c.revision += 1;
         c.error = None;
         let revision = c.revision;
@@ -300,8 +418,12 @@ impl Studio {
                 let Some(c) = s.cards.as_mut().filter(|c| c.same(&weak, revision)) else {
                     return;
                 };
+                c.discard(cx);
                 match result {
-                    Ok(output) => c.output = Some(output),
+                    Ok(output) => {
+                        c.output = Some(output);
+                        s.enlarge_card(cx);
+                    }
                     Err(e) => c.error = Some(e.to_string()),
                 }
                 cx.notify()
@@ -344,18 +466,19 @@ impl Studio {
     }
 
     pub fn copy_card(&mut self, cx: &mut Context<Self>) {
-        if let Some(output) = self.cards.as_ref().and_then(|c| c.output.as_ref()) {
+        if let Some(output) = self
+            .cards
+            .as_ref()
+            .filter(|c| c.ready())
+            .and_then(|c| c.output.as_ref())
+        {
             cx.write_to_clipboard(ClipboardItem::new_image(&output.png));
             self.message("成绩卡已复制到剪贴板", cx)
         }
     }
 
     pub fn save_card(&mut self, cx: &mut Context<Self>) {
-        let Some(c) = self
-            .cards
-            .as_mut()
-            .filter(|c| c.output.is_some() && !c.saving)
-        else {
+        let Some(c) = self.cards.as_mut().filter(|c| c.ready()) else {
             return;
         };
         let weak = Arc::downgrade(&c.source);

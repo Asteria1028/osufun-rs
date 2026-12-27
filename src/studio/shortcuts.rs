@@ -88,15 +88,32 @@ impl Studio {
                 return;
             }
         }
-        if self.tab == Tab::Profile
-            && !self.preview.is_open()
-            && key == "escape"
-            && self.cards.is_some()
-        {
-            self.close_cards(cx);
-            win.focus(&self.focus, cx);
-            cx.stop_propagation();
-            return;
+        if self.tab == Tab::Profile && !self.preview.is_open() && self.cards.is_some() {
+            if key == "escape" {
+                if !ev.is_held {
+                    self.back_from_cards(cx);
+                    win.focus(&self.focus, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            // 全局搜索框选中文字时，Ctrl+C 仍交给输入框。
+            if self.focus.is_focused(win)
+                && mods.control
+                && !mods.shift
+                && !mods.alt
+                && matches!(key, "c" | "s")
+            {
+                if !ev.is_held {
+                    if key == "c" {
+                        self.copy_card(cx);
+                    } else {
+                        self.save_card(cx);
+                    }
+                }
+                cx.stop_propagation();
+                return;
+            }
         }
         if !self.preview.is_open() && self.planner_open() && key == "escape" {
             self.close_planner(win, cx);

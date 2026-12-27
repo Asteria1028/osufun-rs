@@ -3,19 +3,21 @@ use crate::{
     performance::Analysis,
     profile::{self, Play, Source},
     scorecard::{Layout, Palette, Template},
-    studio::cards::Backdrop,
+    studio::cards::{Backdrop, CardView},
 };
 use gpui_kit::Entity;
 use std::time::{Duration, Instant};
 
-fn wait_render(cx: &mut TestAppContext, view: &Entity<Studio>) {
+fn wait_render(cx: &mut TestAppContext, view: &Entity<Studio>, zoom: bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         cx.run_until_parked();
         if cx.update(|cx| {
             let editor = view.read(cx).cards.as_ref().expect("编辑器");
             assert!(editor.error.is_none(), "{:?}", editor.error);
-            editor.output.is_some()
+            editor.output.as_ref().is_some_and(|out| {
+                !zoom || !std::sync::Arc::ptr_eq(&out.image, editor.preview().unwrap())
+            })
         }) {
             break;
         }
@@ -97,7 +99,51 @@ fn scorecard_editor_isolated_export_and_release(cx: &mut TestAppContext) {
         assert_eq!(c.choices(), 2);
         assert!(c.unavailable(Template::Best).is_some());
         assert!(c.unavailable(Template::Fc).is_none());
+        w.click(("card-template", 4usize), cx);
+        w.render_frame(cx);
+        w.click("choose-comparison", cx);
+        w.render_frame(cx);
+        assert!(view.read(cx).cards.as_ref().unwrap().view == CardView::Compare);
+        w.click(("compare-card", 1usize), cx);
+        w.render_frame(cx);
+        let c = view.read(cx).cards.as_ref().unwrap();
+        assert_eq!(c.other().unwrap().id, 4);
+        assert!(c.view == CardView::Edit);
+    })
+    .unwrap();
+    wait_render(cx, &view, false);
+    let normal = cx
+        .update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let normal = w.find("card-preview").bounds().size.width;
+            w.click("card-zoom", cx);
+            w.render_frame(cx);
+            normal
+        })
+        .unwrap();
+    wait_render(cx, &view, true);
+    let enlarged = cx
+        .update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let frame = w.find("card-preview").bounds();
+            assert!(frame.size.width > normal && frame.bottom() <= px(600.));
+            let c = view.read(cx).cards.as_ref().unwrap();
+            std::sync::Arc::downgrade(c.preview().unwrap())
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "escape");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.render_frame(cx);
+        assert!(enlarged.upgrade().is_none());
+        assert!(view.read(cx).cards.as_ref().unwrap().view == CardView::Edit);
+        w.click(("card-color", 2usize), cx);
+        let c = view.read(cx).cards.as_ref().unwrap();
+        assert!(c.preview().is_some() && !c.ready() && c.output.is_none());
+        w.render_frame(cx);
         w.click("card-anon", cx);
+        let c = view.read(cx).cards.as_ref().unwrap();
+        assert!(c.preview().is_none() && c.output.is_none());
         view.update(cx, |s, cx| {
             // 模拟自动刷新和快速切换模板，过时任务的返回值不应重置编辑器。
             s.dashboard.selected = Some(3);
@@ -121,7 +167,7 @@ fn scorecard_editor_isolated_export_and_release(cx: &mut TestAppContext) {
         });
     })
     .unwrap();
-    wait_render(cx, &view);
+    wait_render(cx, &view, false);
     let (png, texture) = cx
         .update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
