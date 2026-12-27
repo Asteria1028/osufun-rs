@@ -22,7 +22,7 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
     use crate::lazer::practice::query::WITH_CLIPS;
     use crate::preview::recording::clips::{ChartKey, Clip};
     cx.update(gpui_kit::init);
-    for (width, height) in [(930., 600.), (1280., 600.), (1420., 908.)] {
+    for (width, height) in [(930., 600.), (930., 725.), (1280., 600.), (1420., 908.)] {
         let temp = tempfile::tempdir().unwrap();
         let db = Arc::new(Mutex::new(fixture(temp.path()).unwrap()));
         let weak = Arc::downgrade(&db);
@@ -68,6 +68,10 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
                 "practice-rebuild",
                 "practice-reset",
                 "practice-detail",
+                "practice-attributes",
+                "practice-add-list",
+                "practice-similar",
+                "practice-skills",
             ] {
                 let b = w.find(id);
                 let r = b.bounds();
@@ -79,6 +83,9 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
                     "{id} {width} {height} {r:?}"
                 );
             }
+            let skills = w.find("practice-skills").bounds();
+            assert!(skills.bottom() <= w.find("practice-detail").bounds().bottom());
+            assert!(skills.bottom() < w.find("practice-replay").bounds().top());
             w.click(("practice-item", 1usize), cx);
             assert_eq!(
                 view.read(cx).practice.selected.as_ref().unwrap().score_key,

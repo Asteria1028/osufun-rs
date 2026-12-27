@@ -208,7 +208,7 @@ impl Studio {
                     .gap(px(6.))
                     .child(self.practice_list(width - pane > 660., cx))
                     .when_some(p.selected.as_ref(), |r, e| {
-                        r.child(self.practice_details(e, pane, cx))
+                        r.child(self.practice_details(e, pane, height, cx))
                     }),
             );
         }

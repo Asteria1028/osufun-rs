@@ -220,6 +220,21 @@ fn count(n: u64) -> String {
         n.to_string()
     }
 }
+/// lazer 记录和官网的满分等级有不同写法，统一使用游戏里显示的字母。
+fn grade_style(rank: &str) -> (&'static str, u32) {
+    match rank {
+        "F" => ("F", 0xf18083),
+        "XH" | "SSH" => ("SS", 0xe0ecff),
+        "SH" => ("S", 0xe0ecff),
+        "X" | "SS" => ("SS", GOLD),
+        "S" => ("S", GOLD),
+        "A" => ("A", MINT),
+        "B" => ("B", BLUE),
+        "C" => ("C", LILAC),
+        "D" => ("D", ACCENT),
+        _ => ("—", MUTED),
+    }
+}
 fn stars(v: f32) -> u32 {
     match v {
         n if n < 2. => 0x73b8ff,

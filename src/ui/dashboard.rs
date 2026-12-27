@@ -23,20 +23,7 @@ fn grouped(n: u64) -> String {
     s
 }
 fn grade(play: &Play) -> (&'static str, u32) {
-    if !play.passed {
-        return ("F", 0xf18083);
-    }
-    match play.rank.as_str() {
-        "XH" | "SSH" => ("SS", 0xe0ecff),
-        "SH" => ("S", 0xe0ecff),
-        "X" | "SS" => ("SS", GOLD),
-        "S" => ("S", GOLD),
-        "A" => ("A", MINT),
-        "B" => ("B", BLUE),
-        "C" => ("C", LILAC),
-        "D" => ("D", ACCENT),
-        _ => ("—", MUTED),
-    }
+    grade_style(if play.passed { &play.rank } else { "F" })
 }
 fn metric(name: &str, value: impl Into<SharedString>, color: u32, size: f32) -> Div {
     col()

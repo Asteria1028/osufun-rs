@@ -34,8 +34,9 @@ impl Studio {
                 map.creator
             )
         };
+        let (grade, grade_color) = grade_style(&e.grade);
         let result = if e.score_key > 0 {
-            format!("{}  {:.2}%", e.grade, e.acc * 100.)
+            format!("{grade}  {:.2}%", e.acc * 100.)
         } else if e.attempts == 0 {
             "未游玩".to_owned()
         } else {
@@ -105,7 +106,7 @@ impl Studio {
                             .child(strong(
                                 result,
                                 12.5,
-                                if e.grade == "F" { ACCENT } else { MINT },
+                                if e.score_key > 0 { grade_color } else { MINT },
                             ))
                             .child(text(
                                 hint,
