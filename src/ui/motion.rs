@@ -58,6 +58,42 @@ pub(super) fn fill_bar(id: impl Into<ElementId>, value: f32, color: u32) -> AnyE
     )
 }
 
+/// 父按钮提供稳定 ID 和完整点击范围，只有滑块和底色参与动画。
+pub(super) fn toggle(on: bool) -> AnyElement {
+    spring(
+        "toggle-position",
+        div()
+            .relative()
+            .w(px(32.))
+            .h(px(18.))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(rgb(FAINT)),
+        if on { 1. } else { 0. },
+        None,
+        |track, t| {
+            let t = t.clamp(0., 1.);
+            track
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_full()
+                        .bg(rgb(MINT).opacity(t)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(3. + 14. * t))
+                        .top(px(3.))
+                        .size(px(12.))
+                        .rounded_full()
+                        .bg(rgb(BG)),
+                )
+        },
+    )
+}
+
 pub(super) fn selection(on: bool, color: u32) -> AnyElement {
     spring(
         "selection-fill",

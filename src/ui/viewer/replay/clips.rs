@@ -88,7 +88,7 @@ impl Playback {
         } else if looping.is_some() {
             "收藏当前循环"
         } else {
-            "收藏打开面板时的位置"
+            "收藏这段时间"
         };
         let save = button("clip-save")
             .w_full()
@@ -126,16 +126,12 @@ impl Playback {
             .child(save)
             .when_some(panel.error, |c, err| c.child(text(err, 12., GOLD)));
         let list = if entries.is_empty() {
-            text(
-                "还没有片段。设置 A/B 收藏循环，或直接收藏当前位置附近的几秒。",
-                12.,
-                MUTED,
-            )
-            .mx(px(12.))
-            .p(px(12.))
-            .rounded(px(9.))
-            .bg(rgb(CARD))
-            .into_any_element()
+            text("用 A 和 B 自选区间，或直接收藏上方片段。", 12., MUTED)
+                .mx(px(12.))
+                .p(px(12.))
+                .rounded(px(9.))
+                .bg(rgb(CARD))
+                .into_any_element()
         } else {
             // 播放时每帧都要更新。滚出可视区域的片段不创建按钮和时间文字。
             uniform_list(
@@ -168,11 +164,15 @@ impl Playback {
             .child(header)
             .child(edit)
             .child(rule())
-            .child(
-                text("同一模式和难度版本可用，点击循环回看", 12., MUTED)
-                    .mx(px(12.))
-                    .flex_shrink_0(),
-            )
+            .when(!entries.is_empty(), |el| {
+                el.child(
+                    row()
+                        .mx(px(12.))
+                        .gap(px(6.))
+                        .child(text("点击片段循环回看", 12., MUTED))
+                        .child(info_tip("clip-note", "同一难度版本和玩法的回放共用收藏。")),
+                )
+            })
             .child(with_scrollbar("clip-bar", &panel.scroll, list))
     }
 

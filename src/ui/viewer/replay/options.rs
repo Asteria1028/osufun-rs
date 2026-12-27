@@ -162,7 +162,7 @@ impl Playback {
 
         let has_hud = track.skin.as_ref().is_some_and(|s| s.has_hud());
         let hud_caption = if !has_hud {
-            "无布局文件"
+            "沿用默认布局"
         } else if track.options.skin_hud {
             "使用皮肤布局"
         } else {
@@ -175,31 +175,36 @@ impl Playback {
             .as_ref()
             .is_some_and(|s| s.has_sprites() || !s.samples().is_empty())
         {
-            "含本机资源"
+            "已就绪"
         } else {
             "此图无故事板"
         };
+        let video_error = track.video.as_ref().and_then(|v| v.error());
         let toggles = [
             (
                 "replay-hud",
                 "皮肤 HUD",
                 track.options.skin_hud,
                 Switch::SkinHud,
-                hud_caption.into(),
+                hud_caption,
             ),
             (
                 "replay-sounds",
                 "打击音效",
                 track.options.hits,
                 Switch::Sounds,
-                format!("{} 次采样", track.sound_count()),
+                if track.sound_count() == 0 {
+                    "暂无音效"
+                } else {
+                    ""
+                },
             ),
             (
                 "replay-story",
                 "故事板",
                 track.options.storyboard,
                 Switch::Story,
-                story_caption.into(),
+                story_caption,
             ),
             (
                 "replay-video",
@@ -208,15 +213,25 @@ impl Playback {
                 Switch::Video,
                 match &track.video {
                     None => "此图无视频",
-                    Some(v) if v.error().is_some() => "静态背景",
+                    Some(_) if video_error.is_some() => "使用静态背景",
                     Some(_) => "本机视频",
-                }
-                .into(),
+                },
             ),
         ]
         .into_iter()
         .map(|(id, label, on, setting, caption)| {
+            let reason = match setting {
+                Switch::Video => video_error.clone(),
+                Switch::Story => track.story_warning.clone(),
+                Switch::SkinHud if !has_hud => {
+                    Some("当前皮肤未提供 HUD，切换到有布局的皮肤后生效。".to_owned())
+                }
+                _ => None,
+            };
             button(id)
+                .when_some(reason, |row, hint| {
+                    row.tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                })
                 .px(px(10.))
                 .w_full()
                 .h(px(if short { 32. } else { 39. }))
@@ -224,17 +239,7 @@ impl Playback {
                 .child(label)
                 .child(space())
                 .child(text(caption, 11., MUTED))
-                .child(
-                    div()
-                        .w(px(32.))
-                        .h(px(18.))
-                        .rounded_full()
-                        .p(px(3.))
-                        .flex()
-                        .when(on, |v| v.justify_end())
-                        .bg(rgb(if on { MINT } else { FAINT }))
-                        .child(div().rounded_full().size(px(12.)).bg(rgb(BG))),
-                )
+                .child(motion::toggle(on))
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus, cx);
                     s.update_options(cx, |opt| match setting {
@@ -318,11 +323,7 @@ impl Playback {
                     .test_support(),
             )
             .when(!short, |el| {
-                el.child(text(
-                    "设置会自动保存。也可以直接拖入 .osk 更换皮肤。",
-                    12.,
-                    MUTED,
-                ))
+                el.child(text("也可以拖入 .osk 更换皮肤", 12., FAINT))
             })
     }
 
@@ -374,7 +375,7 @@ impl Playback {
             });
         row()
             .absolute()
-            .bottom(px(34.))
+            .bottom(px(13.))
             .left(px(13.))
             .px(px(4.))
             .gap(px(4.))
