@@ -6,6 +6,7 @@ pub(crate) mod clips;
 pub mod compare;
 #[cfg(test)]
 mod fixtures;
+pub(crate) mod ghost;
 pub mod judgement;
 pub mod keys;
 pub mod knockout;

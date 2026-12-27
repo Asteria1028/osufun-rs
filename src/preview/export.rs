@@ -12,9 +12,9 @@ mod thumbnail;
 
 use super::{
     Chart, Mods, Player,
-    recording::{Recording, ReplayTrack, analysis::Analysis, pp::PpTimeline},
+    recording::{Recording, ReplayTrack, analysis::Analysis, ghost::Ghost, pp::PpTimeline},
 };
-use crate::{playfield::Ghost, replay::Replay};
+use crate::replay::Replay;
 use anyhow::{Context, Result, ensure};
 pub(crate) use codec::{Codec, Encoder, preflight_target};
 use layout::Layout;

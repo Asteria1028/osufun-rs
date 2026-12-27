@@ -2,7 +2,7 @@
 //! 不启动音频、视频或故事板。关闭面板、切换录像和拖入新文件都会使旧请求失效。
 mod roster;
 use super::{Playback, replay::read_recording};
-use crate::playfield::Spectators;
+use crate::preview::recording::ghost::{Ghost, Spectators};
 use crate::preview::recording::judgement::segment::Segment;
 use crate::preview::recording::knockout::{self, Match};
 use crate::preview::recording::lanes::compare::{Pair, Stats};
@@ -11,7 +11,6 @@ use crate::{
         Location,
         replays::alternatives::{self, Candidate},
     },
-    playfield::Ghost,
     preview::recording::compare::{Companion, Primary},
 };
 use anyhow::{Result, ensure};

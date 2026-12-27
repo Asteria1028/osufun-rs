@@ -1155,7 +1155,10 @@ impl Draw<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{lazer::Location, playfield::Ghost, preview::recording::Recording};
+    use crate::{
+        lazer::Location,
+        preview::recording::{Recording, ghost::Ghost},
+    };
     use md5::{Digest, Md5};
     use std::{io::Write, sync::atomic::AtomicBool};
 

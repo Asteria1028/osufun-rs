@@ -5,8 +5,8 @@ mod trim;
 use super::{Preview, Studio, comparison::Input, replay::Request};
 use crate::{
     lazer::Location,
-    playfield::Ghost,
     preferences::ReplayOptions,
+    preview::recording::ghost::Ghost,
     preview::{
         export::{
             self, Clip, Progress, Settings, Snapshot,
