@@ -32,6 +32,21 @@ impl Viewport {
         })
     }
 
+    /// 部分皮肤把游戏区边框、分数框和按键槽画在同一张 scorebar-bg 上。
+    /// 这里保留 768 高的设计坐标和原始宽度，顶图多出的透明边距由遮罩裁掉。
+    pub fn framed(mut self, width: f32) -> Self {
+        let scale = (self.extent.0 / width).min(self.extent.1 / 768.);
+        let extent = V(width * scale, 768. * scale);
+        let center = self.mask.center();
+        self.mask = Bounds::new(
+            center - point(px(extent.0 * 0.5), px(extent.1 * 0.5)),
+            size(px(extent.0), px(extent.1)),
+        );
+        self.extent = extent;
+        self.scale = scale;
+        self
+    }
+
     pub fn place(self, c: &Component, natural: V) -> Placement {
         let sx = c.scale.0 * self.scale * c.width.unwrap_or(natural.0) / natural.0;
         let sy = c.scale.1 * self.scale * c.height.unwrap_or(natural.1) / natural.1;

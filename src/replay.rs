@@ -62,6 +62,8 @@ pub struct Replay {
     pub last_ms: f32,
     frames: Vec<Frame>,
     presses: Vec<Press>,
+    // 仅供皮肤 HUD 的第三个动作键。无烟雾时不分配，也不并入击打次数和 KPS。
+    smoke: Box<[f32]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -197,6 +199,12 @@ impl Replay {
         (left, count - left)
     }
 
+    pub(crate) fn smoke_at(&self, ms: f32) -> (bool, usize) {
+        let down = (self.first_ms..=self.last_ms).contains(&ms)
+            && self.frames[self.index(ms)].raw_actions & 16 != 0;
+        (down, self.smoke.partition_point(|&at| at <= ms))
+    }
+
     pub fn sample(&self, ms: f32) -> Sample {
         let frame_index = self.index(ms);
         let (x, y) = self.position(frame_index, ms);
@@ -221,12 +229,19 @@ impl Replay {
     }
 }
 
-fn key_presses(frames: &[Frame], rate: f32) -> Vec<Press> {
+fn key_presses(frames: &[Frame], rate: f32) -> (Vec<Press>, Box<[f32]>) {
     let mut presses = Vec::new();
+    let mut smoke = Vec::new();
+    let mut smoking = false;
     let mut held = 0;
     let mut last = None;
     let mut left_total = 0;
     for frame in frames {
+        let active = frame.raw_actions & 16 != 0;
+        if active && !smoking {
+            smoke.push(frame.ms);
+        }
+        smoking = active;
         let down = frame.buttons & !held;
         held = frame.buttons;
         for key in [1, 2] {
@@ -242,5 +257,5 @@ fn key_presses(frames: &[Frame], rate: f32) -> Vec<Press> {
             }
         }
     }
-    presses
+    (presses, smoke.into_boxed_slice())
 }

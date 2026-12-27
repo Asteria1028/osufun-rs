@@ -356,6 +356,18 @@ fn extended_nonstandard_counts_can_be_entirely_ticks_or_bonus() {
 mod lanes;
 
 #[test]
+fn smoke_overlay_is_independent_of_the_two_hit_counters() {
+    let frames = "0|0|0|0,100|10|10|17,12|11|12|17,1|12|13|1,20|0|0|0,100|0|0|16,10|0|0|0,";
+    let r = Replay::parse(&test_frames_osr(MAP, frames)).unwrap();
+    assert_eq!(r.smoke_at(243.), (false, 2));
+    assert_eq!(r.smoke_at(112.), (true, 1));
+    assert_eq!(r.smoke_at(113.), (false, 1));
+    assert_eq!(r.smoke_at(99.), (false, 0));
+    assert_eq!(r.key_counts(243.), (1, 0));
+    assert_eq!(r.sample(243.).kps, 1);
+}
+
+#[test]
 fn cursor_interpolates_but_keys_do_not_and_seeking_is_stateless() {
     let r = Replay::parse(&super::test_osr(&MAP.to_ascii_uppercase())).unwrap();
     assert!(r.is_lazer && r.mods.is_empty());

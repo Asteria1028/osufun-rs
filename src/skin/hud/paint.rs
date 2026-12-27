@@ -40,6 +40,11 @@ struct Panel<'a> {
 }
 
 impl Skin {
+    pub(crate) fn framed_field(&self, bounds: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        let width = self.frame_width?;
+        Some(Viewport::new(bounds)?.framed(width).mask)
+    }
+
     pub fn paint_hud(
         &self,
         window: &mut Window,
@@ -47,9 +52,12 @@ impl Skin {
         bounds: Bounds<Pixels>,
         frame: HudFrame<'_>,
     ) {
-        let Some(viewport) = Viewport::new(bounds) else {
+        let Some(mut viewport) = Viewport::new(bounds) else {
             return;
         };
+        if let Some(width) = self.frame_width {
+            viewport = viewport.framed(width);
+        }
         window.with_content_mask(
             Some(ContentMask {
                 bounds: viewport.mask,
@@ -74,6 +82,10 @@ impl Skin {
 impl Panel<'_> {
     fn draw(&mut self) {
         let stats = self.judgements.at(self.ms);
+        // 整屏血条底图可能也画着分数框。先画底图和血量，避免遮暗后画的计数器。
+        for c in self.skin.hud.iter().filter(|c| c.kind == Kind::Health) {
+            self.health(c);
+        }
         for c in &self.skin.hud {
             match c.kind {
                 Kind::Combo => self.number(c, Typeface::Combo, format!("{}x", stats.combo)),
@@ -89,7 +101,7 @@ impl Panel<'_> {
                         self.number(c, Typeface::Score, format!("{n:08}"))
                     }
                 }
-                Kind::Health => self.health(c),
+                Kind::Health => continue,
                 Kind::Progress => self.progress(c),
                 Kind::Keys => self.keys(c),
                 Kind::Errors => self.errors(c),
@@ -137,14 +149,21 @@ impl Panel<'_> {
             self.text(&p, V(w * 0.5, h * 0.5), text, h * 0.9, WHITE);
             return;
         };
-        let p = self.viewport.place(c, V(w, h));
-        let mut x = 0.;
+        // LegacyScoreCounter 与 LegacyAccuracyCounter 的外边距在组件构造时设置，
+        // 不包含在布局 JSON 的 Position 中。
+        let V(mx, my) = match (c.legacy, c.kind) {
+            (true, Kind::Score) => V(10., 0.),
+            (true, Kind::Accuracy) => V(17., 9.),
+            _ => V(0., 0.),
+        };
+        let p = self.viewport.place(c, V(w + 2. * mx, h + 2. * my));
+        let mut x = mx;
         for ch in text.chars() {
             let glyph = font.glyph(ch).unwrap();
             self.image(
                 &p,
                 glyph,
-                V(x + glyph.width * 0.5, h * 0.5),
+                V(x + glyph.width * 0.5, my + h * 0.5),
                 V(glyph.width, glyph.height),
                 SpriteStyle::default(),
             );
@@ -244,61 +263,119 @@ impl Panel<'_> {
     }
 
     fn keys(&mut self, c: &Component) {
-        // 回放解析合并了键盘和鼠标的同侧输入，显示实际的左右两路，不能臆测 K1/M1 分布。
-        let p = self.viewport.place(c, V(48., 108.));
+        // LegacyKeyCounterDisplay 以 46×46 的容器排版，贴图自带的透明留白不能再压进容器。
+        // 标准玩法按 B1 / B2 / B3（烟雾）排列，不按底图上的装饰框数量切分。
         let sample = self.replay.sample(self.ms);
         let (left, right) = self.replay.key_counts(self.ms);
+        let smoke = self.replay.smoke_at(self.ms);
+        let legacy = c.legacy && self.replay.is_lazer;
+        let n = if legacy { 3 } else { 2 };
+        let height = 7.35 + 46. + (n - 1) as f32 * 47.2;
+        let p = self.viewport.place(c, V(46., height));
         if let Some(bg) = self.skin.frame("inputoverlay-background", self.ms) {
+            let length = bg.width * 1.05;
             self.image(
                 &p,
                 bg,
-                V(24., 54.),
-                V(108., 48.),
+                V(47. - bg.height * 0.5, length * 0.5),
+                V(length, bg.height),
                 SpriteStyle {
                     radians: FRAC_PI_2,
                     ..Default::default()
                 },
             );
         }
-        for (y, down, n, key) in [
-            (30., sample.left, left, "L"),
-            (78., sample.right, right, "R"),
-        ] {
-            let tint = if down { GOLD } else { WHITE };
-            let center = V(24., y);
+        let keys = [(sample.left, left), (sample.right, right), smoke];
+        for (i, &(down, count)) in keys[..n].iter().enumerate() {
+            let tint = if !down {
+                WHITE
+            } else if i < 2 {
+                0xffde00
+            } else {
+                0xf8009e
+            };
+            let center = V(23., 7.35 + 23. + i as f32 * 47.2);
+            let scale = if down { 0.8 } else { 1. };
             let text_color = if let Some(image) = self.skin.frame("inputoverlay-key", self.ms) {
-                let side = if down { 39. } else { 46. };
                 self.image(
                     &p,
                     image,
                     center,
-                    V(side, side),
+                    V(image.width * scale, image.height * scale),
                     SpriteStyle {
                         tint,
                         ..Default::default()
                     },
                 );
-                self.skin.settings.input_text.unwrap_or(0x1b1b25)
+                self.skin.settings.input_text.unwrap_or(0x000000)
             } else {
                 self.rect(
                     &p,
                     center,
-                    V(44., 44.),
-                    color(if down { GOLD } else { 0x191b2b }, 0.88),
+                    V(44. * scale, 44. * scale),
+                    color(if down { tint } else { 0x191b2b }, 0.88),
                 );
                 if down { 0x1b1b25 } else { WHITE }
             };
-            let label = if n == 0 {
-                key.to_owned()
+            let label = if count > 0 {
+                count.to_string()
+            } else if legacy {
+                ["B1", "B2", "B3"][i].to_owned()
             } else {
-                n.to_string()
+                ["L", "R"][i].to_owned()
             };
-            let h = (70. / label.len() as f32).min(23.);
-            self.text(&p, center, label, h, text_color);
+            let font = self.skin.font(Typeface::Key);
+            if count > 0
+                && let Some((width, height)) = font.measure(&label)
+            {
+                let k = scale * (42. / width).min(34. / height).min(1.);
+                let mut x = center.0 - width * k * 0.5;
+                for ch in label.chars() {
+                    let digit = font.glyph(ch).unwrap();
+                    let dim = V(digit.width * k, digit.height * k);
+                    self.image(
+                        &p,
+                        digit,
+                        V(x + dim.0 * 0.5, center.1),
+                        dim,
+                        SpriteStyle {
+                            tint: text_color,
+                            ..Default::default()
+                        },
+                    );
+                    x += (digit.width - font.overlap) * k;
+                }
+            } else {
+                let height = (58. / label.len() as f32).min(16.) * scale;
+                self.text(&p, center, label, height, text_color);
+            }
         }
     }
 
     fn health(&mut self, c: &Component) {
+        let marker = self.skin.frame("scorebar-marker", self.ms);
+        let bar = self.skin.frame("scorebar-colour", self.ms);
+        let bg = self.skin.frame("scorebar-bg", self.ms);
+        let offset = if marker.is_some() {
+            V(4.8, 16.)
+        } else {
+            V(12., 12.48)
+        };
+        let natural = match (bg, bar) {
+            (Some(bg), _) => V(bg.width, bg.height),
+            (_, Some(bar)) => V(bar.width + 2. * offset.0, bar.height + 2. * offset.1),
+            _ => V(400., 18.),
+        };
+        let p = self.viewport.place(c, natural);
+        if let Some(bg) = bg {
+            self.image(
+                &p,
+                bg,
+                V(bg.width * 0.5, bg.height * 0.5),
+                V(bg.width, bg.height),
+                SpriteStyle::default(),
+            );
+        }
         let samples = self.replay.health();
         let count = samples.partition_point(|(at, _)| *at <= self.ms);
         let Some(&(ms, hp)) = samples[..count].last() else {
@@ -312,7 +389,10 @@ impl Panel<'_> {
         } else {
             hp
         };
-        let Some(bar) = self.skin.frame("scorebar-colour", self.ms) else {
+        let Some(bar) = bar else {
+            if bg.is_some() {
+                return;
+            }
             let p = self.viewport.place(c, V(400., 18.));
             self.rect(&p, V(200., 9.), V(400., 18.), color(0x151728, 0.9));
             self.rect(
@@ -323,25 +403,7 @@ impl Panel<'_> {
             );
             return;
         };
-        let marker = self.skin.frame("scorebar-marker", self.ms);
-        let bg = self.skin.frame("scorebar-bg", self.ms);
-        let offset = if marker.is_some() {
-            V(4.8, 16.)
-        } else {
-            V(12., 12.48)
-        };
         let dim = V(bar.width, bar.height);
-        let natural = V(dim.0 + offset.0 * 2., dim.1 + offset.1 * 2.);
-        let p = self.viewport.place(c, natural);
-        if let Some(bg) = bg {
-            self.image(
-                &p,
-                bg,
-                V(bg.width * 0.5, bg.height * 0.5),
-                V(bg.width, bg.height),
-                SpriteStyle::default(),
-            );
-        }
         let center = V(offset.0 + dim.0 * 0.5, offset.1 + dim.1 * 0.5);
         let width = dim.0 * hp;
         let mask = p.bounds(V(offset.0 + width * 0.5, center.1), V(width, dim.1));

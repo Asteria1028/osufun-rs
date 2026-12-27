@@ -128,21 +128,27 @@ fn scene(
         move |bounds, _, window, cx| {
             // 布局完成后才知道画布的实际大小。取较小的缩放比例保持纵横比，
             // 以画布中心为原点定位物件，调整窗口尺寸时无需重新解析谱面。
+            let skin = recording.as_ref().and_then(|r| r.skin.as_deref());
+            let stage = if chart.mode == 0 && recording.as_ref().is_some_and(|r| r.hud) {
+                skin.and_then(|s| s.framed_field(bounds)).unwrap_or(bounds)
+            } else {
+                bounds
+            };
             let scale =
-                (f32::from(bounds.size.width) / 640.).min(f32::from(bounds.size.height) / 480.);
+                (f32::from(stage.size.width) / 640.).min(f32::from(stage.size.height) / 480.);
             if scale <= 0. {
                 return;
             }
             let mut painter = Painter {
                 win: window,
                 cx,
-                center: bounds.center(),
+                center: stage.center(),
                 bounds,
                 scale,
                 ms,
                 mods,
                 recording: recording.as_ref(),
-                skin: recording.as_ref().and_then(|r| r.skin.as_deref()),
+                skin,
             };
             match chart.mode {
                 1 => painter.taiko(&chart),
@@ -327,7 +333,7 @@ impl Painter<'_> {
         };
         // 大小不一的自制数字可能远大于默认尺寸。HUD 限制在右下角，避免盖住物件。
         let scale = match face {
-            Typeface::Circle => scale,
+            Typeface::Circle | Typeface::Key => scale,
             Typeface::Combo | Typeface::Score => scale.min(84. / width).min(19. / height),
         };
         let mut x = pos.0 - width * scale * 0.5;

@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn only_full_screen_layouts_constrain_the_playfield() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let load = || {
+        Skin::load(root, &AtomicBool::new(false))
+            .unwrap()
+            .frame_width
+    };
+    let bg = root.join("scorebar-bg.png");
+    let layout = root.join("MainHUDComponents.json");
+    std::fs::write(
+        &layout,
+        br#"[{"Type":"LegacyHealthDisplay","Anchor":9,"Origin":9}]"#,
+    )
+    .unwrap();
+    std::fs::write(&bg, png(1366, 80)).unwrap();
+    assert_eq!(load(), None);
+    image::RgbaImage::new(1366, 786).save(&bg).unwrap();
+    assert_eq!(load(), None);
+    std::fs::write(&bg, png(1366, 786)).unwrap();
+    assert_eq!(load(), Some(1366.));
+    std::fs::write(
+        layout,
+        br#"[{"Type":"LegacyHealthDisplay","Position":{"x":35,"y":0}}]"#,
+    )
+    .unwrap();
+    assert_eq!(load(), None);
+}
+
+#[test]
 fn slider_uses_cover_only_from_the_selected_base_layer() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

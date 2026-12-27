@@ -90,8 +90,9 @@ pub(crate) struct Skin {
     pub name: String,
     pub settings: Settings,
     hud: Vec<hud::Component>,
+    frame_width: Option<f32>,
     images: HashMap<&'static str, Vec<Sprite>>,
-    fonts: [Digits; 3],
+    fonts: [Digits; 4],
     samples: HashMap<String, Arc<Vec<u8>>>,
     source_bytes: usize,
     transforms: Transforms,
@@ -116,6 +117,7 @@ pub(crate) enum Typeface {
     Circle,
     Score,
     Combo,
+    Key,
 }
 
 /// lazer 的 LegacyMainCirclePiece 先按底图选整套资源。皮肤常用一张透明的
@@ -270,6 +272,7 @@ impl Skin {
                 name,
                 settings,
                 hud,
+                frame_width: None,
                 samples,
                 source_bytes,
                 images: HashMap::new(),
@@ -279,14 +282,15 @@ impl Skin {
         }
         let mut left = IMAGE_BYTES;
         // 字体和静态素材优先，多个字体共用一个前缀时只解码一次。
-        let mut fonts = [Digits::default(), Digits::default(), Digits::default()];
+        let mut fonts = <[Digits; 4]>::default();
+        let has_keys = hud.iter().any(|c| c.kind == hud::Kind::Keys);
         let mut glyphs = HashMap::<String, Sprite>::new();
-        for ((font, cfg), characters) in
-            fonts
-                .iter_mut()
-                .zip(&settings.fonts)
-                .zip(["0123456789", "0123456789.%", "0123456789x"])
-        {
+        for ((font, cfg), characters) in fonts.iter_mut().zip(&settings.fonts).zip([
+            "0123456789",
+            "0123456789.%",
+            "0123456789x",
+            if has_keys { "0123456789" } else { "" },
+        ]) {
             font.overlap = cfg.overlap;
             for c in characters.chars() {
                 files.check()?;
@@ -314,9 +318,7 @@ impl Skin {
             files.check()?;
             // 这些元素互为替代项，大型皮肤常同时携带两套转盘素材。
             let unused = match name {
-                "inputoverlay-background" | "inputoverlay-key" => {
-                    !hud.iter().any(|item| item.kind == hud::Kind::Keys)
-                }
+                "inputoverlay-background" | "inputoverlay-key" => !has_keys,
                 "spinner-bottom" | "spinner-middle2" | "spinner-top" | "spinner-middle"
                 | "spinner-glow" => images.contains_key("spinner-circle"),
                 "spinner-background" | "spinner-metre" | "spinner-osu" => {
@@ -327,7 +329,11 @@ impl Skin {
                     images.contains_key("scorebar-marker")
                         || !images.contains_key("scorebar-colour")
                 }
-                "scorebar-marker" | "scorebar-bg" => !images.contains_key("scorebar-colour"),
+                "scorebar-marker" => !images.contains_key("scorebar-colour"),
+                "scorebar-bg" => {
+                    !images.contains_key("scorebar-colour")
+                        && !hud.iter().any(|c| c.kind == hud::Kind::Health)
+                }
                 _ => false,
             };
             if unused {
@@ -338,7 +344,13 @@ impl Skin {
             } else {
                 format!("{name}-")
             };
-            let budget = element_budget(name);
+            // 可能是含分数框、边框与按键槽的整屏底图。给静态首帧保留足够清晰度。
+            let budget = if name == "scorebar-bg" && hud.iter().any(|c| c.kind == hud::Kind::Health)
+            {
+                1536 * 864 * 4
+            } else {
+                element_budget(name)
+            };
             if let Some(first) = sprite(&mut files, &format!("{prefix}0"), &mut left, budget) {
                 let count = (1..MAX_FRAMES)
                     .find(|i| !files.has_sprite(&format!("{prefix}{i}")))
@@ -377,9 +389,14 @@ impl Skin {
                 || settings.slider_border.is_some(),
             "未找到可用的 osu!standard 皮肤元素"
         );
+        let frame_width = images
+            .get("scorebar-bg")
+            .and_then(|frames| frames.first())
+            .and_then(|bg| hud::frame_width(&hud, bg));
         Ok(Self {
             name,
             hud,
+            frame_width,
             settings,
             images,
             fonts,

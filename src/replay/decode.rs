@@ -136,10 +136,10 @@ pub(super) fn parse(bytes: &[u8], mode: u8, cancel: &AtomicBool) -> Result<Repla
     let first_ms = frames.first().context("回放没有可用的输入帧")?.ms;
     let last_ms = frames.last().unwrap().ms;
     ensure!(!cancel.load(Ordering::Acquire), "已取消回放读取");
-    let presses = if mode == 0 {
+    let (presses, smoke) = if mode == 0 {
         key_presses(&frames, clock_rate)
     } else {
-        Vec::new()
+        Default::default()
     };
     Ok(Replay {
         mode,
@@ -166,6 +166,7 @@ pub(super) fn parse(bytes: &[u8], mode: u8, cancel: &AtomicBool) -> Result<Repla
         last_ms,
         frames,
         presses,
+        smoke,
     })
 }
 

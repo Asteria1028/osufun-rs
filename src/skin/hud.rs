@@ -71,6 +71,7 @@ pub(super) struct Component {
     average: bool,
     vertical: bool,
     circular: bool,
+    legacy: bool,
 }
 
 fn number(v: &Value) -> Option<f32> {
@@ -168,8 +169,34 @@ impl Component {
             average: settings["show_moving_average"].as_bool().unwrap_or(true),
             vertical: !name.contains("LegacyBarHitErrorMeter"),
             circular: name.ends_with("SongProgress"),
+            legacy: name.rsplit('.').next()?.starts_with("Legacy"),
         })
     }
+}
+
+/// 普通短血条沿用窗口锚点。只对从左上角铺开的整屏装饰启用固定画幅，
+/// 避免干扰玩家在 lazer 编辑器里单独移动或缩放过的组件。
+pub(super) fn frame_width(items: &[Component], bg: &super::Sprite) -> Option<f32> {
+    if !(1024.0..=2560.0).contains(&bg.width)
+        || !(704.0..=864.0).contains(&bg.height)
+        || matches!(bg.image.as_bytes(0), Some([_, _, _, 0]))
+    {
+        return None;
+    }
+    items
+        .iter()
+        .any(|c| {
+            c.kind == Kind::Health
+                && c.legacy
+                && c.anchor == V(0., 0.)
+                && c.origin == V(0., 0.)
+                && c.offset == V(0., 0.)
+                && c.scale == V(1., 1.)
+                && c.angle == 0.
+                && c.width.is_none()
+                && c.height.is_none()
+        })
+        .then_some(bg.width)
 }
 
 pub(super) fn read(files: &mut Files<'_>) -> Vec<Component> {
@@ -240,6 +267,36 @@ mod tests {
         assert_eq!(hud[0].width, Some(2048.));
         assert_eq!(hud[0].scale, V(4., 0.25));
         assert!(Component::parse(&json!({"Type":"LegacyScoreCounter","Scale":{"X":0.}})).is_none());
+    }
+
+    #[test]
+    fn full_screen_artwork_and_its_counters_share_a_design_space() {
+        let health =
+            Component::parse(&json!({"Type":"LegacyHealthDisplay","Anchor":9,"Origin":9})).unwrap();
+        let score = Component::parse(&json!({"Type":"LegacyScoreCounter","Anchor":33,"Origin":33}))
+            .unwrap();
+        let keys = Component::parse(&json!({"Type":"LegacyKeyCounterDisplay","Anchor":34,"Origin":33,"Position":{"x":0,"y":-64}})).unwrap();
+        for (w, h) in [
+            (610., 454.),
+            (980., 704.),
+            (1300., 704.),
+            (1300., 525.),
+            (1960., 920.),
+        ] {
+            let bounds = Bounds::new(point(px(120.), px(64.)), size(px(w), px(h)));
+            let vp = geometry::Viewport::new(bounds).unwrap().framed(1366.);
+            assert!(vp.mask.size.width <= px(w - 11.99) && vp.mask.size.height <= px(h - 106.99));
+            let frame = vp.place(&health, V(1366., 786.));
+            let number = vp.place(&score, V(153., 66.));
+            let input = vp.place(&keys, V(46., 147.75));
+            for (a, b) in [
+                (number.point(153., 0.), frame.point(1366., 0.)),
+                (input.point(23., 30.35), frame.point(1343., 350.35)),
+                (vp.mask.center(), frame.point(683., 384.)),
+            ] {
+                assert!((a.x - b.x).abs() < px(0.001) && (a.y - b.y).abs() < px(0.001));
+            }
+        }
     }
 
     #[test]

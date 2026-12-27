@@ -16,7 +16,7 @@ impl Font {
 
 pub(crate) struct Settings {
     pub(super) name: String,
-    pub(super) fonts: [Font; 3],
+    pub(super) fonts: [Font; 4],
     pub(super) colors: Vec<u32>,
     pub(super) fps: Option<f32>,
     pub(super) layered_hitsounds: bool,
@@ -45,6 +45,7 @@ impl Settings {
                 Font::new("default", -2.),
                 Font::new("score", 0.),
                 Font::new("score", 0.),
+                Font::new("scoreentry", 1.),
             ],
             colors: Vec::new(),
             fps: None,
