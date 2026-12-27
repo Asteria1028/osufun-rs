@@ -114,6 +114,20 @@ fn profile_fits_long_song_and_all_toolbar_actions(cx: &mut TestAppContext) {
                 profile.dashboard.input.entity_id()
             );
             let original_top = w.find("score-hero").bounds().top();
+            if width == 930. {
+                // 两层渐变应完整覆盖图片圆角的半透明像素，不能和图片再做一次相同的裁切。
+                let hero = w.find("score-hero").bounds().scale(w.scale_factor());
+                let shades = w
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|q| {
+                        q.bounds == hero
+                            && q.corner_radii == Default::default()
+                            && q.content_mask.bounds.contains(&hero.origin)
+                    })
+                    .count();
+                assert_eq!(shades, 2, "成绩封面的横向和纵向遮罩");
+            }
             for extra_long in [false, true] {
                 if extra_long {
                     view.update(cx, |s, cx| {

@@ -1,6 +1,17 @@
 //! 单局封面、评级和操作入口。
 use super::*;
 
+/// 图片的圆角已经做过抗锯齿，遮罩再裁圆角会使半透明边缘漏出原图颜色。
+/// 使用页面底色的矩形渐变，圆角外的底色保持不变，也无需额外绘制描边。
+fn shade(angle: f32, from: f32, to: f32) -> Div {
+    let background = rgb(BG);
+    div().absolute().inset_0().bg(linear_gradient(
+        angle,
+        linear_color_stop(background.opacity(from), 0.),
+        linear_color_stop(background.opacity(to), 1.),
+    ))
+}
+
 fn tag(label: impl Into<SharedString>, color: u32) -> Div {
     strong(label, 12., color)
         .rounded(px(7.))
@@ -180,28 +191,8 @@ impl Studio {
                         )),
                 ),
             })
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(15.))
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(rgba(0x0c0e1ce6), 0.),
-                        linear_color_stop(rgba(0x100e1b45), 1.),
-                    )),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(15.))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(rgba(0x100e1b12), 0.),
-                        linear_color_stop(rgba(0x10101bdc), 1.),
-                    )),
-            )
+            .child(shade(90., 0.90, 0.27))
+            .child(shade(180., 0.07, 0.86))
             .child(
                 row()
                     .relative()
