@@ -190,8 +190,7 @@ impl Music {
             cx.notify();
         })
         .detach();
-        let search =
-            cx.new(|cx| InputState::new(w, cx).placeholder("搜索本机曲名、歌手或谱面集 ID"));
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder("曲名、歌手或谱面集 ID"));
         cx.subscribe_in(&search, w, |s, _, event, win, cx| match event {
             InputEvent::Change => {
                 s.music_panel(MusicPanel::Library, cx);

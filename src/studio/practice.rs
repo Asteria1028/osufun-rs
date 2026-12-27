@@ -86,8 +86,7 @@ pub(crate) struct Practice {
 
 impl Practice {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Studio>) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(w, cx).placeholder("搜索本机曲名、歌手、谱师或 ID"));
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder("曲名、歌手、谱师或 ID"));
         let ranges =
             std::array::from_fn(|_| cx.new(|cx| InputState::new(w, cx).placeholder("不限")));
         let account_search = cx.new(|cx| InputState::new(w, cx).placeholder("搜索玩家名或 ID"));
