@@ -5,6 +5,16 @@
 //! 1. 从 [`studio::Studio`] 的初始化找到搜索框订阅。
 //! 2. 在 `studio/discovery.rs` 跟踪查询、分页和结果去重。
 //! 3. 回到 [`ui`] 看 GPUI 如何把更新后的状态绘制成卡片。
+//!
+//! ## 跟踪一帧回放
+//!
+//! - [`studio::Playback`] 是窗口里的独立 GPUI 实体，持有播放器和复盘选择。
+//! - [`preview::Player`] 管理时钟。播放时按原局倍率推进，拖动时可以单独预览某个时刻。
+//! - [`replay::Replay::sample`] 按时间查询输入。光标、按键栏和皮肤 HUD 共用这次查询。
+//! - [`playfield::FieldTransform`] 把谱面坐标转换成画布坐标，物件与复盘标记共用它。
+//!
+//! 成绩卡使用另一条绘制路径。[`scorecard::Card`] 准备单张卡片的数据，
+//! [`scorecard`] 在后台生成图片，编辑器只显示完成的结果。
 
 mod api;
 mod batch;
