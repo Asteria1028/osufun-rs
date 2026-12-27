@@ -632,17 +632,20 @@ impl Playback {
             .py(px(9.))
             .gap(px(7.))
             .child(top)
-            .child(with_scrollbar(
-                "compare-bar",
-                &c.scroll,
-                col()
-                    .id("compare-scroll")
-                    .size_full()
-                    .track_scroll(&c.scroll)
-                    .overflow_y_scroll()
-                    .lock_scroll_axis()
-                    .child(body)
-                    .test_support(),
-            ))
+            .child(
+                self.scroll_frame(
+                    "compare-bar",
+                    &c.scroll,
+                    col()
+                        .id("compare-scroll")
+                        .size_full()
+                        .track_scroll(&c.scroll)
+                        .overflow_y_scroll()
+                        .lock_scroll_axis()
+                        .child(body)
+                        .test_support(),
+                    cx,
+                ),
+            )
     }
 }

@@ -1750,7 +1750,7 @@ fn lazer_clips_persist_across_attempts_and_only_build_visible_rows(cx: &mut Test
         assert!(weak.upgrade().is_none());
         drop_files(cx, handle, vec![faster.clone(), osz.clone()]);
         wait_for_load(cx, &view);
-        let child = cx
+        let (child, scroll, before) = cx
             .update_window(handle.into(), |_, w, cx| {
                 w.render_frame(cx);
                 let child = view.read(cx).preview.playback().unwrap().clone();
@@ -1816,9 +1816,39 @@ fn lazer_clips_persist_across_attempts_and_only_build_visible_rows(cx: &mut Test
                 w.render_frame(cx);
                 assert!(w.try_find(("clip-play", 0usize)).is_none());
                 assert!(w.find(("clip-play", 31usize)).visible());
-                child
+                // 片段在 Playback 子实体内，滚轮也应遵循主窗口的平滑滚动选项。
+                let position = w.find("clip-scroll").bounds().center();
+                let scroll = child
+                    .read(cx)
+                    .clips
+                    .as_ref()
+                    .unwrap()
+                    .scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .clone();
+                let from = scroll.offset().y;
+                w.dispatch_event(
+                    PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                        position,
+                        delta: gpui_kit::ScrollDelta::Lines(point(0., 3.)),
+                        touch_phase: gpui_kit::TouchPhase::Moved,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert_eq!(scroll.offset().y, from);
+                (child, scroll, from)
             })
             .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(230));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.simulate_next_frame(cx);
+            w.render_frame(cx);
+            assert!(scroll.offset().y > before);
+        })
+        .unwrap();
         cx.simulate_keystrokes(handle.into(), "escape");
         cx.update(|cx| {
             assert!(!child.read(cx).clips_open());

@@ -32,7 +32,6 @@ use gpui_kit::{
     component::{
         Icon, InteractiveElementExt,
         input::{Input, Textarea},
-        scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode},
         spinner::Spinner,
         tooltip::Tooltip,
     },
@@ -116,43 +115,6 @@ fn col() -> Div {
     div().flex().flex_col()
 }
 
-// The bar must be a sibling of the viewport. As a child of the moving content
-// it would inherit the scroll offset and get clipped when dragged down.
-fn with_scrollbar(
-    id: &'static str,
-    handle: &(impl ScrollbarHandle + Clone),
-    viewport: impl IntoElement,
-) -> Div {
-    div()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .overflow_hidden()
-        .child(viewport)
-        .child(
-            Scrollbar::vertical(handle)
-                .id(id)
-                .mode(ScrollbarMode::Always)
-                .styles(|s| {
-                    s.track(|t| {
-                        t.width(px(14.))
-                            .bg(transparent_black())
-                            .border_color(transparent_black())
-                    })
-                    .track_hover(|t| t.bg(transparent_black()))
-                    .track_active(|t| t.bg(transparent_black()))
-                    .thumb(|t| {
-                        t.bg(rgb(0x56596e))
-                            .width(px(6.))
-                            .radius(px(5.))
-                            .min_length(px(38.))
-                    })
-                    .thumb_hover(|t| t.bg(rgb(0x959ab0)).width(px(9.)))
-                    .thumb_active(|t| t.bg(rgb(PINK)).width(px(9.)))
-                }),
-        )
-}
 fn space() -> Div {
     div().flex_1()
 }

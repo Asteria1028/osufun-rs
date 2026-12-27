@@ -1,7 +1,8 @@
 //! 普通列表和虚拟列表共用的平滑滚动。滚动句柄记录当前显示位置，
 //! 动画目标单独保存在 Motion 中，保证滚动条、布局和预取使用同一坐标。
 use super::*;
-use crate::preferences::Scrolling;
+use crate::{preferences::Scrolling, studio::Playback};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 impl Studio {
@@ -13,6 +14,60 @@ impl Studio {
     ) -> Div {
         frame(id, handle, viewport, self.library.settings.scroll, None)
     }
+}
+
+impl Playback {
+    pub(super) fn scroll_frame(
+        &self,
+        id: &'static str,
+        handle: &(impl ScrollbarHandle + Clone),
+        viewport: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        let settings = self
+            .owner
+            .upgrade()
+            .map(|s| s.read(cx).library.settings.scroll)
+            .unwrap_or_default();
+        frame(id, handle, viewport, settings, None)
+    }
+}
+
+// 滚动条和内容区是同级元素，否则拖动时滑块也会跟着列表内容一起移动，被视口裁掉。
+fn with_scrollbar(
+    id: &'static str,
+    handle: &(impl ScrollbarHandle + Clone),
+    viewport: impl IntoElement,
+) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_hidden()
+        .child(viewport)
+        .child(
+            Scrollbar::vertical(handle)
+                .id(id)
+                .mode(ScrollbarMode::Always)
+                .styles(|s| {
+                    s.track(|t| {
+                        t.width(px(14.))
+                            .bg(transparent_black())
+                            .border_color(transparent_black())
+                    })
+                    .track_hover(|t| t.bg(transparent_black()))
+                    .track_active(|t| t.bg(transparent_black()))
+                    .thumb(|t| {
+                        t.bg(rgb(0x56596e))
+                            .width(px(6.))
+                            .radius(px(5.))
+                            .min_length(px(38.))
+                    })
+                    .thumb_hover(|t| t.bg(rgb(0x959ab0)).width(px(9.)))
+                    .thumb_active(|t| t.bg(rgb(PINK)).width(px(9.)))
+                }),
+        )
 }
 
 pub(super) fn frame(

@@ -173,7 +173,7 @@ impl Playback {
                         .child(info_tip("clip-note", "同一难度版本和玩法的回放共用收藏。")),
                 )
             })
-            .child(with_scrollbar("clip-bar", &panel.scroll, list))
+            .child(self.scroll_frame("clip-bar", &panel.scroll, list, cx))
     }
 
     fn clip_row(&self, index: usize, clip: Clip, cx: &mut Context<Self>) -> Div {

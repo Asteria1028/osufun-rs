@@ -2,7 +2,7 @@ use super::*;
 mod stage;
 mod words;
 use crate::studio::{MusicPanel, Order, Section};
-use gpui_kit::component::slider::Slider;
+use gpui_kit::component::{scroll::ScrollbarHandle, slider::Slider};
 use std::ops::Range;
 
 impl Studio {
