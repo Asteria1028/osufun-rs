@@ -235,7 +235,13 @@ fn replay_drop_controls_and_layout(cx: &mut TestAppContext) {
     let osr = temp.path().join("test.osr");
     let osz = temp.path().join("map.osz");
     std::fs::write(&osr, fixture(&osz)).unwrap();
-    for (width, height) in [(930., 600.), (930., 850.), (1280., 720.), (1420., 908.)] {
+    for (width, height) in [
+        (930., 600.),
+        (930., 725.),
+        (930., 850.),
+        (1280., 720.),
+        (1420., 908.),
+    ] {
         let (handle, view) = profile(cx, width, height);
         drop_files(cx, handle, vec![osz.clone(), osr.clone()]);
         wait_for_load(cx, &view);
@@ -318,6 +324,10 @@ fn replay_drop_controls_and_layout(cx: &mut TestAppContext) {
                     "{width}×{height} {id}"
                 );
             }
+            assert!(
+                w.find("replay-dimming").bounds().bottom() + px(8.)
+                    < w.find("replay-field").bounds().bottom()
+            );
             w.click("replay-hud", cx);
             assert!(!view.read(cx).library.settings.replay.skin_hud);
             w.click(("replay-dim", 3usize), cx);

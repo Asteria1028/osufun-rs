@@ -105,16 +105,8 @@ impl Playback {
             .skin
             .as_ref()
             .map_or_else(|| "默认皮肤".to_owned(), |skin| skin.name.clone());
-        let detail = track.skin.as_ref().map_or_else(
-            || "使用内置图形与合成打击声".into(),
-            |skin| {
-                format!(
-                    "{}  ·  {:.1} MiB",
-                    skin.name,
-                    skin.bytes() as f32 / 1048576.
-                )
-            },
-        );
+        // 皮肤占用统计需要锁定贴图缓存，只在真正展示提示时查询。
+        let skin = track.skin.as_ref().map(Arc::downgrade);
         let presets = [
             ("replay-native", "默认皮肤", I::Palette, ReplaySkin::Native),
             (
@@ -154,6 +146,14 @@ impl Playback {
                 .flex_1()
                 .min_w_0()
                 .h(px(if short { 31. } else { 35. }))
+                .tooltip(move |w, cx| {
+                    Tooltip::new(if folder {
+                        "从本机文件夹加载皮肤"
+                    } else {
+                        "选择皮肤文件，也可以直接拖入 .osk"
+                    })
+                    .build(w, cx)
+                })
                 .on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |s, cx| s.pick_skin(folder, cx));
                 })
@@ -162,20 +162,23 @@ impl Playback {
 
         let has_hud = track.skin.as_ref().is_some_and(|s| s.has_hud());
         let hud_caption = if !has_hud {
-            "沿用默认布局"
+            "默认布局"
         } else if track.options.skin_hud {
-            "使用皮肤布局"
+            ""
         } else {
             "紧凑布局"
         };
-        let story_caption = if self.story_loading.is_some() {
-            "正在读取贴图…"
-        } else if track
+        let has_sounds = track.sound_count() > 0;
+        let has_story = track
             .storyboard
             .as_ref()
-            .is_some_and(|s| s.has_sprites() || !s.samples().is_empty())
-        {
-            "已就绪"
+            .is_some_and(|s| s.has_sprites() || !s.samples().is_empty());
+        let story_caption = if self.story_loading.is_some() {
+            "正在读取贴图…"
+        } else if track.story_warning.is_some() {
+            "部分资源不可用"
+        } else if has_story {
+            ""
         } else {
             "此图无故事板"
         };
@@ -193,11 +196,7 @@ impl Playback {
                 "打击音效",
                 track.options.hits,
                 Switch::Sounds,
-                if track.sound_count() == 0 {
-                    "暂无音效"
-                } else {
-                    ""
-                },
+                if has_sounds { "" } else { "本局无音效" },
             ),
             (
                 "replay-story",
@@ -214,17 +213,33 @@ impl Playback {
                 match &track.video {
                     None => "此图无视频",
                     Some(_) if video_error.is_some() => "使用静态背景",
-                    Some(_) => "本机视频",
+                    Some(_) => "",
                 },
             ),
         ]
         .into_iter()
         .map(|(id, label, on, setting, caption)| {
-            let reason = match setting {
-                Switch::Video => video_error.clone(),
-                Switch::Story => track.story_warning.clone(),
+            // 开关保存的是回放偏好。资源缺失时保留操作，降低亮度并说明何时生效。
+            let missing = match setting {
+                Switch::Video => track.video.is_none() || video_error.is_some(),
+                Switch::Story => !has_story,
+                Switch::SkinHud => !has_hud,
+                Switch::Sounds => !has_sounds,
+            };
+            let reason: Option<SharedString> = match setting {
+                Switch::Video if track.video.is_none() => {
+                    Some("更改会保存，在有背景视频的谱面上生效。".into())
+                }
+                Switch::Video => video_error.clone().map(Into::into),
+                Switch::Story if track.story_warning.is_some() => {
+                    track.story_warning.clone().map(Into::into)
+                }
+                Switch::Story if !has_story => Some("更改会保存，在有故事板的谱面上生效。".into()),
                 Switch::SkinHud if !has_hud => {
-                    Some("当前皮肤未提供 HUD，切换到有布局的皮肤后生效。".to_owned())
+                    Some("当前皮肤未提供 HUD，切换到有布局的皮肤后生效。".into())
+                }
+                Switch::Sounds if !has_sounds => {
+                    Some("更改会保存，在有打击音效的回放中生效。".into())
                 }
                 _ => None,
             };
@@ -238,8 +253,12 @@ impl Playback {
                 .bg(rgb(RAISED))
                 .child(label)
                 .child(space())
-                .child(text(caption, 11., MUTED))
-                .child(motion::toggle(on))
+                .when(!caption.is_empty(), |b| b.child(text(caption, 11., MUTED)))
+                .child(
+                    row()
+                        .when(missing, |b| b.opacity(0.58))
+                        .child(motion::toggle(on)),
+                )
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus, cx);
                     s.update_options(cx, |opt| match setting {
@@ -317,7 +336,22 @@ impl Playback {
                     .child(text("当前皮肤", 12., MUTED).flex_shrink_0())
                     .child(strong(skin_name, 14., INK).truncate().min_w_0().flex_1())
                     .id("skin-active")
-                    .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
+                    .tooltip(move |w, cx| {
+                        let detail = skin
+                            .as_ref()
+                            .and_then(std::sync::Weak::upgrade)
+                            .map_or_else(
+                                || "使用内置图形与合成打击声".into(),
+                                |skin| {
+                                    format!(
+                                        "{}  ·  {:.1} MiB",
+                                        skin.name,
+                                        skin.bytes() as f32 / 1048576.
+                                    )
+                                },
+                            );
+                        Tooltip::new(detail).build(w, cx)
+                    })
                     .test_support(),
             )
             .children(presets)
@@ -332,9 +366,6 @@ impl Playback {
                     .child(row().rounded(px(9.)).bg(rgb(BG)).p(px(2.)).children(dim))
                     .test_support(),
             )
-            .when(!short, |el| {
-                el.child(text("也可以拖入 .osk 更换皮肤", 12., FAINT))
-            })
     }
 
     pub(super) fn mistake_controls(
