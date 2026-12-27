@@ -385,21 +385,7 @@ impl Studio {
             .child(self.preview_parameters(diff, detail.bpm, cx))
             .child(rule())
             .child(self.difficulties(cx))
-            .child(
-                action(
-                    "preview-download",
-                    I::Download,
-                    format!("下载谱面 · {}", self.library.kind.title()),
-                    true,
-                )
-                .h(px(40.))
-                .on_click(cx.listener(|s, _, _, cx| {
-                    if let Some(m) = s.inspector().selected.clone() {
-                        s.enqueue(vec![m], cx)
-                    }
-                }))
-                .test_support(),
-            );
+            .child(self.preview_download(map.sid, cx));
         row()
             .flex_1()
             .min_h_0()
