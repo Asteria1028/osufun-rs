@@ -109,6 +109,30 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
             assert!(w.find("practice-previous").bounds().right() <= px(width));
             assert!(w.try_find("practice-highest").is_none());
             assert!(w.find("practice-reset").bounds().right() <= px(width));
+            // 真实曲库中对照录像和满连收益可能同时返回，不能让新增的第二行把操作挤出首屏。
+            view.update(cx, |s, cx| {
+                let row = s.practice.selected.as_mut().unwrap();
+                row.pp = Some(125.4);
+                row.fc = Some(299.9);
+                row.place = Some(100);
+                row.gain = Some(1.25);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            let detail = w.find("practice-detail").bounds();
+            if height < 744. {
+                assert!(w.find("practice-weighted-gain").visible());
+            }
+            for id in ["practice-add-list", "practice-similar", "practice-skills"] {
+                let b = w.find(id).bounds();
+                assert!(
+                    b.left() >= detail.left()
+                        && b.right() <= detail.right()
+                        && b.bottom() <= detail.bottom()
+                        && b.size.width >= px(72.),
+                    "{id} {width}×{height} {b:?} {detail:?}"
+                );
+            }
             w.click(("practice-item", 1usize), cx);
         })
         .unwrap();

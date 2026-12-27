@@ -5,15 +5,19 @@ fn detail_field(short: bool, label: &'static str, value: String, color: u32) -> 
     if !short {
         return stat(label, value, color);
     }
+    compact_field(label, value, color)
+}
+
+fn compact_field(label: impl Into<SharedString>, value: String, color: u32) -> Div {
     col()
         .flex_1()
         .min_w_0()
-        .child(text(label, 11., MUTED).line_height(px(14.)))
+        .child(text(label, 11., MUTED).line_height(px(14.)).truncate())
         .child(strong(value, 14., color).line_height(px(19.)).truncate())
 }
 
 impl Studio {
-    fn practice_comparisons(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn practice_comparisons(&self, short: bool, cx: &mut Context<Self>) -> Option<Div> {
         let choices = self.practice.comparisons;
         let previous = choices.previous;
         let highest = choices.highest;
@@ -21,6 +25,7 @@ impl Studio {
         let compare =
             |id: &'static str, icon, title: &'static str, hint: &'static str, target: Attempt| {
                 action(id, icon, title, false)
+                    .h(px(if short { 30. } else { 34. }))
                     .px(px(6.))
                     .flex_1()
                     .min_w_0()
@@ -293,21 +298,45 @@ impl Studio {
                     ))
                     .child(detail_field(short, "尝试", e.attempts.to_string(), INK)),
             )
-            .children(self.practice_comparisons(cx));
+            .children(self.practice_comparisons(short, cx));
         if let Some(pp) = e.pp {
-            body = body.child(
-                row()
-                    .child(detail_field(short, "预估 PP", format!("{pp:.1}"), ACCENT))
-                    .when_some(e.fc, |r, fc| {
-                        r.child(detail_field(short, "FC 预估", format!("{fc:.1}"), MINT))
-                    }),
-            );
-            if let Some(fc) = e.fc.filter(|&v| v - pp >= 0.05 || e.place.is_some()) {
+            let estimates = row()
+                .gap(px(4.))
+                .child(detail_field(short, "预估 PP", format!("{pp:.1}"), ACCENT))
+                .when_some(e.fc, |r, fc| {
+                    r.child(detail_field(short, "FC 预估", format!("{fc:.1}"), MINT))
+                });
+            let delta =
+                e.fc.filter(|&v| v - pp >= 0.05 || e.place.is_some())
+                    .map(|fc| fc - pp);
+            let weighted = e.place.zip(e.gain);
+            // 后台补齐收益后不要把小窗的操作按钮挤出首屏。
+            if short {
+                return body.child(
+                    estimates
+                        .when_some(delta, |r, change| {
+                            r.child(compact_field("单曲提升", format!("{change:+.1}"), MINT))
+                        })
+                        .when_some(weighted, |r, (place, gain)| {
+                            r.child(
+                                compact_field(format!("BP {place}"), format!("{gain:+.2}"), GOLD)
+                                    .id("practice-weighted-gain")
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new("预计满连后的 BP 顺位与加权 PP 增益")
+                                            .build(w, cx)
+                                    })
+                                    .test_support(),
+                            )
+                        }),
+                );
+            }
+            body = body.child(estimates);
+            if let Some(change) = delta {
                 body = body.child(
                     row()
                         .justify_between()
-                        .child(strong(format!("单曲 {:+.1} PP", fc - pp), 12., MINT))
-                        .when_some(e.place.zip(e.gain), |r, (place, gain)| {
+                        .child(strong(format!("单曲 {change:+.1} PP"), 12., MINT))
+                        .when_some(weighted, |r, (place, gain)| {
                             r.child(strong(format!("BP {place} · +{gain:.2}"), 12., GOLD))
                         }),
                 );
@@ -354,7 +383,7 @@ impl Studio {
         }
         if m.key > 0 {
             let key = m.key;
-            body = body.child(
+            let actions =
                 row()
                     .gap(px(6.))
                     .child(
@@ -380,18 +409,34 @@ impl Studio {
                             .child(text("相似谱面", 12., INK))
                             .on_click(cx.listener(|s, _, w, cx| s.practice_similar(w, cx)))
                             .test_support(),
-                    ),
-            );
+                    );
             if e.mode == 0 {
-                body = body.child(
-                    button("practice-skills")
-                        .h(action_height)
-                        .bg(rgb(SOFT))
-                        .child(icon(I::ChartSpline, 15., ACCENT))
-                        .child(strong("谱面分析与推荐", 12., ACCENT))
-                        .on_click(cx.listener(move |s, _, _, cx| s.analyze_practice(key, cx)))
-                        .test_support(),
-                );
+                let skills = button("practice-skills")
+                    .h(action_height)
+                    .gap(px(4.))
+                    .bg(rgb(SOFT))
+                    .child(icon(I::ChartSpline, 15., ACCENT))
+                    .child(strong(
+                        if short {
+                            "分析推荐"
+                        } else {
+                            "谱面分析与推荐"
+                        },
+                        12.,
+                        ACCENT,
+                    ))
+                    .tooltip(|w, cx| {
+                        Tooltip::new("分析谱面中的跳跃和连打，推荐相近的练习谱面").build(w, cx)
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| s.analyze_practice(key, cx)))
+                    .test_support();
+                body = if short {
+                    body.child(actions.child(skills.flex_1()))
+                } else {
+                    body.child(actions).child(skills)
+                };
+            } else {
+                body = body.child(actions);
             }
             if e.score_key == 0 {
                 body = body
