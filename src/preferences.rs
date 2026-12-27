@@ -144,6 +144,8 @@ pub struct Preferences {
     pub animations: bool,
     pub scroll: Scrolling,
     pub replay: ReplayOptions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) movie_layout: Option<Box<crate::preview::export::layout::Layout>>,
     pub network: crate::network::Settings,
     pub tray: bool,
     pub shortcuts: [String; DEFAULT_KEYS.len()],
@@ -184,6 +186,7 @@ impl Default for Preferences {
             animations: true,
             scroll: Scrolling::default(),
             replay: Default::default(),
+            movie_layout: None,
             network: Default::default(),
             tray: false,
             shortcuts: DEFAULT_KEYS.map(String::from),
