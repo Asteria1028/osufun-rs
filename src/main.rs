@@ -8,6 +8,7 @@
 
 mod api;
 mod batch;
+mod beatmap;
 mod cache;
 mod diagnostics;
 mod download;

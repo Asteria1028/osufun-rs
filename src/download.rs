@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File},
-    io::{BufReader, BufWriter, Read, Write},
+    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
@@ -22,6 +22,10 @@ use std::{
 };
 use tempfile::NamedTempFile;
 use zip::ZipArchive;
+
+// 按解压后的 .osu 字节数计算，只约束读取难度时的开销，不限制整首音频或视频的体积。
+pub(crate) const CHART_FILE_LIMIT: u64 = 16 * 1024 * 1024;
+pub(crate) const CHART_SCAN_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Package {
@@ -413,7 +417,7 @@ impl Downloader {
         check()?;
         if job.path.is_file() {
             let f = File::open(&job.path)?;
-            return validate(&f, sid).context("目标处已有无效文件，请先移动该文件");
+            return validate(&f, sid, &job.cancel).context("目标处已有无效文件，请先移动该文件");
         }
         let dir = job.path.parent().context("无效下载路径")?;
         fs::create_dir_all(dir)?;
@@ -580,9 +584,9 @@ impl Downloader {
         tmp.flush()?;
         if direct && job.kind != Package::Full {
             check()?;
-            tmp = filter_archive(tmp, job.kind, dir).context(InvalidArchive)?;
+            tmp = filter_archive(tmp, job.kind, dir, &job.cancel).context(InvalidArchive)?;
         }
-        let receipt = validate(tmp.as_file(), sid).context(InvalidArchive)?;
+        let receipt = validate(tmp.as_file(), sid, &job.cancel).context(InvalidArchive)?;
         check()?;
         tmp.persist_noclobber(&job.path)?;
         Ok(receipt)
@@ -597,31 +601,95 @@ impl std::fmt::Display for InvalidArchive {
     }
 }
 
-// The backup mirror has no native Mini format. Keep charts, music, samples
-// and per-difficulty backgrounds without extracting any file into the game.
-fn filter_archive(source: NamedTempFile, kind: Package, dir: &Path) -> Result<NamedTempFile> {
-    let mut zip = ZipArchive::new(source.as_file())?;
+// raw_copy_file 内部直接调用 io::copy。把取消检查放在底层读取，处理大文件时也能停止。
+struct ArchiveInput<'a> {
+    file: &'a File,
+    cancel: &'a AtomicBool,
+}
+
+impl Read for ArchiveInput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::other("已取消"));
+        }
+        self.file.read(buf)
+    }
+}
+impl Seek for ArchiveInput<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.file.seek(position)
+    }
+}
+
+fn read_chart(
+    mut entry: zip::read::ZipFile<'_, impl Read>,
+    limit: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+    let size = entry.size();
+    ensure!((1..=CHART_FILE_LIMIT).contains(&size), "谱面文件大小异常");
+    ensure!(size <= limit, "谱面包中的难度文件过大");
+    let mut bytes = vec![0; size as usize];
+    for chunk in bytes.chunks_mut(64 * 1024) {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        entry.read_exact(chunk)?;
+    }
+    // 读至结尾触发 CRC 校验，并拒绝实际长度超过目录记录的条目。
+    ensure!(entry.read(&mut [0])? == 0, "谱面文件大小与目录不符");
+    Ok(bytes)
+}
+
+fn mini_backgrounds(
+    zip: &mut ZipArchive<impl Read + Seek>,
+    mut remaining: u64,
+    cancel: &AtomicBool,
+) -> Result<HashSet<String>> {
+    let mut charts = Vec::new();
+    for (i, name) in zip.file_names().enumerate() {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        if name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("osu"))
+        {
+            ensure!(charts.len() < 512, "压缩包内谱面过多");
+            charts.push(i);
+        }
+    }
     let mut backgrounds = HashSet::new();
-    if kind == Package::Mini {
-        let charts = zip
-            .file_names()
-            .enumerate()
-            .filter_map(|(i, name)| name.to_ascii_lowercase().ends_with(".osu").then_some(i))
-            .collect::<Vec<_>>();
-        ensure!(charts.len() <= 512, "压缩包内谱面过多");
-        for i in charts {
-            let mut bytes = Vec::new();
-            zip.by_index(i)?
-                .take(16 * 1024 * 1024 + 1)
-                .read_to_end(&mut bytes)?;
-            ensure!(bytes.len() <= 16 * 1024 * 1024, "谱面文件过大");
-            let events: Events = rosu_map::from_bytes(&bytes)?;
+    for i in charts {
+        let bytes = read_chart(zip.by_index(i)?, remaining, cancel)?;
+        remaining -= bytes.len() as u64;
+        let events: Events = rosu_map::from_bytes(&bytes)?;
+        if (1..=4096).contains(&events.background_file.len()) {
             backgrounds.insert(events.background_file.replace('\\', "/").to_lowercase());
         }
     }
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+    Ok(backgrounds)
+}
+
+// 备用源没有 Mini 规格。保留谱面、音轨、打击音和各难度引用的背景，直接复制压缩内容。
+fn filter_archive(
+    source: NamedTempFile,
+    kind: Package,
+    dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<NamedTempFile> {
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+    let mut zip = ZipArchive::new(ArchiveInput {
+        file: source.as_file(),
+        cancel,
+    })?;
+    let backgrounds = if kind == Package::Mini {
+        mini_backgrounds(&mut zip, CHART_SCAN_LIMIT, cancel)?
+    } else {
+        HashSet::new()
+    };
     let out = NamedTempFile::new_in(dir)?;
     let mut writer = zip::ZipWriter::new(out);
     for i in 0..zip.len() {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
         let entry = zip.by_index(i)?;
         if entry.is_dir() || entry.enclosed_name().is_none() {
             continue;
@@ -641,26 +709,21 @@ fn filter_archive(source: NamedTempFile, kind: Package, dir: &Path) -> Result<Na
             writer.raw_copy_file(entry)?;
         }
     }
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
     Ok(writer.finish()?)
 }
 
-fn validate(file: &File, sid: u32) -> Result<Receipt> {
-    let mut zip = ZipArchive::new(file).context("服务器未返回有效的 .osz 文件")?;
+fn validate(file: &File, sid: u32, cancel: &AtomicBool) -> Result<Receipt> {
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+    let mut zip =
+        ZipArchive::new(ArchiveInput { file, cancel }).context("服务器未返回有效的 .osz 文件")?;
     let i = zip
         .file_names()
         .position(|s| s.to_ascii_lowercase().ends_with(".osu"))
         .context("压缩包中缺少 .osu 文件")?;
-    let mut chart = zip.by_index(i)?;
-    ensure!(
-        chart.size() > 0 && chart.size() <= 16 * 1024 * 1024,
-        "谱面文件大小异常"
-    );
-    let mut buf = Vec::new();
-    (&mut chart)
-        .take(16 * 1024 * 1024 + 1)
-        .read_to_end(&mut buf)?;
-    ensure!(buf.len() as u64 == chart.size(), "谱面文件不完整");
+    let buf = read_chart(zip.by_index(i)?, CHART_FILE_LIMIT, cancel)?;
     let meta: Metadata = rosu_map::from_bytes(&buf)?;
+    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
     ensure!(
         !meta.title.is_empty() || !meta.artist.is_empty(),
         "谱面缺少歌曲信息"
@@ -851,14 +914,54 @@ mod tests {
                 zip.write_all(b"test").unwrap();
             }
         }
-        let filtered = filter_archive(zip.finish().unwrap(), Package::Mini, temp.path()).unwrap();
-        assert_eq!(validate(filtered.as_file(), 111).unwrap().title, "Test");
+        let cancel = AtomicBool::new(false);
+        let filtered =
+            filter_archive(zip.finish().unwrap(), Package::Mini, temp.path(), &cancel).unwrap();
+        assert_eq!(
+            validate(filtered.as_file(), 111, &cancel).unwrap().title,
+            "Test"
+        );
         let archive = ZipArchive::new(filtered.as_file()).unwrap();
         assert_eq!(
             archive.file_names().collect::<HashSet<_>>(),
             HashSet::from(["sample.osu", "music.mp3", "BG.JPG"])
         );
     }
+
+    #[test]
+    fn mini_scan_charges_all_difficulties_and_can_be_cancelled() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut writer = zip::ZipWriter::new(NamedTempFile::new_in(dir.path())?);
+        let mut size = 0u64;
+        for (name, bg) in [("a.osu", "A.png"), ("b.OSU", "Other\\B.JPG")] {
+            let chart = format!("osu file format v14\n[Events]\n0,0,\"{bg}\",0,0\n");
+            writer.start_file(name, zip::write::SimpleFileOptions::default())?;
+            writer.write_all(chart.as_bytes())?;
+            size += chart.len() as u64;
+        }
+        writer.start_file("cover.png", zip::write::SimpleFileOptions::default())?;
+        writer.write_all(b"unreferenced")?;
+        let archive = writer.finish()?;
+        let cancel = AtomicBool::new(false);
+        let mut zip = ZipArchive::new(archive.as_file())?;
+        assert_eq!(
+            mini_backgrounds(&mut zip, size, &cancel)?,
+            HashSet::from(["a.png".into(), "other/b.jpg".into()])
+        );
+        assert!(mini_backgrounds(&mut zip, size - 1, &cancel).is_err());
+        cancel.store(true, Ordering::Relaxed);
+        assert!(mini_backgrounds(&mut zip, size, &cancel).is_err());
+        drop(zip);
+        let mut input = ArchiveInput {
+            file: archive.as_file(),
+            cancel: &cancel,
+        };
+        assert!(input.read(&mut [0; 8]).is_err());
+        assert!(filter_archive(archive, Package::Mini, dir.path(), &cancel).is_err());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
+    }
+
     #[test]
     fn check_archive_set_id_and_metadata() {
         let tmp = NamedTempFile::new().unwrap();
@@ -872,7 +975,10 @@ mod tests {
             )
             .unwrap();
         archive.finish().unwrap();
-        assert_eq!(validate(tmp.as_file(), 8).unwrap().title, "sample");
-        assert!(validate(tmp.as_file(), 7).is_err());
+        let cancel = AtomicBool::new(false);
+        assert_eq!(validate(tmp.as_file(), 8, &cancel).unwrap().title, "sample");
+        assert!(validate(tmp.as_file(), 7, &cancel).is_err());
+        cancel.store(true, Ordering::Relaxed);
+        assert!(validate(tmp.as_file(), 8, &cancel).is_err());
     }
 }

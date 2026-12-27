@@ -19,6 +19,7 @@ use rosu_pp::{
 use serde::{Deserialize, Serialize, de::DeserializeSeed};
 use std::{
     fs,
+    io::Read,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -28,7 +29,7 @@ pub struct FailTimes {
     pub exit: Vec<u32>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Analysis {
     pub engine: String,
     pub note: String,
@@ -41,6 +42,18 @@ pub struct Analysis {
     pub rate: f64,
     pub stats: [f64; 4],
     pub density: Vec<u32>,
+}
+
+fn read_cache(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
+    let file = fs::File::open(path).ok()?;
+    let info = file.metadata().ok()?;
+    if !info.is_file() || info.len() > limit {
+        return None;
+    }
+    // 同时限制读取量，以防检查文件大小后缓存又被写入。
+    let mut data = Vec::with_capacity(info.len() as usize);
+    file.take(limit + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 <= limit).then_some(data)
 }
 
 fn web_chart(api: &Api, play: &Play) -> Result<Vec<u8>> {
@@ -56,7 +69,7 @@ fn web_chart(api: &Api, play: &Play) -> Result<Vec<u8>> {
         hash.is_none_or(|h| format!("{:x}", Md5::digest(bytes)).eq_ignore_ascii_case(h))
     };
     if hash.is_some()
-        && let Ok(bytes) = fs::read(&path)
+        && let Some(bytes) = read_cache(&path, 16 * 1024 * 1024)
         && matches(&bytes)
     {
         return Ok(bytes);
@@ -77,7 +90,7 @@ fn web_chart(api: &Api, play: &Play) -> Result<Vec<u8>> {
 }
 
 pub fn cached_fail_times(bid: u32) -> Option<FailTimes> {
-    let bytes = fs::read(profile::cache(&format!("fails-{bid}.json"))).ok()?;
+    let bytes = read_cache(&profile::cache(&format!("fails-{bid}.json")), 32 * 1024)?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -89,7 +102,7 @@ pub fn fail_times(api: &Api, bid: u32) -> Result<FailTimes> {
         .ok()
         .and_then(|t| t.elapsed().ok())
         .is_some_and(|age| age.as_secs() < 86400)
-        && let Ok(bytes) = fs::read(&path)
+        && let Some(bytes) = read_cache(&path, 32 * 1024)
         && let Ok(old) = serde_json::from_slice(&bytes)
     {
         return Ok(old);
@@ -227,15 +240,13 @@ fn calculate(
     cancel: &AtomicBool,
 ) -> Result<Analysis> {
     ensure!(!cancel.load(Ordering::Relaxed), "已取消");
-    let chart = Beatmap::from_bytes(bytes)?;
+    let chart = crate::beatmap::decode::<Beatmap>(bytes, cancel)?;
     ensure!(
         play.ruleset_id < 4 && !chart.hit_objects.is_empty(),
         "无法识别谱面或模式"
     );
-    chart
-        .check_suspicion()
-        .map_err(|_| anyhow::anyhow!("谱面数据异常，已停止计算"))?;
     let mode = GameMode::from(play.ruleset_id);
+    crate::beatmap::check_calculation(&chart, mode)?;
     let mods = game_mods(play.ruleset_id, &play.mods)?;
     let map = chart.convert(mode, &mods).context("不支持该模式转换")?;
     let settings = Difficulty::new().mods(mods).lazer(play.lazer());
@@ -370,6 +381,14 @@ fn rust_estimate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bounded_cache_accepts_exact_size_and_skips_oversize_data() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        temp.as_file().set_len(32).unwrap();
+        assert_eq!(super::read_cache(temp.path(), 32).unwrap().len(), 32);
+        assert!(super::read_cache(temp.path(), 31).is_none());
+    }
+
     use super::*;
     use std::fmt::Write;
 
