@@ -45,7 +45,7 @@ fn automatic_skip_respects_queue_bookmark_and_user_actions(cx: &mut TestAppConte
             assert_eq!(s.music.current, Some(2));
             s.audio_event(s.music.token, ready(), cx);
             assert!(s.music.ready && s.music.auto_skipped.is_none());
-            assert!(s.toast.as_deref().unwrap().contains("跳过 1 首"));
+            assert!(s.toast.as_ref().unwrap().text.contains("跳过 1 首"));
 
             // 设备错误保留当前行和重试入口，不把整条队列判为坏歌。
             s.audio_event(s.music.token, Signal::Finished, cx);

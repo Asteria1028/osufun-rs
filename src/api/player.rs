@@ -14,6 +14,26 @@ use std::collections::{HashMap, HashSet};
 pub type Popular = HashMap<u32, u64>;
 pub type Passed = HashSet<u32>;
 
+/// 用类型区分可由用户补齐的条件，避免界面依赖错误文案跳转。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Setup {
+    Source,
+    Player,
+    Official,
+}
+
+impl std::fmt::Display for Setup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Source => "此项需要官网数据，请将成绩来源改为「合并」或「官网」",
+            Self::Player => "未识别到玩家，请填写用户名或 ID",
+            Self::Official => "请先配置 osu! 官网连接",
+        })
+    }
+}
+
+impl std::error::Error for Setup {}
+
 #[derive(Serialize, Deserialize)]
 struct Saved<T> {
     user_id: u32,
@@ -42,28 +62,20 @@ impl Player {
         key: u32,
         load: impl Fn(&mut Catalog, u32) -> Result<T>,
     ) -> Result<ResultSet<T>> {
-        ensure!(
-            !self.local_only,
-            "当前仅使用本机数据，请先在账号与数据中切换为合并或官网"
-        );
+        ensure!(!self.local_only, Setup::Source);
         let name = if self.name.is_empty() {
             profile::detect(&self.location).name
         } else {
             self.name.clone()
         };
-        ensure!(
-            profile::valid_user(&name),
-            "请先在账号与数据中填写玩家名称或 ID"
-        );
+        ensure!(profile::valid_user(&name), Setup::Player);
         let path = self
             .cache
             .join(format!("{kind}-{}-{key}.json", name.to_ascii_lowercase()));
         let known_id = self.id.or_else(|| name.parse().ok()).filter(|n| *n > 0);
         let routes = self.api.routes();
         let fetch = routes.try_sources(&[Service::Official], |_| {
-            let catalog = routes
-                .catalog()
-                .context("请先在设置 → 账号与数据中配置 osu! API v2")?;
+            let catalog = routes.catalog().context(Setup::Official)?;
             let mut api = catalog.lock().unwrap();
             let id = match known_id {
                 Some(id) => id,
@@ -270,12 +282,16 @@ mod tests {
         let result = player.passed(12)?;
         assert!(result.notice.is_some());
         assert_eq!(result.data, sample.data);
-        assert!(player.passed(13).is_err());
+        let reason = |p: &Player, id| p.passed(id).err().unwrap().downcast::<Setup>().unwrap();
+        assert_eq!(reason(&player, 13), Setup::Official);
         player.id = Some(43);
         assert!(player.passed(12).is_err());
         player.id = Some(42);
         player.local_only = true;
-        assert!(player.passed(12).is_err());
+        assert_eq!(reason(&player, 12), Setup::Source);
+        player.local_only = false;
+        player.name = "invalid?".into();
+        assert_eq!(reason(&player, 12), Setup::Player);
         Ok(())
     }
 

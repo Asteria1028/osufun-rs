@@ -10,6 +10,7 @@ mod library;
 mod motion;
 mod movie;
 mod music;
+mod notice;
 mod planner;
 mod practice;
 mod queue;
@@ -824,31 +825,8 @@ impl Render for Studio {
             .when_some(self.hub.confirmed, |el, confirm| {
                 el.child(fade("confirm-dialog", self.settings_dialog(confirm, cx)))
             })
-            .when_some(self.toast.clone(), |el, msg| {
-                el.child(
-                    row()
-                        .absolute()
-                        .bottom(px(48.))
-                        .left_0()
-                        .right_0()
-                        .justify_center()
-                        .child(motion::enter(
-                            ("toast", self.toast_id),
-                            row()
-                                .gap(px(10.))
-                                .px(px(18.))
-                                .py(px(11.))
-                                .rounded(px(12.))
-                                .shadow_lg()
-                                .bg(rgb(HOVER))
-                                .border_1()
-                                .border_color(rgb(0x494959))
-                                .child(icon(I::Info, 16., ACCENT))
-                                .child(text(msg, 13., INK).max_w(px(520.))),
-                            12.,
-                            0,
-                        )),
-                )
+            .when_some(self.toast.as_ref(), |el, note| {
+                el.child(self.notice(note, cx))
             })
     }
 }

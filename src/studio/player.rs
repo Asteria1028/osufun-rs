@@ -1,8 +1,19 @@
 use super::*;
-use crate::api::player::Player as Lookup;
+use crate::api::player::{Player as Lookup, Setup};
 use crate::profile::Source;
 
 impl Studio {
+    pub(crate) fn player_lookup_failed(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
+        let Some(reason) = error.downcast_ref::<Setup>() else {
+            return self.message(format!("{error:#}"), cx);
+        };
+        let link = match reason {
+            Setup::Player | Setup::Source => NoticeLink::Account,
+            Setup::Official => NoticeLink::Official,
+        };
+        self.show_notice(reason.to_string(), Some(link), cx);
+    }
+
     fn player_lookup(&self) -> Lookup {
         let account = &self.library.profile;
         let profile = self.tab == Tab::Profile;
@@ -78,7 +89,7 @@ impl Studio {
                             s.message(note, cx);
                         }
                     }
-                    Err(e) => s.message(format!("{e:#}"), cx),
+                    Err(e) => s.player_lookup_failed(e, cx),
                 }
                 cx.notify();
             });
@@ -159,7 +170,7 @@ impl Studio {
                             s.message(note, cx);
                         }
                     }
-                    Err(e) => s.message(format!("{e:#}"), cx),
+                    Err(e) => s.player_lookup_failed(e, cx),
                 }
                 cx.notify();
             });
@@ -201,7 +212,7 @@ impl Studio {
                             s.message(note, cx);
                         }
                     }
-                    Err(e) => s.message(format!("{e:#}"), cx),
+                    Err(e) => s.player_lookup_failed(e, cx),
                 }
                 cx.notify();
             });

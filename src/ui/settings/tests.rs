@@ -5,6 +5,67 @@ use crate::{
 use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
 
 #[gpui_kit::test]
+fn player_notice_opens_the_right_settings_without_changing_the_source(cx: &mut TestAppContext) {
+    use crate::{api::player::Setup, profile::Source};
+    cx.update(gpui_kit::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
+        let mut library = Library::default();
+        library.settings.onboarded = true;
+        library.settings.animations = false;
+        library.catalog.ignore_config = true;
+        library.profile.source = Source::Local;
+        let content = cx.new(|cx| {
+            let mut s = Studio::from_library(w, cx, Ok(library), false);
+            s.tab = Tab::Favorites;
+            s
+        });
+        view = Some(content.clone());
+        Root::new(content, w, cx)
+    });
+    let view = view.unwrap();
+    cx.update_window(handle.into(), |_, w, cx| {
+        view.update(cx, |s, cx| s.player_lookup_failed(Setup::Player.into(), cx));
+        w.render_frame(cx);
+        w.click("notice-close", cx);
+        assert!(view.read(cx).toast.is_none());
+        view.update(cx, |s, cx| s.player_lookup_failed(Setup::Source.into(), cx));
+        w.render_frame(cx);
+        w.click("notice-action", cx);
+        w.render_frame(cx);
+        let s = view.read(cx);
+        assert_eq!(s.hub.section, Section::Account);
+        assert!(s.hub.back == Tab::Favorites && s.library.profile.source == Source::Local);
+        assert!(s.toast.is_none());
+        assert!(w.find(("profile-source", 1usize)).visible());
+        view.update(cx, |s, cx| {
+            s.leave_settings(cx);
+            s.player_lookup_failed(anyhow::Error::new(Setup::Official).context("osu!"), cx);
+        });
+        w.render_frame(cx);
+        w.click("notice-action", cx);
+        w.render_frame(cx);
+        assert!(w.find("api-save").visible());
+        view.update(cx, |s, cx| {
+            s.player_lookup_failed(Setup::Player.into(), cx);
+            s.message("已完成", cx);
+        });
+        w.render_frame(cx);
+        assert!(w.try_find("notice-action").is_none());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(4));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        assert!(view.read(cx).toast.is_none());
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn settings_long_copy_keeps_actions_inside_the_window(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     for (width, height) in [(930., 600.), (951., 644.), (1050., 710.), (1420., 908.)] {

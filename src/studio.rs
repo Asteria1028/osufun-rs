@@ -76,6 +76,19 @@ impl Tab {
     ];
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum NoticeLink {
+    Account,
+    Official,
+}
+
+pub(crate) struct Toast {
+    pub text: SharedString,
+    pub link: Option<NoticeLink>,
+    // 新通知替换旧通知时，同时取消上一条的计时任务。
+    _expiry: Task<()>,
+}
+
 /// 工作线程发给窗口的消息。每个变体携带处理该结果所需的数据，
 /// 例如列表带请求序号，下载带谱面集 ID 和本次任务的取消标记。
 enum Event {
@@ -135,7 +148,7 @@ pub struct Studio {
     pub selecting: bool,
     pub selection: BTreeMap<u32, Set>,
     pub downloads: downloads::Downloads,
-    pub toast: Option<String>,
+    pub toast: Option<Toast>,
     pub preview: viewer::Preview,
     pub(crate) movies: movie::Queue,
     pub discover_grid: GridScroll,
@@ -408,19 +421,29 @@ impl Studio {
     }
 
     pub fn message(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
-        self.toast = Some(msg.into());
+        self.show_notice(msg.into(), None, cx);
+    }
+
+    fn show_notice(&mut self, msg: String, link: Option<NoticeLink>, cx: &mut Context<Self>) {
         self.toast_id += 1;
         let id = self.toast_id;
-        cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(Duration::from_secs(3)).await;
+        let seconds = if link.is_some() { 7 } else { 3 };
+        let expiry = cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(seconds))
+                .await;
             let _ = view.update(cx, |s, cx| {
                 if s.toast_id == id {
                     s.toast = None;
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        });
+        self.toast = Some(Toast {
+            text: msg.into(),
+            link,
+            _expiry: expiry,
+        });
         cx.notify();
     }
     pub fn navigate(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -430,6 +453,9 @@ impl Studio {
         }
         let changed = self.tab != tab;
         if changed {
+            if self.toast.as_ref().is_some_and(|n| n.link.is_some()) {
+                self.toast = None;
+            }
             if !matches!(self.tab, Tab::Settings | Tab::Welcome | Tab::Music) {
                 self.music.game_tab = self.tab;
             }
