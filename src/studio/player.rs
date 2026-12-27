@@ -27,6 +27,7 @@ impl Studio {
     }
 
     pub(super) fn invalidate_player_lookups(&mut self) {
+        self.planner = None;
         for pane in [&mut self.discover_panel, &mut self.favorites_panel] {
             pane.passes = None;
             pane.passes_pending = None;
@@ -112,6 +113,7 @@ impl Studio {
     }
 
     pub fn toggle_best(&mut self, cx: &mut Context<Self>) {
+        self.planner = None;
         let lookup = self.player_lookup();
         let d = &mut self.dashboard;
         d.best_epoch += 1;

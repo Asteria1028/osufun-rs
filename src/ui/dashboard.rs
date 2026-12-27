@@ -548,7 +548,19 @@ impl Studio {
             .child(space())
             .when(best, |r| {
                 let min = d.plays().last().and_then(|p| p.pp).unwrap_or_default();
-                r.child(text(format!("#{count}  {min:.0} PP"), 12., ACCENT))
+                r.when(width >= 335., |r| {
+                    r.child(text(format!("#{count}  {min:.0} PP"), 12., ACCENT))
+                })
+                .child(
+                    button("open-planner")
+                        .h(px(28.))
+                        .px(px(8.))
+                        .bg(rgb(SOFT))
+                        .child(text("PP 规划", 12., ACCENT))
+                        .tooltip(|w, cx| Tooltip::new("模拟多局 BP 的排名和加权变化").build(w, cx))
+                        .on_click(cx.listener(|s, _, w, cx| s.open_planner(w, cx)))
+                        .test_support(),
+                )
             })
             .when(!best, |r| {
                 r.child(
@@ -729,6 +741,16 @@ impl Studio {
                     .child(
                         col()
                             .gap(px(8.))
+                            .child(
+                                tool("open-card", I::Image, "制作成绩卡")
+                                    .bg(rgba(0x10101ac4))
+                                    .text_color(rgb(ACCENT))
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        w.focus(&s.focus, cx);
+                                        s.open_cards(cx);
+                                    }))
+                                    .test_support(),
+                            )
                             .when(p.id > 0, |c| {
                                 c.child(
                                     tool("go-score", I::ExternalLink, "打开官网成绩")
@@ -1116,19 +1138,28 @@ impl Studio {
             .child(divider().h(px(32.)))
             .child(metric("连击 / 最大", combo, INK, size))
             .when(
-                p.ruleset_id == 0 && p.local.as_ref().is_some_and(|l| l.has_replay()),
+                p.ruleset_id <= 3 && p.local.as_ref().is_some_and(|l| l.has_replay()),
                 |r| {
                     r.child(
-                        action("watch-replay", I::Play, "观看回放", true)
-                            .px(px(if small { 9. } else { 14. }))
-                            .tooltip(|w, cx| {
-                                Tooltip::new("读取本机原始回放和对应版本的谱面").build(w, cx)
-                            })
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus, cx);
-                                s.watch_score(cx);
-                            }))
-                            .test_support(),
+                        action(
+                            "watch-replay",
+                            I::Play,
+                            if p.ruleset_id == 0 {
+                                "观看回放"
+                            } else {
+                                "操作回放"
+                            },
+                            true,
+                        )
+                        .px(px(if small { 9. } else { 14. }))
+                        .tooltip(|w, cx| {
+                            Tooltip::new("读取本机原始回放和对应版本的谱面").build(w, cx)
+                        })
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            w.focus(&s.focus, cx);
+                            s.watch_score(cx);
+                        }))
+                        .test_support(),
                     )
                 },
             );
@@ -1172,6 +1203,12 @@ impl Studio {
     }
 
     pub(super) fn dashboard_view(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        if let Some(cards) = self.cards.as_ref() {
+            return self.card_page(cards, width, height, cx);
+        }
+        if self.planner_open() {
+            return self.planner_page(width, height, cx);
+        }
         let d = &self.dashboard;
         let small = width < 1140.;
         let pad = if small { 14. } else { 20. };

@@ -215,6 +215,13 @@ impl Studio {
         if self.tab == Tab::Cleanup {
             self.cleanup.leave();
         }
+        if self.tab == Tab::Practice {
+            self.practice.leave();
+        }
+        if self.tab == Tab::Profile {
+            self.planner = None;
+            self.close_cards(cx);
+        }
         self.tab = Tab::Discover;
         self.query.text = text;
         if api::parse_sid(&self.query.text).is_some() {

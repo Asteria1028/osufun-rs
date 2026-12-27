@@ -317,10 +317,22 @@ impl Studio {
         let (title, hint, label) = match confirm {
             Confirm::Clean(action, now) => {
                 let usage = self.hub.inventory.estimate(action, now);
+                let note = match action {
+                    Clean::Only(Kind::Records) => {
+                        "将删除本机积累的 PP 与排名快照，无法从官网补回。"
+                    }
+                    Clean::Only(Kind::Practice) => {
+                        "下次进入练习室会重建索引，练习清单和游戏数据均保留。"
+                    }
+                    Clean::All => {
+                        "保留官网成长快照、清单、下载文件、收藏和游戏数据。下次进入练习室会重建索引。"
+                    }
+                    _ => "下次使用可能需要联网。下载文件、收藏、设置和游戏数据均会保留。",
+                };
                 (
                     format!("清理{}？", action.title()),
                     format!(
-                        "将移除 {} 个缓存文件，预计释放 {}。下次使用可能需要联网。下载文件、收藏、设置和游戏数据均会保留。",
+                        "将移除 {} 个文件，预计释放 {}。{note}",
                         usage.files,
                         cache::size(usage.bytes)
                     ),
@@ -1149,7 +1161,7 @@ impl Studio {
                 s.library.profile.source=source[i];s.invalidate_profile()
             }))))
         .child(block(I::ChartColumn,"最近游玩")
-            .child(toggle("auto-scores","自动刷新成绩","打开个人数据后检查本机成绩。合并视图还会每分钟检查官网。",prefs.live,cx,|s,on,_|{s.library.settings.live=on;s.invalidate_profile()}))
+            .child(toggle("auto-scores","自动刷新成绩","个人数据和练习室会检查本机成绩。合并视图还会每分钟检查官网。",prefs.live,cx,|s,on,_|{s.library.settings.live=on;s.invalidate_profile()}))
             .when(prefs.live,|el|el.child(setting("本机检查间隔","单位为秒",choices("poll",&["1","1.5","3","5"],intervals.iter().position(|v|*v==prefs.refresh_ms).unwrap_or(1),cx,move|s,i,_,_|{s.library.settings.refresh_ms=intervals[i];s.invalidate_profile()}))))
             .child(setting("显示记录上限","官网最多保留 50 条",choices("recent-limit",&["20","50","100"],limits.iter().position(|v|*v==prefs.recent).unwrap_or(2),cx,move|s,i,_,_|{s.library.settings.recent=limits[i];s.invalidate_profile()})))
             .child(toggle("fail-filter","显示未通过成绩","未通过的成绩按已完成部分估算",!prefs.passed_only,cx,|s,on,_|{s.library.settings.passed_only = !on;s.invalidate_profile()})))
@@ -1245,8 +1257,15 @@ impl Studio {
             total
         }
         .max(1);
-        let colors = [ACCENT, BLUE, MINT, LILAC];
-        let icons = [I::Play, I::Image, I::UserRound, I::ChartSpline];
+        let colors = [ACCENT, BLUE, MINT, LILAC, GOLD, 0x70b5a2];
+        let icons = [
+            I::Play,
+            I::Image,
+            I::UserRound,
+            I::ChartSpline,
+            I::Database,
+            I::TrendingUp,
+        ];
         let mut overview = block(I::HardDrive, "本机缓存")
             .child(
                 row()
@@ -1276,9 +1295,12 @@ impl Studio {
             )
             .child(text(
                 if policy.automatic && cap > 0 {
-                    format!("容量上限 {} GB · 超出时优先移除最早写入的文件", policy.gib)
+                    format!(
+                        "媒体与资料缓存上限 {} GB · 自动清理保留练习索引和官网成长快照",
+                        policy.gib
+                    )
                 } else {
-                    "只统计可识别的缓存，保留下载目录、曲库和本机记录。".into()
+                    "自动清理保留练习索引和官网成长快照。清理全部缓存也会保留成长快照。".into()
                 },
                 12.,
                 MUTED,

@@ -141,6 +141,12 @@ impl Studio {
         self.music.clear_library();
         self.check_environment(cx);
         self.invalidate_profile();
+        // 路径选择对话框可能在切回练习室之后才返回。立即撤销旧库的读取和待选清单，
+        // 等新库实际打开后再决定是否保留当前难度定位。
+        if self.tab == Tab::Practice {
+            self.refresh_practice(false, cx);
+        }
+        self.bulk.import_watch = None;
         self.bulk.epoch += 1;
         self.bulk.installed = None;
         self.bulk.path = None;
@@ -175,11 +181,16 @@ impl Studio {
             .detach();
     }
 
-    fn update_library_index(&mut self, (root, ids): LibraryIndex) {
+    fn update_library_index(&mut self, (root, ids): LibraryIndex, cx: &mut Context<Self>) {
+        // 切回窗口时 storage.ini 可能已由游戏改写。普通新增谱面不打断练习室。
+        let moved = self.bulk.path.as_ref().is_some_and(|old| old != &root);
         self.bulk.path = Some(root);
         self.bulk.library_status = format!("已识别 {} 个谱面集", ids.len());
         self.library.reconcile_imports(&ids);
         self.bulk.installed = Some(ids);
+        if moved && self.tab == Tab::Practice {
+            self.refresh_practice(false, cx);
+        }
     }
 
     // 成功发起导入只能记为 Sent。等只读索引里出现对应的 SID，才可以标记为已入库。
@@ -216,7 +227,7 @@ impl Studio {
                         return false;
                     }
                     if let Ok(snapshot) = snapshot {
-                        s.update_library_index(snapshot);
+                        s.update_library_index(snapshot, cx);
                         cx.notify();
                     }
                     s.library.jobs.iter().any(|j| j.import == ImportState::Sent)
@@ -416,7 +427,7 @@ impl Studio {
         match event {
             BulkEvent::Indexed(epoch, result) if epoch == self.bulk.epoch => match result {
                 Ok(snapshot) => {
-                    self.update_library_index(snapshot);
+                    self.update_library_index(snapshot, cx);
                     self.watch_imports(cx);
                     if self.bulk.scan.is_some() {
                         self.bulk.summary = Some("正在获取官方上架记录…".into());

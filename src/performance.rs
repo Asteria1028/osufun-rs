@@ -3,6 +3,8 @@
 
 #[cfg(lazer_calculator)]
 pub(crate) mod official;
+pub(crate) mod planner;
+pub mod practice;
 use crate::preferences::Engine;
 use crate::{
     api::Api,
@@ -512,7 +514,13 @@ mod tests {
     fn live_profile() {
         let api = Api::new().unwrap();
         let user = profile::detect(&crate::lazer::Location::default());
-        let overview = profile::overview(&api, &user.name, user.mode.unwrap_or_default()).unwrap();
+        let overview = profile::overview(
+            &api,
+            &user.name,
+            user.mode.unwrap_or_default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         profile::fetch_avatar(&api, overview.user.id, overview.user.avatar_url.as_deref()).unwrap();
         println!(
             "profile {} plays {}",

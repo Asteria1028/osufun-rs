@@ -4,6 +4,7 @@
 //! `music` 等子模块都在操作同一个 [`Studio`] 实例。对应的界面构造在 [`crate::ui`]。
 
 mod bulk;
+pub(crate) mod cards;
 mod cleanup;
 mod dashboard;
 mod discovery;
@@ -11,7 +12,9 @@ mod downloads;
 mod images;
 mod music;
 mod persistence;
+pub(crate) mod planner;
 mod player;
+pub(crate) mod practice;
 mod settings;
 mod shortcuts;
 mod viewer;
@@ -20,7 +23,8 @@ mod work;
 pub(crate) use downloads::QueueAction;
 pub(crate) use images::{Images, SizeClass};
 pub(crate) use music::{Music, MusicPanel, Order};
-pub(crate) use viewer::{Playback, PreviewState};
+pub(crate) use viewer::movie;
+pub(crate) use viewer::{Playback, PreviewState, ReplayStart};
 
 use crate::{
     api::{self, Api, Detail, Difficulty, Page, Query, Set},
@@ -60,6 +64,7 @@ pub enum Tab {
     Welcome,
     Cleanup,
     Music,
+    Practice,
 }
 impl Tab {
     pub const PAGES: [Self; 5] = [
@@ -106,7 +111,11 @@ pub struct Studio {
     pub batch: Entity<TextareaState>,
     pub bulk: Bulk,
     pub dashboard: Dashboard,
+    pub cards: Option<cards::Editor>,
+    pub(crate) planner: Option<planner::Planner>,
+    card_work: Latest<1>,
     pub cleanup: cleanup::Cleanup,
+    pub practice: practice::Practice,
     pub music: music::Music,
     pub tap: crate::tapping::Tapping,
     pub speed_scroll: ScrollHandle,
@@ -127,6 +136,7 @@ pub struct Studio {
     pub downloads: downloads::Downloads,
     pub toast: Option<String>,
     pub preview: viewer::Preview,
+    pub(crate) movies: movie::Queue,
     pub discover_grid: GridScroll,
     pub favorites_grid: GridScroll,
     pub settings_scroll: ScrollHandle,
@@ -223,6 +233,8 @@ impl Studio {
             {
                 view.update(cx, |playback, cx| {
                     playback.scrub = None;
+                    playback.review.dragging = false;
+                    playback.review.hover = None;
                     cx.notify();
                 });
             }
@@ -283,6 +295,8 @@ impl Studio {
                 view.update(cx, |v, cx| {
                     v.player.replay_visibility(!s.images.hidden);
                     v.scrub = None;
+                    v.review.dragging = false;
+                    v.review.hover = None;
                     cx.notify();
                 });
             }
@@ -323,6 +337,7 @@ impl Studio {
             tab: Tab::Welcome,
             hub: Hub::new(&library.settings.network, window, cx),
             cleanup: cleanup::Cleanup::new(window, cx),
+            practice: practice::Practice::new(window, cx),
             music: music::Music::new(window, &library.settings, cx),
             search,
             batch,
@@ -330,6 +345,9 @@ impl Studio {
             library,
             bulk,
             dashboard,
+            cards: None,
+            planner: None,
+            card_work: Default::default(),
             tap: Default::default(),
             speed_scroll: ScrollHandle::new(),
             // 读取失败时允许使用临时默认值，但不能覆盖原配置。内存测试同样禁用持久化。
@@ -349,6 +367,7 @@ impl Studio {
             downloads: downloads::Downloads::new(tx.clone()),
             toast: None,
             preview: viewer::Preview::default(),
+            movies: Default::default(),
             discover_grid: GridScroll::default(),
             favorites_grid: GridScroll::default(),
             settings_scroll: ScrollHandle::new(),
@@ -400,6 +419,7 @@ impl Studio {
         cx.notify();
     }
     pub fn navigate(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.movies.show = false;
         if self.cleanup.writing {
             return;
         }
@@ -411,6 +431,13 @@ impl Studio {
             self.music.leave();
             if self.tab == Tab::Cleanup {
                 self.cleanup.leave()
+            }
+            if self.tab == Tab::Practice {
+                self.practice.leave();
+            }
+            if self.tab == Tab::Profile {
+                self.planner = None;
+                self.close_cards(cx);
             }
             if self.tab == Tab::Music {
                 self.images.clear_jackets(cx);
@@ -438,6 +465,7 @@ impl Studio {
                 Tab::Discover => self.restore_discovery(cx),
                 Tab::Favorites => self.update_favorite_selection(cx),
                 Tab::Cleanup => self.scan_library(cx),
+                Tab::Practice => self.refresh_practice(false, cx),
                 Tab::Music if self.music.collection.is_none() => self.scan_music(cx),
                 Tab::Music => self.filter_music(cx),
                 Tab::Profile if self.dashboard.stale() => self.load_profile(cx),

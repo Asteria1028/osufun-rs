@@ -2,6 +2,7 @@
 //! 需要写入曲库的操作集中在 [`cleanup`] 模块。
 pub mod cleanup;
 pub mod music;
+pub mod practice;
 mod realm;
 pub mod replays;
 pub mod scores;

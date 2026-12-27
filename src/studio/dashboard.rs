@@ -23,7 +23,9 @@ pub struct Dashboard {
     local: Vec<Play>,
     remote: Option<Overview>,
     watch: Option<Task<()>>,
-    web_token: u64,
+    web_cancel: Arc<AtomicBool>,
+    loads: Latest<1>,
+    web: Latest,
     pub error: Option<String>,
     pub pending: bool,
     pub selected: Option<usize>,
@@ -35,7 +37,7 @@ pub struct Dashboard {
     pub detail: ScrollHandle,
     pub avatar: Option<PathBuf>,
     pub background: Option<PathBuf>,
-    profile_token: u64,
+    local_cancel: Arc<AtomicBool>,
     play_token: u64,
     cancel: Arc<AtomicBool>,
     calculations: Latest,
@@ -66,7 +68,9 @@ impl Dashboard {
             local: Vec::new(),
             remote: None,
             watch: None,
-            web_token: 0,
+            web_cancel: Default::default(),
+            loads: Default::default(),
+            web: Default::default(),
             error: None,
             pending: false,
             selected: None,
@@ -78,7 +82,7 @@ impl Dashboard {
             detail: ScrollHandle::new(),
             avatar: None,
             background: None,
-            profile_token: 0,
+            local_cancel: Default::default(),
             play_token: 0,
             cancel: Default::default(),
             calculations: Default::default(),
@@ -103,6 +107,11 @@ impl Dashboard {
         self.background = None;
         self.fail_times = None;
         self.chart_error = None;
+    }
+    fn next_web_request(&mut self) -> Arc<AtomicBool> {
+        self.web_cancel.store(true, Ordering::Release);
+        self.web_cancel = Default::default();
+        self.web_cancel.clone()
     }
     pub(super) fn stale(&self) -> bool {
         !self.pending
@@ -135,8 +144,8 @@ impl Studio {
         let d = &mut self.dashboard;
         d.watch = None;
         d.cancel_play();
-        d.profile_token += 1;
-        d.web_token += 1;
+        d.local_cancel.store(true, Ordering::Release);
+        d.web_cancel.store(true, Ordering::Release);
         d.pending = false;
         d.refreshed = None;
         d.overview = None;
@@ -157,42 +166,51 @@ impl Studio {
         } else {
             Source::Web
         };
-        d.profile_token += 1;
-        let token = d.profile_token;
-        d.web_token += 1;
+        d.local_cancel.store(true, Ordering::Release);
+        d.local_cancel = Default::default();
+        let cancel = d.local_cancel.clone();
+        let ticket = cancel.clone();
+        d.web_cancel.store(true, Ordering::Release);
         d.watch = None;
         d.pending = true;
         d.error = None;
         d.local_issue = None;
         cx.notify();
+        // 读取大曲库时只执行一个全量查询，连续刷新最多保留最后一个等待项。
+        let pending = d.loads.start(move || {
+            if cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            let detected = if account.name.is_empty() || account.mode.is_none() {
+                profile::detect(&loc)
+            } else {
+                Default::default()
+            };
+            let mode = account.mode.or(detected.mode).unwrap_or_default();
+            let name = if account.name.is_empty() {
+                detected.name
+            } else {
+                account.name
+            };
+            let cache = profile::cached(&name, mode);
+            if cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            let local = if source == Source::Web {
+                Ok(None)
+            } else {
+                loc.resolve()
+                    .and_then(|root| scores::recent_with_cancel(&root, &name, mode, None, &cancel))
+            };
+            Some((name, mode, cache, local))
+        });
         cx.spawn(async move |view, cx| {
-            let (name, mode, cache, local) = cx
-                .background_executor()
-                .spawn(async move {
-                    let detected = if account.name.is_empty() || account.mode.is_none() {
-                        profile::detect(&loc)
-                    } else {
-                        Default::default()
-                    };
-                    let mode = account.mode.or(detected.mode).unwrap_or_default();
-                    let name = if account.name.is_empty() {
-                        detected.name
-                    } else {
-                        account.name
-                    };
-                    let cache = profile::cached(&name, mode);
-                    let local = if source == Source::Web {
-                        Ok(None)
-                    } else {
-                        loc.resolve()
-                            .and_then(|root| scores::recent(&root, &name, mode, None))
-                    };
-                    (name, mode, cache, local)
-                })
-                .await;
+            let Ok(Some((name, mode, cache, local))) = pending.recv().await else {
+                return;
+            };
             let _ = view.update(cx, |s, cx| {
                 let d = &mut s.dashboard;
-                if token != d.profile_token {
+                if ticket.load(Ordering::Acquire) {
                     return;
                 }
                 if d.account != name || d.mode != mode || d.source != source {
@@ -243,20 +261,23 @@ impl Studio {
         if d.account.is_empty() || d.source == Source::Local {
             return;
         }
-        d.web_token += 1;
-        let token = d.web_token;
+        let cancel = d.next_web_request();
         d.pending = true;
         let api = self.dl.api.clone();
         let name = d.account.clone();
         let mode = d.mode;
+        // 一次慢请求不会卡住切换账号。过期请求在获取资料及写缓存前分别检查。
+        let flag = cancel.clone();
+        let pending = d
+            .web
+            .start(move || profile::overview(&api, &name, mode, &flag));
         cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { profile::overview(&api, &name, mode) })
-                .await;
+            let Ok(result) = pending.recv().await else {
+                return;
+            };
             let _ = view.update(cx, |s, cx| {
                 let d = &mut s.dashboard;
-                if token != d.web_token {
+                if cancel.load(Ordering::Acquire) {
                     return;
                 }
                 d.pending = false;
@@ -272,21 +293,25 @@ impl Studio {
                         d.remote = Some(info);
                         s.show_profile(fresh, cx);
                         let api = s.dl.api.clone();
+                        let flag = cancel.clone();
+                        let pending = s.dashboard.web.start(move || {
+                            if flag.load(Ordering::Acquire) {
+                                return (None, false);
+                            }
+                            let replaced =
+                                profile::fetch_avatar(&api, id, url.as_deref()).unwrap_or(false);
+                            let path = profile::avatar(id);
+                            (path.is_file().then_some(path), replaced)
+                        });
                         cx.spawn(async move |view, cx| {
-                            let (path, replaced) = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    let replaced = profile::fetch_avatar(&api, id, url.as_deref())
-                                        .unwrap_or(false);
-                                    let path = profile::avatar(id);
-                                    (path.is_file().then_some(path), replaced)
-                                })
-                                .await;
+                            let Ok((path, replaced)) = pending.recv().await else {
+                                return;
+                            };
                             let _ = view.update(cx, |s, cx| {
                                 if replaced && let Some(p) = &path {
                                     s.images.invalidate_avatar(p, cx);
                                 }
-                                if token == s.dashboard.web_token {
+                                if !cancel.load(Ordering::Acquire) {
                                     s.dashboard.avatar = path;
                                     cx.notify();
                                 }
@@ -321,7 +346,7 @@ impl Studio {
             return;
         };
         let (id, previous) = (remote.user.id, remote.plays.first().map(|p| p.id));
-        let token = d.web_token;
+        let cancel = d.web_cancel.clone();
         let mode = d.mode;
         let api = self.dl.api.clone();
         cx.spawn(async move |view, cx| {
@@ -331,7 +356,7 @@ impl Studio {
                 .await;
             if changed {
                 let _ = view.update(cx, |s, cx| {
-                    if s.dashboard.web_token == token && s.tab == Tab::Profile {
+                    if !cancel.load(Ordering::Acquire) && s.tab == Tab::Profile {
                         s.refresh_online(cx)
                     }
                 });
@@ -343,38 +368,50 @@ impl Studio {
     // 通过成绩表的版本标记判断是否需要重新加载。轮询间隔来自设置，与显示器刷新率无关。
     fn watch_scores(&mut self, mut stamp: Option<scores::Stamp>, cx: &mut Context<Self>) {
         let interval = Duration::from_millis(self.library.settings.refresh_ms);
-        let token = self.dashboard.profile_token;
+        let ticket = self.dashboard.local_cancel.clone();
         let mode = self.dashboard.mode;
         let name = self.dashboard.account.clone();
-        // 保留 Task 是为了控制生命周期。切换账号时把 watch 置为 None，
-        // 丢弃句柄会取消轮询，已开始的后台读取仍需用 profile_token 核对结果。
+        // 丢弃 Task 只会取消轮询。已在读取的旧库也会在下一个叶或谱面之间退出。
         self.dashboard.watch = Some(cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(interval).await;
-                let Ok(Some((loc, prefs))) = view.update(cx, |s, _| {
-                    (token == s.dashboard.profile_token)
-                        .then(|| (s.location(), s.library.profile.clone()))
-                }) else {
-                    break;
-                };
                 let previous = stamp.clone();
                 let expected = name.clone();
-                let (identity, result) = cx
-                    .background_executor()
-                    .spawn(async move {
+                let Ok(Some(pending)) = view.update(cx, |s, _| {
+                    if ticket.load(Ordering::Acquire) {
+                        return None;
+                    }
+                    let loc = s.location();
+                    let prefs = s.library.profile.clone();
+                    let cancel = ticket.clone();
+                    Some(s.dashboard.loads.start(move || {
                         let detected = profile::detect(&loc);
                         let mode_now = prefs.mode.or(detected.mode).unwrap_or_default();
                         let changed = (!detected.name.is_empty() && detected.name != expected)
                             || (detected.mode.is_some() && mode_now != mode);
+                        if changed || cancel.load(Ordering::Acquire) {
+                            return (changed, Ok(None));
+                        }
                         let snapshot = loc.resolve().and_then(|root| {
-                            scores::recent(&root, &expected, mode, previous.as_ref())
+                            scores::recent_with_cancel(
+                                &root,
+                                &expected,
+                                mode,
+                                previous.as_ref(),
+                                &cancel,
+                            )
                         });
-                        (changed, snapshot)
-                    })
-                    .await;
+                        (false, snapshot)
+                    }))
+                }) else {
+                    break;
+                };
+                let Ok((identity, result)) = pending.recv().await else {
+                    break;
+                };
                 if identity {
                     let _ = view.update(cx, |s, cx| {
-                        if token == s.dashboard.profile_token {
+                        if !ticket.load(Ordering::Acquire) {
                             s.load_profile(cx)
                         }
                     });
@@ -382,7 +419,7 @@ impl Studio {
                 }
                 let keep = view.update(cx, |s, cx| {
                     let d = &mut s.dashboard;
-                    if token != d.profile_token {
+                    if ticket.load(Ordering::Acquire) {
                         return false;
                     }
                     match result {
@@ -521,6 +558,7 @@ impl Studio {
                     Ok(analysis) => s.dashboard.analysis = Some(analysis),
                     Err(e) => s.dashboard.chart_error = Some(format!("{e:#}")),
                 }
+                s.refresh_card_analysis(cx);
                 cx.notify()
             });
         })
@@ -554,6 +592,8 @@ impl Studio {
 
 impl Drop for Dashboard {
     fn drop(&mut self) {
+        self.web_cancel.store(true, Ordering::Release);
+        self.local_cancel.store(true, Ordering::Release);
         self.cancel.store(true, Ordering::Relaxed);
     }
 }

@@ -21,6 +21,36 @@ impl Studio {
         }
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+        if self.tab == Tab::Practice
+            && !self.preview.is_open()
+            && !self.movies.show
+            && (self.practice.clips.is_some()
+                || self.practice.analyzing
+                || self.practice.skills.is_some())
+            && key == "escape"
+        {
+            if self.practice.clips.is_some() {
+                self.close_practice_clips(cx);
+            } else {
+                self.close_practice_skills(cx);
+            }
+            win.focus(&self.focus, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.movies.show || self.preview.editor.is_some() {
+            if key == "escape" && !ev.is_held {
+                if self.movies.show {
+                    self.movies.show = false;
+                } else {
+                    self.preview.close_editor(cx);
+                }
+                win.focus(&self.focus, cx);
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.hub.confirmed.is_some() {
             if key == "escape" {
                 self.hub.confirmed = None;
@@ -57,6 +87,21 @@ impl Studio {
                 cx.stop_propagation();
                 return;
             }
+        }
+        if self.tab == Tab::Profile
+            && !self.preview.is_open()
+            && key == "escape"
+            && self.cards.is_some()
+        {
+            self.close_cards(cx);
+            win.focus(&self.focus, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !self.preview.is_open() && self.planner_open() && key == "escape" {
+            self.close_planner(win, cx);
+            cx.stop_propagation();
+            return;
         }
         if mods.control
             && !mods.alt
@@ -110,7 +155,11 @@ impl Studio {
         } else if self.preview.is_open() {
             if key == "escape" {
                 win.focus(&self.focus, cx);
-                self.close_preview(cx);
+                if let Some(view) = self.preview.playback().filter(|v| v.read(cx).clips_open()) {
+                    view.update(cx, |v, cx| v.toggle_clips(cx));
+                } else {
+                    self.close_preview(cx);
+                }
             } else if let Some(view) = self.preview.playback() {
                 if mods.control || mods.alt || mods.platform || !self.focus.is_focused(win) {
                     return;
@@ -125,14 +174,32 @@ impl Studio {
                     return;
                 }
                 view.update(cx, |v, cx| {
+                    v.review.dragging = false;
                     if let Some(ms) = v.scrub.take() {
                         v.player.seek(ms);
+                    }
+                    if action.is_none()
+                        && matches!(key, "j" | "k")
+                        && v.comparison.is_some()
+                        && !v.options_open
+                    {
+                        v.jump_difference(key == "k", cx);
+                        return;
+                    }
+                    if action.is_none()
+                        && matches!(key, "j" | "k")
+                        && v.review.active_aim()
+                        && !v.options_open
+                    {
+                        v.review.jump(&mut v.player, key == "k");
+                        cx.notify();
+                        return;
                     }
                     let p = &mut v.player;
                     match action {
                         Some(0) if !ev.is_held => p.toggle_play(),
-                        Some(1) => p.seek(p.position - 5000.),
-                        Some(2) => p.seek(p.position + 5000.),
+                        Some(1) => p.seek_by(-5000.),
+                        Some(2) => p.seek_by(5000.),
                         Some(3) if !ev.is_held => p.toggle_mute(),
                         None if key == "j" || key == "k" => p.jump_mistake(key == "k"),
                         None if key == "," => p.step_frame(false),
@@ -140,6 +207,9 @@ impl Studio {
                         None if key == "[" && !ev.is_held => p.mark_a(),
                         None if key == "]" && !ev.is_held => p.mark_b(),
                         _ => return,
+                    }
+                    if !p.playing && v.review.open {
+                        v.review.center(p.position(), p.media.chart.duration);
                     }
                     cx.notify();
                 });

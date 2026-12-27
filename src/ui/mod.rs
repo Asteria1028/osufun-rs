@@ -1,12 +1,16 @@
 //! GPUI 视图入口。[`Studio`] 保存跨帧状态，`render` 根据当前页构造本帧的元素树。
 //! 阅读按钮代码时可以从 `cx.listener` 跳到事件处理函数，再看哪些字段会影响下一次绘制。
 
+mod cards;
 mod cleanup;
 mod dashboard;
 mod detail;
 mod library;
 mod motion;
+mod movie;
 mod music;
+mod planner;
+mod practice;
 mod queue;
 mod scroll;
 mod settings;
@@ -356,6 +360,7 @@ impl Studio {
             (Tab::Profile, I::UserRound, "个人数据"),
             (Tab::Speed, I::Keyboard, "手速测试"),
             (Tab::Cleanup, I::HardDrive, "曲库清理"),
+            (Tab::Practice, I::Crosshair, "练习室"),
         ];
         for (index, (tab, i, label)) in tabs.into_iter().enumerate() {
             if index == 0 || index == 3 {
@@ -388,7 +393,7 @@ impl Studio {
             let entry = button(("tab", index))
                 .relative()
                 .w_full()
-                .h(px(if compact { 60. } else { 44. }))
+                .h(px(if compact { 54. } else { 44. }))
                 .when(compact, |b| b.flex_col().gap(px(4.)))
                 .when(!compact, |b| b.justify_start().gap(px(10.)).px(px(12.)))
                 .child(motion::selection(on, SOFT))
@@ -488,8 +493,8 @@ impl Studio {
             self.music.current.is_some() && self.tab != Tab::Music && !self.preview.is_open();
         let music_mode =
             self.tab == Tab::Music || (self.tab == Tab::Settings && self.hub.back == Tab::Music);
-        let submitted_search =
-            !matches!(self.tab, Tab::Cleanup | Tab::Music) && !self.query.text.is_empty();
+        let submitted_search = !matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice)
+            && !self.query.text.is_empty();
         let search = row()
             .occlude()
             .w(px((width * 0.34).clamp(280., 498.)))
@@ -501,19 +506,24 @@ impl Studio {
             .px(px(12.))
             .gap(px(6.))
             .child(icon(I::Search, 16., MUTED))
-            .when(matches!(self.tab, Tab::Cleanup | Tab::Music), |r| {
-                r.child(
-                    strong("本机", 11., ACCENT)
-                        .bg(rgb(SOFT))
-                        .rounded(px(5.))
-                        .px(px(5.))
-                        .py(px(2.)),
-                )
-            })
+            .when(
+                matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice),
+                |r| {
+                    r.child(
+                        strong("本机", 11., ACCENT)
+                            .bg(rgb(SOFT))
+                            .rounded(px(5.))
+                            .px(px(5.))
+                            .py(px(2.)),
+                    )
+                },
+            )
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(if self.tab == Tab::Cleanup {
                         &self.cleanup.search
+                    } else if self.tab == Tab::Practice {
+                        &self.practice.search
                     } else if self.tab == Tab::Music {
                         &self.music.search
                     } else {
@@ -552,7 +562,16 @@ impl Studio {
             .pl(px(20.))
             .bg(rgb(PANEL))
             .border_color(rgb(LINE))
-            .child(row().flex_1().min_w(px(144.)).child(logo()))
+            .child(
+                row()
+                    .flex_1()
+                    .min_w(px(144.))
+                    .gap(px(7.))
+                    .child(logo())
+                    .when(!self.movies.jobs.is_empty(), |r| {
+                        r.child(self.queue_badge(cx))
+                    }),
+            )
             .child(search)
             .child(
                 row()
@@ -697,12 +716,18 @@ impl Render for Studio {
             }
         }
         let pane = (width * 0.278).clamp(326., 408.);
-        let body = if self.preview.is_open() {
+        let body = if self.movies.show {
+            self.movie_queue(width, cx)
+        } else if let Some(editor) = self.preview.editor.as_ref() {
+            self.movie_editor(editor, width, height, cx)
+        } else if self.preview.is_open() {
             self.viewer(pane, cx)
         } else if self.tab == Tab::Welcome {
             self.guide(width, height, cx)
         } else if self.tab == Tab::Cleanup {
             self.cleanup_page(pane, width, cx)
+        } else if self.tab == Tab::Practice {
+            self.practice_page(width, height, cx)
         } else if self.tab == Tab::Settings {
             self.settings_center(width, height, cx)
         } else if self.tab == Tab::Downloads {

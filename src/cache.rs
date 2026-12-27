@@ -15,15 +15,26 @@ pub enum Kind {
     Covers,
     Player,
     Performance,
+    Practice,
+    Records,
 }
 impl Kind {
-    pub const ALL: [Self; 4] = [Self::Preview, Self::Covers, Self::Player, Self::Performance];
+    pub const ALL: [Self; 6] = [
+        Self::Preview,
+        Self::Covers,
+        Self::Player,
+        Self::Performance,
+        Self::Practice,
+        Self::Records,
+    ];
     pub fn title(self) -> &'static str {
         match self {
             Self::Preview => "谱面预览",
             Self::Covers => "谱面封面与详情",
             Self::Player => "玩家资料与头像",
             Self::Performance => "PP 谱面与统计",
+            Self::Practice => "练习室本机索引",
+            Self::Records => "官网成长快照",
         }
     }
 }
@@ -64,7 +75,7 @@ struct File {
 pub struct Inventory {
     root: PathBuf,
     items: Vec<File>,
-    pub usage: [Usage; 4],
+    pub usage: [Usage; Kind::ALL.len()],
     pub total: Usage,
     pub protected: usize,
 }
@@ -102,12 +113,36 @@ fn bucket(dir: &str, name: &str) -> Option<Kind> {
             .is_some_and(numeric)
     };
     match dir {
+        "practice"
+            if name
+                .strip_prefix("history-v1-")
+                .and_then(|n| n.strip_suffix(".sqlite3"))
+                .is_some_and(|id| {
+                    id.len() == 43
+                        && id
+                            .bytes()
+                            .all(|x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'-'))
+                }) =>
+        {
+            Some(Kind::Practice)
+        }
         "preview" if id("", " - mini.osz") || id("sample-", ".mp3") => Some(Kind::Preview),
         "covers" if id("", ".jpg") || id("detail-", ".json") || id("feed-", ".json") => {
             Some(Kind::Covers)
         }
         "player" if id("map-", ".osu") || id("fails-", ".json") => Some(Kind::Performance),
         "player" if id("avatar-", ".img") => Some(Kind::Player),
+        "player"
+            if name
+                .strip_prefix("records-")
+                .and_then(|v| v.strip_suffix(".json"))
+                .and_then(|v| v.split_once('-'))
+                .is_some_and(|(account, mode)| {
+                    numeric(account) && matches!(mode, "0" | "1" | "2" | "3")
+                }) =>
+        {
+            Some(Kind::Records)
+        }
         "player"
             if ["best-", "popular-", "passed-"].iter().any(|prefix| {
                 name.strip_prefix(prefix)
@@ -186,7 +221,7 @@ impl Store {
             root,
             ..Default::default()
         };
-        for folder in ["covers", "preview", "player"] {
+        for folder in ["covers", "preview", "player", "practice"] {
             let dir = self.root.join(folder);
             if !dir.try_exists()? {
                 continue;
@@ -232,6 +267,28 @@ impl Store {
         for f in inventory.selected(action, now) {
             let path = &f.path;
             let dir = path.parent().context("缓存路径无效")?;
+            let _guard = if f.kind == Kind::Practice {
+                if !Self::safe_folder(dir, &root, &protected) {
+                    report.skipped += 1;
+                    continue;
+                }
+                let Ok(lock) = crate::lazer::practice::lease(dir, true) else {
+                    report.skipped += 1;
+                    continue;
+                };
+                // 未结束的 SQLite 事务需在下次打开时恢复。不能单独删除主文件。
+                if ["-journal", "-wal", "-shm"].into_iter().any(|suffix| {
+                    let mut sidecar = path.as_os_str().to_owned();
+                    sidecar.push(suffix);
+                    Path::new(&sidecar).try_exists().unwrap_or(true)
+                }) {
+                    report.skipped += 1;
+                    continue;
+                }
+                Some(lock)
+            } else {
+                None
+            };
             if !Self::safe_folder(dir, &root, &protected)
                 || !path.symlink_metadata().is_ok_and(|m| {
                     m.is_file()
@@ -254,11 +311,17 @@ impl Store {
 }
 impl Inventory {
     fn selected(&self, action: Clean, now: SystemTime) -> impl Iterator<Item = &File> {
-        let mut left = self.total.bytes;
+        let mut left = self
+            .total
+            .bytes
+            .saturating_sub(self.usage[Kind::Practice as usize].bytes)
+            .saturating_sub(self.usage[Kind::Records as usize].bytes);
         self.items.iter().filter(move |f| {
             let select = match action {
                 Clean::Only(kind) => f.kind == kind,
-                Clean::All => true,
+                // 快照无法从官网补回，需单独明确选择。索引可重建，但不自动清理。
+                Clean::All => f.kind != Kind::Records,
+                Clean::Policy(_) if matches!(f.kind, Kind::Practice | Kind::Records) => false,
                 Clean::Policy(p) => {
                     (p.days > 0
                         && now
@@ -320,6 +383,56 @@ mod tests {
             root: root.into(),
             exclusions: HashSet::new(),
         }
+    }
+    #[test]
+    fn growth_and_live_indices_survive_automatic_cleanup() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = new_store(tmp.path());
+        let folder = tmp.path().join("practice");
+        fs::create_dir_all(&folder)?;
+        let file = folder.join(format!("history-v1-{}.sqlite3", "k".repeat(43)));
+        let record = tmp.path().join("player/records-42-2.json");
+        let foreign = folder.join("practice-lists-v1.sqlite3");
+        fs::write(&file, b"index")?;
+        fs::write(&record, b"snapshots")?;
+        fs::write(&foreign, b"never")?;
+        let inv = store.scan()?;
+        let now = SystemTime::now() + Duration::from_secs(365 * 86400);
+        assert_eq!(inv.total.files, 2);
+        assert_eq!(
+            inv.estimate(
+                Clean::Policy(Retention {
+                    days: 30,
+                    gib: 1,
+                    automatic: true
+                }),
+                now
+            )
+            .files,
+            0
+        );
+        let guard = crate::lazer::practice::lease(&folder, false)?;
+        assert_eq!(store.clean(&inv, Clean::All, now)?.skipped, 1);
+        assert!(record.is_file() && file.is_file());
+        drop(guard);
+        let journal = file.with_extension("sqlite3-journal");
+        fs::write(&journal, b"transaction")?;
+        assert_eq!(
+            store.clean(&inv, Clean::Only(Kind::Practice), now)?.skipped,
+            1
+        );
+        fs::remove_file(journal)?;
+        assert_eq!(store.clean(&inv, Clean::All, now)?.removed.files, 1);
+        assert!(record.is_file() && foreign.is_file() && !file.exists());
+        assert_eq!(
+            store
+                .clean(&inv, Clean::Only(Kind::Records), now)?
+                .removed
+                .files,
+            1
+        );
+        assert!(foreign.is_file() && !record.exists());
+        Ok(())
     }
     #[test]
     fn clean_only_owned_files_and_recheck_after_confirmation() -> Result<()> {

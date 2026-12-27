@@ -23,6 +23,7 @@ mod preferences;
 mod preview;
 mod profile;
 mod replay;
+mod scorecard;
 mod skin;
 mod storyboard;
 mod studio;
@@ -73,6 +74,7 @@ fn main() {
         })
         .detach();
     });
+    studio::movie::shutdown();
     preview::video::shutdown();
     #[cfg(not(windows))]
     crate::platform::release_rules();
@@ -100,7 +102,7 @@ fn open_studio(cx: &mut App, bounds: Bounds<Pixels>, startup: studio::Startup) {
                 // 允许用文件管理器的「打开方式」直接查看 .osr，不修改系统文件关联。
                 let paths = std::env::args_os()
                     .skip(1)
-                    .take(3)
+                    .take(5)
                     .map(std::path::PathBuf::from)
                     .collect::<Vec<_>>();
                 if paths.iter().any(|p| {
