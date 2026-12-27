@@ -59,6 +59,10 @@ pub struct Inventory {
 }
 
 impl Store {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn open(location: &Location) -> Result<Self> {
         let root = location.resolve()?.canonicalize()?;
         use base64::Engine as _;

@@ -66,7 +66,7 @@ impl Studio {
                 .items_center()
                 .justify_center()
                 .gap(px(10.))
-                .child(loading("正在分析本机谱面…"))
+                .child(loading("正在分析本机谱面…").h(px(38.)))
                 .child(
                     action("cancel-skills", I::X, "取消", false)
                         .on_click(cx.listener(|s, _, _, cx| s.close_practice_skills(cx))),

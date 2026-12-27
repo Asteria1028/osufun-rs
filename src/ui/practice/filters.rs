@@ -16,6 +16,22 @@ impl Studio {
             .px(px(9.))
             .gap(px(5.))
             .bg(rgb(if open || active { SOFT } else { CARD }))
+            .when(which == Menu::User, |b| {
+                b.when_some(self.practice.account(), |b, account| {
+                    let bound = account.id > 1;
+                    let hint = if bound {
+                        format!("{}  ·  #{}", account.name, account.id)
+                    } else {
+                        account.label()
+                    };
+                    b.child(icon(
+                        if bound { I::CircleUser } else { I::HardDrive },
+                        14.,
+                        if bound { MINT } else { MUTED },
+                    ))
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                })
+            })
             .child(
                 strong(label, 12.5, color)
                     .max_w(px(if which == Menu::User { 76. } else { 113. }))

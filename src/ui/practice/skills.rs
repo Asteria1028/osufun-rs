@@ -88,7 +88,7 @@ fn summary(data: &Skills, account: String) -> impl IntoElement {
                 .child(text(map.artist.clone(), 12., MUTED).min_w_0().truncate())
                 .child(
                     text(
-                        format!("{} 次击打", number(data.chart.heads as u64)),
+                        format!("圆圈和滑条头 {}", number(data.chart.heads as u64)),
                         12.,
                         MUTED,
                     )

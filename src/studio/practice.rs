@@ -359,13 +359,22 @@ impl Drop for Practice {
 }
 
 impl Studio {
-    fn practice_profile_id(&self) -> Option<u32> {
-        let name = &self.library.profile.name;
-        self.dashboard
+    /// 不填写玩家名表示跟随客户端。不要因为同名的离线历史更多就优先切到离线记录。
+    fn practice_identity(&self, detected: String) -> (String, Option<u32>) {
+        let user = &self.library.profile.name;
+        let name = if user.is_empty() {
+            detected
+        } else {
+            user.clone()
+        };
+        let id = self
+            .dashboard
             .overview
             .as_ref()
-            .filter(|_| !name.is_empty() && self.dashboard.account.eq_ignore_ascii_case(name))
+            .filter(|_| !name.is_empty() && self.dashboard.account.eq_ignore_ascii_case(&name))
             .map(|o| o.user.id)
+            .filter(|&id| id > 1);
+        (name, id)
     }
 
     pub fn refresh_practice(&mut self, rebuild: bool, cx: &mut Context<Self>) {
@@ -387,24 +396,25 @@ impl Studio {
                     let info = db.refresh(rebuild, &cancel)?;
                     ensure!(!cancel.load(Ordering::Acquire), "已取消");
                     let accounts = db.accounts()?;
-                    Ok((db, info, accounts))
+                    let detected = crate::profile::detect_at(db.root()).name;
+                    Ok((db, info, accounts, detected))
                 })
                 .await;
             let _ = view.update(cx, |owner, cx| {
-                let id = owner.practice_profile_id();
-                let s = &mut owner.practice;
-                if s.epoch != epoch || owner.tab != Tab::Practice {
+                if owner.practice.epoch != epoch || owner.tab != Tab::Practice {
                     return;
                 }
-                s.scanning = false;
+                owner.practice.scanning = false;
                 match result {
-                    Ok((db, info, accounts)) => {
-                        s.bind_accounts(&db, accounts, &owner.library.profile.name, id);
-                        s.inventory = Some(info);
-                        s.db = Some(Arc::new(Mutex::new(db)));
+                    Ok((db, info, accounts, detected)) => {
+                        let (name, id) = owner.practice_identity(detected);
+                        let p = &mut owner.practice;
+                        p.bind_accounts(&db, accounts, &name, id);
+                        p.inventory = Some(info);
+                        p.db = Some(Arc::new(Mutex::new(db)));
                         owner.query_practice(false, cx);
                     }
-                    Err(e) => s.error = Some(format!("{e:#}")),
+                    Err(e) => owner.practice.error = Some(format!("{e:#}")),
                 }
                 cx.notify();
             });
@@ -1000,6 +1010,65 @@ mod tests {
     use super::{Arc, Library, Mutex, Ordering, Studio, Tab};
     use crate::lazer::practice::fixture;
     use gpui_kit::{AppContext, TestAppContext, base::Root, px, size};
+
+    #[gpui_kit::test]
+    fn practice_defaults_to_current_lazer_user_and_respects_manual_override(
+        cx: &mut TestAppContext,
+    ) {
+        use super::Account;
+        cx.update(gpui_kit::init);
+        let temp = tempfile::tempdir().unwrap();
+        let db = fixture(temp.path()).unwrap();
+        std::fs::write(
+            temp.path().join("game.ini"),
+            "Username = Tester\nRuleset = osu\n",
+        )
+        .unwrap();
+        let accounts = vec![
+            Account {
+                actor: "local:tester".into(),
+                name: "Tester".into(),
+                id: 0,
+                plays: 8221,
+            },
+            Account {
+                actor: "id:42".into(),
+                name: "Tester".into(),
+                id: 42,
+                plays: 328,
+            },
+            Account {
+                actor: "id:51".into(),
+                name: "Other".into(),
+                id: 51,
+                plays: 22,
+            },
+        ];
+        let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
+            let content = cx.new(|cx| {
+                let mut lib = Library {
+                    data_dir: Some(temp.path().join("no-client")),
+                    ..Default::default()
+                };
+                lib.catalog.ignore_config = true;
+                let mut s = Studio::from_library(w, cx, Ok(lib), false);
+                let (name, id) = s.practice_identity(crate::profile::detect_at(db.root()).name);
+                s.practice.bind_accounts(&db, accounts.clone(), &name, id);
+                assert_eq!(s.practice.account().unwrap().id, 42);
+                s.library.profile.name = "51".into();
+                let (name, id) = s.practice_identity("Tester".into());
+                s.practice.replace_accounts(accounts.clone(), &name, id);
+                assert_eq!(s.practice.account().unwrap().id, 51);
+                assert!(s.practice.select_account(0));
+                s.practice.bind_accounts(&db, accounts, &name, id);
+                assert_eq!(s.practice.account().unwrap().id, 0);
+                s
+            });
+            Root::new(content, w, cx)
+        });
+        cx.update_window(handle.into(), |_, w, _| w.remove_window())
+            .unwrap();
+    }
 
     #[gpui_kit::test]
     fn a_library_switch_cancels_work_and_scopes_the_manual_account(cx: &mut TestAppContext) {

@@ -44,7 +44,7 @@ pub const DEFAULT_KEYS: [&str; 11] = [
     "k", "1", "2", "3", "4", "5", ",", "space", "left", "right", "m",
 ];
 pub const KEY_LABELS: [&str; 11] = [
-    "搜索谱面",
+    "聚焦当前页搜索",
     "发现谱面",
     "我的收藏",
     "下载队列",

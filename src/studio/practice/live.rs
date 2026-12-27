@@ -123,10 +123,13 @@ impl Studio {
                         ensure!(!cancel.load(Ordering::Acquire), "已取消");
                         let info = store.refresh(false, &cancel)?;
                         ensure!(!cancel.load(Ordering::Acquire), "已取消");
-                        Ok((info, store.accounts()?))
+                        let accounts = store.accounts()?;
+                        let root = store.root().to_path_buf();
+                        drop(store);
+                        Ok((info, accounts, crate::profile::detect_at(&root).name))
                     })
                     .await;
-                let Ok((info, accounts)) = result else {
+                let Ok((info, accounts, detected)) = result else {
                     delay = interval.max(Duration::from_secs(5));
                     continue;
                 };
@@ -135,10 +138,10 @@ impl Studio {
                     if s.practice.epoch != epoch || s.practice_action() != Action::Refresh {
                         return;
                     }
-                    let id = s.practice_profile_id();
+                    let (name, id) = s.practice_identity(detected);
                     let p = &mut s.practice;
                     stamp = info.revision.unwrap_or(stamp);
-                    p.replace_accounts(accounts, &s.library.profile.name, id);
+                    p.replace_accounts(accounts, &name, id);
                     p.inventory = Some(info);
                     p.has_updates = false;
                     p.best = None;

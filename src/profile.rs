@@ -38,10 +38,14 @@ pub struct Preferences {
 }
 
 pub fn detect(location: &Location) -> Preferences {
-    let mut prefs = Preferences::default();
     let Ok(root) = location.resolve() else {
-        return prefs;
+        return Preferences::default();
     };
+    detect_at(&root)
+}
+
+pub(crate) fn detect_at(root: &Path) -> Preferences {
+    let mut prefs = Preferences::default();
     let Ok(file) = fs::File::open(root.join("game.ini")) else {
         return prefs;
     };
