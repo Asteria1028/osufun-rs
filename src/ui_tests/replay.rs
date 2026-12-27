@@ -836,6 +836,9 @@ fn review_tabs_filters_seek_and_zoom_share_the_replay_clock(cx: &mut TestAppCont
             w.render_frame(cx);
             let s = child.read(cx);
             assert!(s.review.open && !s.review.pending && s.review.data.is_some());
+            let score = w.find("replay-current-score").bounds();
+            assert!(score.bottom() <= w.find("replay-field").bounds().top());
+            assert!(score.size.width >= px(97.));
             let bar = w.find("review-trends").bounds();
             assert!(w.find("trend-plus").bounds().right() <= bar.right());
             let controls = w.find("replay-timeline").bounds();

@@ -170,7 +170,6 @@ impl Playback {
             .when(self.review.active_aim() && !self.options_open, |e| {
                 e.when_some(self.aim_overlay(track, position), |e, layer| e.child(layer))
             })
-            .child(score_badge(track, position))
             .on_click(cx.listener(|s, _, w, cx| {
                 w.focus(&s.focus, cx);
                 s.player.toggle_play();
@@ -179,7 +178,8 @@ impl Playback {
     }
 }
 
-fn score_badge(track: &ReplayTrack, ms: f32) -> impl IntoElement + use<> {
+// 分数放在玩家名下。复盘会压缩场地，固定在场地角落容易遮住边缘物件。
+pub(super) fn score_badge(track: &ReplayTrack, ms: f32) -> impl IntoElement + use<> {
     let points = track.score.at(ms);
     let end = track.score.at(track.data.last_ms);
     let agrees = end.map(|n| n == track.data.score);
@@ -199,14 +199,14 @@ fn score_badge(track: &ReplayTrack, ms: f32) -> impl IntoElement + use<> {
         Some(n) => (
             match (in_skin, agrees) {
                 (true, Some(true)) => "与原局一致",
-                (true, _) => "预估分数有差异",
-                (_, Some(true)) => "回放分数",
-                _ => "预估分数",
+                (true, _) => "分数有差异",
+                (_, Some(true)) => "分数",
+                _ => "预估",
             },
             n,
             if agrees == Some(true) { MINT } else { GOLD },
         ),
-        None => ("原局总分", track.data.score, MUTED),
+        None => ("原局", track.data.score, MUTED),
     };
     let multiplier = track.score.multiplier;
     let original = track.data.score;
@@ -215,17 +215,12 @@ fn score_badge(track: &ReplayTrack, ms: f32) -> impl IntoElement + use<> {
         .spinner_awards(ms)
         .filter(|&counts| counts != [0, 0]);
     row()
-        .absolute()
-        .bottom(px(13.))
-        .right(px(14.))
-        .gap(px(9.))
-        .px(px(11.))
-        .py(px(5.))
-        .rounded(px(9.))
-        .bg(rgba(0x090b18ce))
+        .min_w_0()
+        .gap(px(6.))
+        .h(px(19.))
         .id("replay-current-score")
-        .child(text(label, 12., tint))
-        .when(!in_skin, |el| el.child(strong(format!("{value:08}"), 18., INK)))
+        .child(text(label, 11.5, tint).flex_shrink_0())
+        .when(!in_skin, |el| el.child(strong(format!("{value:08}"), 14., INK).min_w_0().truncate()))
         .tooltip(move |w, cx| {
             let mut details = match (end, multiplier) {
                 (Some(terminal), Some(ratio)) => format!(

@@ -61,7 +61,7 @@ impl Playback {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(self.replay_header(track, pane, short, cx))
+            .child(self.replay_header(track, position, pane, short, cx))
             .child(rule())
             .child(
                 row()
@@ -146,6 +146,7 @@ impl Playback {
     fn replay_header(
         &self,
         track: &ReplayTrack,
+        position: f32,
         pane: f32,
         short: bool,
         cx: &mut Context<Self>,
@@ -260,8 +261,19 @@ impl Playback {
                     .gap(px(9.))
                     .pr(px(16.))
                     .child(divider().mr(px(7.)))
-                    .child(icon(I::UserRound, 16., MUTED))
-                    .child(strong(name.clone(), 14., INK).flex_1().min_w_0().truncate())
+                    .child(
+                        col()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                strong(name.clone(), 14., INK)
+                                    .min_w_0()
+                                    .truncate()
+                                    .id("replay-player-name")
+                                    .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx)),
+                            )
+                            .child(stage::score_badge(track, position)),
+                    )
                     .child(
                         strong(if data.is_lazer { "lazer" } else { "stable" }, 12., MINT)
                             .px(px(8.))
@@ -299,7 +311,6 @@ impl Playback {
                             .test_support(),
                     )
                     .id("replay-player")
-                    .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
                     .test_support(),
             )
     }
