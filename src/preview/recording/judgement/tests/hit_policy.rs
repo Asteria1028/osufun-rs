@@ -1,6 +1,6 @@
 //! 对照官方两套输入锁定测试，独立构造静音谱面与按键帧。
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneLegacyHitPolicy.cs
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneStartTimeOrderedHitPolicy.cs
+//! [旧版锁定策略测试](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneLegacyHitPolicy.cs)、
+//! [按物件起始时间锁定的测试](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneStartTimeOrderedHitPolicy.cs)。
 //! 上游部分用例使用自定义超宽窗口。这里保留按键相对顺序，按实际 OD 5 判等级。
 use super::{Event, Grade, Judgements, Part, build, recorded};
 use serde_json::json;

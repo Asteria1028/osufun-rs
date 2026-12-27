@@ -1,6 +1,6 @@
 //! 参考官方断言，自行构造整坐标的静音原始帧，不读取外部谱面、皮肤或成绩。
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSpinnerInput.cs#L61-L190
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSpinnerRotation.cs#L103-L191
+//! [转盘输入测试](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSpinnerInput.cs#L61-L190)、
+//! [转盘旋转测试](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSpinnerRotation.cs#L103-L191)。
 use super::{
     AtomicBool, Beatmap, Chart, Grade, Judgements, Part, Replay, build, recorded, spinner_turns,
 };

@@ -1,6 +1,6 @@
 //! 独立静音操作，对照官方测试的判定预期。坐标平移到场地内。
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSliderInput.cs
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSliderFollowCircleInput.cs
+//! [滑条输入测试](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSliderInput.cs)、
+//! [跟随圈输入测试](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSliderFollowCircleInput.cs)。
 use super::*;
 
 type Sample = (i32, f32, f32, u8);

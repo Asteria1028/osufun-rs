@@ -1,7 +1,7 @@
 //! 对照 ppy/osu 的判定断言，用自制静音谱和增量输入帧验证 lazer。
-//! 早按 https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSliderEarlyHitJudgement.cs#L37-L94
-//! 晚按 https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSliderLateHitJudgement.cs#L46-L350
-//! 补判 https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu/Objects/Drawables/SliderInputManager.cs#L71-L126
+//! [早按测试](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSliderEarlyHitJudgement.cs#L37-L94)、
+//! [晚按测试](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu.Tests/TestSceneSliderLateHitJudgement.cs#L46-L350)、
+//! [补判逻辑](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Osu/Objects/Drawables/SliderInputManager.cs#L71-L126)。
 //! 普通模式的滑条本体不另计分。逐项核对头、刻度、折返和尾，漏尾在此记为 Drop。
 
 use super::{

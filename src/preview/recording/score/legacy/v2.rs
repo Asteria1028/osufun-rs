@@ -1,7 +1,7 @@
 //! 旧版标准模式 ScoreV2。计分组成见
-//! https://osu.ppy.sh/community/forums/topics/1887515
+//! [osu! 论坛的计分说明](https://osu.ppy.sh/community/forums/topics/1887515)。
 //! 参考 danser-go 对连击分、滑条与准确率精度的记录。
-//! https://github.com/Wieku/danser-go/blob/master/app/rulesets/osu/scorev2.go
+//! [danser-go 的 ScoreV2 实现](https://github.com/Wieku/danser-go/blob/master/app/rulesets/osu/scorev2.go)。
 use super::super::{MAX_EVENTS, judgement};
 use super::{AtomicBool, Beatmap, Event, Grade, Ordering, Part, Result, ScoreTimeline, ensure};
 use rosu_map::section::hit_objects::{CurveBuffers, HitObjectKind};

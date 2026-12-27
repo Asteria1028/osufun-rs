@@ -1,8 +1,8 @@
 //! stable 的滑条按录像采样推进。路径分段取整、提前点头与节点时刻统一在这里处理。
-//! https://github.com/ppy/osu/wiki/Anatomy-of-a-slider
-//! https://github.com/ppy/osu/pull/24762
+//! [滑条结构](https://github.com/ppy/osu/wiki/Anatomy-of-a-slider)、
+//! [osu! PR #24762](https://github.com/ppy/osu/pull/24762)。
 //! 旧版折线时钟另对照 danser-go 的 calculateFollowPointsStable。
-//! https://github.com/Wieku/danser-go/blob/master/app/beatmap/objects/slider.go
+//! [旧版滑条路径](https://github.com/Wieku/danser-go/blob/master/app/beatmap/objects/slider.go)。
 use super::{
     Budget, Frame, Input, NodeTime, Part, Result, Schedule, TAIL_LENIENCY, TrackingFrames,
     TrackingKeys, first_tracking,
@@ -11,7 +11,7 @@ use rosu_map::util::Pos;
 
 /// stable 以本帧已经到期的节点数决定分值。尾判提前 36 ms，可能与
 /// 末刻度同时到期，甚至比它更早。保留两个真实节点，只改变刻度的分值。
-/// 参考 https://github.com/Wieku/danser-go/blob/master/app/rulesets/osu/slider.go#L315-L354
+/// 参考 [滑条判定顺序](https://github.com/Wieku/danser-go/blob/master/app/rulesets/osu/slider.go#L315-L354)。
 pub(super) fn mark_end_value(
     nodes: &mut [super::Event],
     tail: f32,

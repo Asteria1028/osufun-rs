@@ -1,6 +1,6 @@
 //! stable 的 ScoreV1 长按只有一个判定，按下和松开的绝对误差共同决定档位。
-//! https://osu.ppy.sh/wiki/en/Gameplay/Judgement/osu%21mania
-//! 断按和重按的帧顺序另参考 https://github.com/zzzzv/mania-judge/blob/main/doc/osu-v1.md
+//! [mania 判定说明](https://osu.ppy.sh/wiki/en/Gameplay/Judgement/osu%21mania)。
+//! 断按和重按的帧顺序另参考 [mania-judge 的说明](https://github.com/zzzzv/mania-judge/blob/main/doc/osu-v1.md)。
 use super::{Held, MISS};
 use crate::replay::Frame;
 

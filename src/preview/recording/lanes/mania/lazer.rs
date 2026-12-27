@@ -1,6 +1,6 @@
 //! lazer mania 的计分和连击。复用同一批头、尾、断按事件。
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Scoring/ManiaScoreProcessor.cs
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Scoring/ManiaScoreMultiplierCalculator.cs
+//! [mania 计分处理](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Scoring/ManiaScoreProcessor.cs)、
+//! [mania 计分倍率](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Scoring/ManiaScoreMultiplierCalculator.cs)。
 use super::super::scoring::{MANIA_POINTS, MAX_STEPS, Point, weight};
 use super::{
     MISS, Replay, Timeline,

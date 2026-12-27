@@ -1,7 +1,7 @@
 //! lazer 与旧版 ScoreV2 的头尾分判。每列的按住区间只向前消费，
 //! 断按单独影响连击，不计入六档判定。
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Objects/Drawables/DrawableHoldNote.cs
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/UI/OrderedHitPolicy.cs
+//! [长按物件的头尾判定](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Objects/Drawables/DrawableHoldNote.cs)、
+//! [同列按键顺序](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/UI/OrderedHitPolicy.cs)。
 use super::{Held, MISS, rank, score};
 use crate::replay::Frame;
 

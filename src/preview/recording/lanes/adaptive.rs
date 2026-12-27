@@ -1,6 +1,6 @@
 //! 估算非标准模式的 Adaptive Speed。只使用真正影响准度的操作，
 //! 不把长按断连、大音符第二手、连打和转盘奖励当作新节拍。
-//! https://github.com/ppy/osu/blob/master/osu.Game/Rulesets/Mods/ModAdaptiveSpeed.cs
+//! [自适应变速的官方实现](https://github.com/ppy/osu/blob/master/osu.Game/Rulesets/Mods/ModAdaptiveSpeed.cs)。
 use super::{Beatmap, Inputs, Reference, Replay, activity::RateTracker, mania, mask, pp};
 use anyhow::{Result, ensure};
 use rosu_map::section::hit_objects::HitObjectKind;

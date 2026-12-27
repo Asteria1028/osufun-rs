@@ -1,6 +1,6 @@
 //! 旧版太鼓 ScoreV1。普通鼓点决定连击，双打、连打、转盘只追加分数。
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Taiko/Difficulty/TaikoLegacyScoreSimulator.cs
-//! https://osu.ppy.sh/wiki/en/Gameplay/Judgement/osu%21taiko
+//! [太鼓旧版计分模拟](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Taiko/Difficulty/TaikoLegacyScoreSimulator.cs)、
+//! [太鼓判定说明](https://osu.ppy.sh/wiki/en/Gameplay/Judgement/osu%21taiko)。
 use super::super::scoring::{Event, MAX_STEPS, Point, Timeline};
 use super::{Beatmap, Drums, Hit, Kind, Replay, mask, rolls::Section};
 use anyhow::{Result, ensure};

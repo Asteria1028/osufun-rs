@@ -1,5 +1,5 @@
 //! 旧版接水果 ScoreV1。按实际接取时间处理。最高连击及总分由外层单独核验。
-//! https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Catch/Difficulty/CatchLegacyScoreSimulator.cs
+//! [接水果旧版计分模拟](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Catch/Difficulty/CatchLegacyScoreSimulator.cs)。
 use super::{AtomicBool, Event, Kind, Ordering, Point, Replay, Result, Timeline, ensure};
 use crate::preview::recording::score::legacy_difficulty;
 use rosu_map::Beatmap;
