@@ -752,8 +752,15 @@ fn exercise_profile_replay(rounds: usize, compare: bool) -> Result<()> {
                 let skin = track.skin.as_ref().map(Arc::downgrade);
                 let story = track.storyboard.as_ref().map(Arc::downgrade);
                 let video = track.video.as_ref().map(Arc::downgrade);
+                // 实战手速会切到击打组，先回到目标曲线所在的分组，再操作可见按钮。
+                use crate::preview::recording::analysis::Metric;
+                let first = Metric::visible(track.data.is_variable())[0];
                 w.click("review-keys", cx);
+                assert_eq!(playback.read(cx).review.metric, Metric::Kps);
+                w.click(("trend-category", first.group() as usize), cx);
+                w.render_frame(cx);
                 w.click(("trend-metric", 0usize), cx);
+                assert_eq!(playback.read(cx).review.metric, first);
                 w.click("trend-plus", cx);
                 w.click("review-aim", cx);
                 for fraction in [0.2, 0.9, 0.4, 0.1] {
