@@ -11,7 +11,7 @@ use std::{sync::Arc, time::Duration};
 const FRAMES_PER_MS: f64 = HZ as f64 / 1000.;
 const BLOCK: u64 = 64;
 
-pub(super) struct Original {
+pub(in crate::preview) struct Original {
     data: Arc<Replay>,
     mix: Mix,
     music: Option<Stretch>,
@@ -35,19 +35,25 @@ fn read_pair(mix: &mut Mix) -> Stereo {
 }
 
 impl Original {
-    pub(super) fn new(
+    pub(super) fn new(data: Arc<Replay>, bank: Arc<Sounds>, ms: f32, music: Option<Pcm>) -> Self {
+        Self::with_switches(data, bank, f64::from(ms), music, None)
+    }
+
+    /// 离线导出固定音效开关和起始时间，实时播放则继续按帧读取面板开关。
+    pub(in crate::preview) fn with_switches(
         data: Arc<Replay>,
         bank: Arc<Sounds>,
-        ms: f32,
+        start: f64,
         mut music: Option<Pcm>,
+        switches: Option<(bool, bool)>,
     ) -> Self {
         let end = data.last_ms;
         let stretch = data
             .music_pitch()
             .filter(|&pitch| data.is_variable() || (pitch - data.clock_rate).abs() > 1e-5)
             .and_then(|pitch| music.take().map(|input| Stretch::new(input, pitch)));
-        let mut mix = Mix::new(bank, ms, end, music);
-        let start = f64::from(ms);
+        let mut mix = Mix::new(bank, start, end, music);
+        mix.switches = switches;
         Self {
             rate: f64::from(data.clock_rate),
             real_start: data.real_time(start),
@@ -209,6 +215,102 @@ mod tests {
                 (measured - hz).abs() < 2.,
                 "{name} {options} measured {measured} expected {hz}"
             );
+        }
+    }
+
+    /// 在立体声左右两个通道放相反的短脉冲，按输出采样计数定位。
+    /// 整个测试只保留当前采样，不建立和曲长成比例的 PCM 数组，也不开音频设备。
+    fn measure_markers(name: &str, start_ms: f64, duration: f64) -> (usize, f64) {
+        let settings =
+            format!(r#"{{"mods":[{{"acronym":"{name}","settings":{{"adjust_pitch":true}}}}]}}"#);
+        let raw = test_modded_osr("0123456789abcdef0123456789abcdef", &settings);
+        let mut data = Replay::parse(&raw).unwrap();
+        data.last_ms = duration as f32;
+        if name == "AS" {
+            // 每两秒交替早按、迟按并混入漏击。真正的变速点不与测量脉冲对齐。
+            data.configure_adaptive((1..(duration / 125.) as u32).map(|i| {
+                let d = if i % 32 < 16 { -12. } else { 16. };
+                (i as f32 * 125., 125., (!i.is_multiple_of(37)).then_some(d))
+            }));
+        } else {
+            data.configure_ramp(250., data.last_ms);
+        }
+        let data = Arc::new(data);
+        let weak = Arc::downgrade(&data);
+        let gap = u64::from(HZ) / 3 + 49;
+        let first = (start_ms * FRAMES_PER_MS).round() as u64;
+        let last = (duration * FRAMES_PER_MS).round() as u64;
+        let markers = (first..last).flat_map(move |n| {
+            let level = if n % gap < 24 { 0.8 } else { 0. };
+            [level, -level]
+        });
+        let mut stream = Original::with_switches(
+            data.clone(),
+            Arc::new(Sounds::default()),
+            start_ms,
+            Some(Box::new(markers)),
+            Some((false, false)),
+        );
+        let zero = data.real_time(start_ms);
+        let mut count = 0;
+        let mut samples = 0;
+        // 定位在脉冲中途时，只听到剩余部分，不把它当作新的上升沿。
+        let partial = (1..24).contains(&(first % gap));
+        let mut previous = if partial { 0.8 } else { 0. };
+        let mut largest = 0f64;
+        let mut next = first.div_ceil(gap) * gap;
+        while let Some(left) = stream.next() {
+            assert_eq!(stream.next(), Some(-left));
+            if samples == 0 {
+                assert_eq!(left > 0.4, first % gap < 24);
+            }
+            if previous <= 0.4 && left > 0.4 {
+                let ideal = data.real_time(start_ms + (next - first) as f64 / FRAMES_PER_MS) - zero;
+                let actual = samples as f64 / FRAMES_PER_MS;
+                largest = largest.max((actual - ideal).abs());
+                next += gap;
+                count += 1;
+            }
+            previous = left;
+            samples += 1;
+        }
+        assert_eq!(next, last.div_ceil(gap) * gap);
+        assert!(
+            (stream.total_duration().unwrap().as_secs_f64() * f64::from(HZ) - samples as f64).abs()
+                < 1.1
+        );
+        drop(stream);
+        drop(data);
+        assert!(weak.upgrade().is_none());
+        (count, largest)
+    }
+
+    #[test]
+    fn adaptive_rate_preserves_markers_after_a_non_integer_seek() {
+        for name in ["WU", "WD", "AS"] {
+            let (count, ms) = measure_markers(name, 321.125, 6700.);
+            assert!(count >= 18);
+            assert!(ms < 0.075, "{name} drift {ms} ms");
+        }
+    }
+
+    #[test]
+    #[ignore = "长时间动态变速，流式脉冲测量及反向跳转"]
+    fn local_variable_pulse_boundaries() {
+        for name in ["WU", "WD", "AS"] {
+            let now = std::time::Instant::now();
+            let mut pulses = 0;
+            let mut max = 0f64;
+            for start in [105_360.25, 61_203.75, 323.125] {
+                let (n, ms) = measure_markers(name, start, 120_000.);
+                pulses += n;
+                max = max.max(ms);
+            }
+            println!(
+                "{name}: {pulses} markers, peak drift {max:.4} ms, {:?}",
+                now.elapsed()
+            );
+            assert!(max < 0.075);
         }
     }
 }

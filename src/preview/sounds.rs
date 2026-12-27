@@ -41,8 +41,8 @@ fn mono(source: impl Source<Item = f32>) -> impl Iterator<Item = f32> {
 
 const POLYPHONY: usize = 32;
 const MAX_CUES: usize = 500_000;
-fn frame(ms: f32) -> u64 {
-    (f64::from(ms) * f64::from(HZ) / 1000.).round() as u64
+fn frame(ms: impl Into<f64>) -> u64 {
+    (ms.into() * f64::from(HZ) / 1000.).round() as u64
 }
 
 #[derive(Clone, Copy)]
@@ -290,6 +290,26 @@ impl Sounds {
     pub(super) fn count(&self) -> usize {
         self.cues.len()
     }
+
+    /// 与 Mix 跳转时相同，一次性采样仅取区间内的新触发，持续音允许跨过起点。
+    pub(super) fn audible_between(&self, start: f64, end: f64, story: bool) -> bool {
+        let (start, end) = (frame(start), frame(end));
+        if start >= end {
+            return false;
+        }
+        let enabled = |cue: &Cue| cue.gain > 0. && (!cue.story || story);
+        let lo = self.cues.partition_point(|cue| cue.start < start);
+        let hi = self.cues.partition_point(|cue| cue.start < end);
+        if self.cues[lo..hi].iter().any(enabled) {
+            return true;
+        }
+        let before = self.sustained.partition_point(|&(index, _)| index < lo);
+        self.sustained[..before]
+            .iter()
+            .rev()
+            .take_while(|&&(_, latest)| latest > start)
+            .any(|&(index, _)| self.cues[index].until > start && enabled(&self.cues[index]))
+    }
 }
 
 struct Bank<'a, 'b> {
@@ -455,6 +475,8 @@ fn percussion(bank: &str, kind: &str) -> Vec<f32> {
 
 pub(super) struct Mix {
     bank: Arc<Sounds>,
+    /// 固定为 (打击音，故事板音效) 时不修改或依赖播放器共享的原子开关。
+    pub(super) switches: Option<(bool, bool)>,
     frame: u64,
     end: u64,
     next: usize,
@@ -466,7 +488,7 @@ pub(super) struct Mix {
 impl Mix {
     pub(super) fn new(
         bank: Arc<Sounds>,
-        start: f32,
+        start: f64,
         end: f32,
         music: Option<Box<dyn Iterator<Item = f32> + Send>>,
     ) -> Self {
@@ -488,6 +510,7 @@ impl Mix {
         voices.reverse();
         Self {
             bank,
+            switches: None,
             frame,
             end: self::frame(end),
             next,
@@ -510,8 +533,12 @@ impl Iterator for Mix {
         if self.frame >= self.end {
             return None;
         }
-        let hits = self.bank.hits.load(Ordering::Relaxed);
-        let story = self.bank.story.load(Ordering::Relaxed);
+        let (hits, story) = self.switches.unwrap_or_else(|| {
+            (
+                self.bank.hits.load(Ordering::Relaxed),
+                self.bank.story.load(Ordering::Relaxed),
+            )
+        });
         let active = |cue: &Cue| if cue.story { story } else { hits };
         while let Some(&cue) = self
             .bank

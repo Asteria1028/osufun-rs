@@ -1,12 +1,14 @@
 //! 预览音频的设备和解码器始终留在同一条工作线程。
 //! UI 只提交目标状态、读取音源位置，不等待驱动、解码器或音频回调。
 
-mod original;
+pub(super) mod original;
+mod pcm;
 mod stretch;
+pub(super) use pcm::music;
 
 use super::{
     AudioData,
-    sounds::{Mix, Sounds, stereo},
+    sounds::{Mix, Sounds},
 };
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
@@ -14,7 +16,7 @@ use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -32,6 +34,7 @@ pub(super) enum Position {
 struct Seek {
     ms: f32,
     position: AtomicU64,
+    cancelled: AtomicBool,
 }
 
 impl Seek {
@@ -39,6 +42,7 @@ impl Seek {
         Arc::new(Self {
             ms,
             position: AtomicU64::new(STARTING),
+            cancelled: AtomicBool::new(false),
         })
     }
 }
@@ -59,6 +63,7 @@ pub(super) struct Tracks {
 pub(super) struct Audio {
     tx: Sender<Target>,
     target: Target,
+    pending_seek: Option<f32>,
 }
 
 impl Audio {
@@ -77,9 +82,15 @@ impl Audio {
     }
 
     pub fn start(data: Tracks, ms: f32, speed: f32, muted: bool, playing: bool) -> Result<Self> {
+        #[cfg(test)]
+        anyhow::ensure!(
+            crate::test_audio::request_preview_device(),
+            "测试使用静音时钟"
+        );
         let (tx, rx) = async_channel::bounded(1);
         let audio = Self {
             tx,
+            pending_seek: None,
             target: Target {
                 seek: Seek::new(ms),
                 playing,
@@ -112,9 +123,24 @@ impl Audio {
         }
     }
 
-    pub fn update(&mut self, seek: Option<f32>, playing: bool, muted: bool, speed: f32) {
+    /// 暂停拖动、逐帧和标注 A/B 时只更新一个时间值，既不唤醒工作线程，
+    /// 也不逐帧重建解码器。第一次暂停仍要立刻通知音轨停止。
+    pub fn sync(&mut self, seek: Option<f32>, playing: bool, muted: bool, speed: f32) {
+        if !playing {
+            self.pending_seek = seek.or(self.pending_seek);
+            if self.target.playing {
+                self.update(None, false, muted, speed);
+            }
+            return;
+        }
+        let deferred = self.pending_seek.take();
+        self.update(seek.or(deferred), true, muted, speed);
+    }
+
+    fn update(&mut self, seek: Option<f32>, playing: bool, muted: bool, speed: f32) {
         if let Some(ms) = seek {
             // 每次跳转都有独立的时钟。旧解码器即使还在回调，也写不到新的时间轴上。
+            self.target.seek.cancelled.store(true, Ordering::Relaxed);
             self.target.seek = Seek::new(ms);
         }
         self.target.playing = playing;
@@ -132,6 +158,7 @@ impl Audio {
 impl Drop for Audio {
     fn drop(&mut self) {
         // 唤醒阻塞中的工作线程。设备释放由工作线程完成，关闭预览时 UI 无需 join。
+        self.target.seek.cancelled.store(true, Ordering::Relaxed);
         self.tx.close();
     }
 }
@@ -153,17 +180,21 @@ impl Drop for SourceClock {
     }
 }
 
-fn prepare(stream: &OutputStream, tracks: &Tracks, seek: &Arc<Seek>) -> Result<Sink> {
+fn prepare(stream: &OutputStream, tracks: &Tracks, seek: &Arc<Seek>) -> Result<Option<Sink>> {
+    if seek.cancelled.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
     if let Some((bank, replay)) = &tracks.replay {
         // 音轨与打击音共用原局时钟。无音乐或音乐提前结束时仍可继续播放判定音。
-        let offset = Duration::from_secs_f32(seek.ms / 1000.);
+        let offset = Duration::from_secs_f64(f64::from(seek.ms) / 1000.);
         let music = tracks.music.as_ref().and_then(|data| {
-            let mut source = crate::music::decoder::bytes(data.clone(), None).ok()?;
-            if seek.ms > 0. {
-                source.try_seek(offset).ok()?;
-            }
-            Some(Box::new(stereo(source)) as Box<dyn Iterator<Item = f32> + Send>)
+            music(data, f64::from(seek.ms), &seek.cancelled)
+                .ok()
+                .flatten()
         });
+        if seek.cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let mix = original::Original::new(replay.clone(), bank.clone(), seek.ms, music);
         let sink = Sink::connect_new(stream.mixer());
         sink.pause();
@@ -172,7 +203,7 @@ fn prepare(stream: &OutputStream, tracks: &Tracks, seek: &Arc<Seek>) -> Result<S
         sink.append(mix.periodic_access(Duration::from_millis(5), move |s| {
             clock.report(s.map_position())
         }));
-        return Ok(sink);
+        return Ok(Some(sink));
     }
     let data = tracks
         .music
@@ -192,7 +223,7 @@ fn prepare(stream: &OutputStream, tracks: &Tracks, seek: &Arc<Seek>) -> Result<S
     sink.append(
         source.periodic_access(Duration::from_millis(5), move |s| clock.report(s.get_pos())),
     );
-    Ok(sink)
+    Ok(Some(sink))
 }
 
 fn play(data: Tracks, rx: Receiver<Target>) -> Result<()> {
@@ -212,7 +243,9 @@ fn play(data: Tracks, rx: Receiver<Target>) -> Result<()> {
         {
             // 跳转只替换音源，复用输出设备。先停旧音轨，以免新解码器定位时仍有旧声音。
             drop(current.take());
-            let sink = prepare(&stream, &data, &target.seek)?;
+            let Some(sink) = prepare(&stream, &data, &target.seek)? else {
+                continue;
+            };
             current = Some((target.seek.clone(), sink));
         }
         // 解码期间可能已经关闭、拖到了另一处，或在等待时按了暂停。
@@ -223,7 +256,7 @@ fn play(data: Tracks, rx: Receiver<Target>) -> Result<()> {
             continue;
         }
         let (_, sink) = current.as_ref().expect("prepared source");
-        sink.set_volume(if target.muted { 0. } else { 0.38 });
+        sink.set_volume(if cfg!(test) || target.muted { 0. } else { 0.38 });
         sink.set_speed(target.speed);
         if target.playing {
             sink.play();
@@ -239,11 +272,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paused_scrub_sends_one_pause_and_only_seeks_on_resume() {
+        let (tx, rx) = async_channel::bounded(1);
+        let first = Seek::new(50.);
+        let mut audio = Audio {
+            tx,
+            target: Target {
+                seek: first.clone(),
+                playing: true,
+                muted: false,
+                speed: 1.,
+            },
+            pending_seek: None,
+        };
+        // 例如播放中直接点了「下一帧」。先暂停旧音源，当前帧不必开始解码。
+        audio.sync(Some(80.), false, false, 1.);
+        let pause = rx.try_recv().unwrap();
+        assert!(!pause.playing && Arc::ptr_eq(&pause.seek, &first));
+        for ms in 81..=10080 {
+            audio.sync(Some(ms as f32), false, false, 1.);
+        }
+        audio.sync(None, false, true, 0.5);
+        assert!(rx.is_empty());
+        assert!(Arc::ptr_eq(&first, &audio.target.seek));
+        audio.sync(None, true, true, 0.5);
+        let resume = rx.try_recv().unwrap();
+        assert!(resume.playing && resume.muted);
+        assert_eq!((resume.seek.ms, resume.speed), (10080., 0.5));
+        assert!(first.cancelled.load(Ordering::Relaxed));
+        audio.sync(Some(190.), false, false, 1.);
+        audio.sync(Some(500.), true, false, 1.);
+        let replay = rx.try_recv().unwrap();
+        assert_eq!(replay.seek.ms, 500.);
+        assert!(audio.pending_seek.is_none());
+        // 没拖动过的暂停/继续复用原解码器。
+        audio.sync(None, false, false, 1.);
+        audio.sync(None, true, false, 1.);
+        assert!(Arc::ptr_eq(&replay.seek, &rx.try_recv().unwrap().seek));
+    }
+
+    #[test]
     fn latest_controls_keep_seek_and_ignore_old_decoder() {
         let (tx, rx) = async_channel::bounded(1);
         let first = Seek::new(0.);
         let mut audio = Audio {
             tx,
+            pending_seek: None,
             target: Target {
                 seek: first.clone(),
                 playing: true,
@@ -258,8 +332,11 @@ mod tests {
             audio.update(Some(ms as f32), true, false, 1.);
         }
         audio.update(None, false, true, 1.5);
+        assert!(old.0.cancelled.load(Ordering::Relaxed));
         assert_eq!(rx.len(), 1);
         let last = rx.try_recv().unwrap();
+        assert!(!last.seek.cancelled.load(Ordering::Relaxed));
+        let latest = last.seek.clone();
         assert_eq!(
             (last.seek.ms, last.speed, last.playing, last.muted),
             (300., 1.5, false, true)
@@ -273,12 +350,14 @@ mod tests {
         drop(now);
         assert!(matches!(audio.position(), Position::Silent));
         drop(audio);
+        assert!(latest.cancelled.load(Ordering::Relaxed));
         assert!(rx.is_closed());
     }
 
     #[test]
     #[ignore = "Uses the local default audio device at zero volume"]
     fn muted_preview_device_seek_pause_and_restart() -> Result<()> {
+        let _device = crate::test_audio::muted_device();
         use std::time::Instant;
         // 在内存中生成 8 秒单声道静音 WAV，测试无需网络或真实游戏文件。
         let mut wav = b"RIFF".to_vec();

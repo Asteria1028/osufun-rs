@@ -4,7 +4,7 @@ use super::super::sounds::HZ;
 use rodio::conversions::SampleRateConverter;
 
 pub(super) type Stereo = [f32; 2];
-pub(super) type Pcm = Box<dyn Iterator<Item = f32> + Send>;
+pub(in crate::preview) type Pcm = Box<dyn Iterator<Item = f32> + Send>;
 
 // 输出步长约 23 ms，重叠约 9 ms，搜索约 ±7 ms。每次匹配两声道共用同一偏移。
 const HOP: usize = 1024;
