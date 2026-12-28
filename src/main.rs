@@ -12,6 +12,7 @@
 //! - [`preview::Player`] 管理时钟。播放时按原局倍率推进，拖动时可以单独预览某个时刻。
 //! - [`replay::Replay::sample`] 按时间查询输入。光标、按键栏和皮肤 HUD 共用这次查询。
 //! - [`playfield::FieldTransform`] 把谱面坐标转换成画布坐标，物件与复盘标记共用它。
+//! - [`preview::export`] 按输出帧率选取时间点，离线绘制同一局回放，交给 FFmpeg 编码。
 //!
 //! 成绩卡使用另一条绘制路径。[`scorecard::Card`] 准备单张卡片的数据，
 //! [`scorecard`] 在后台生成图片，编辑器只显示完成的结果。
