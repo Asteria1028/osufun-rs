@@ -11,9 +11,11 @@ use crate::{
     download::{Job, Package, Status, cache_dir},
     preview::{Media, Mods, Parameter, Player, Resources, ratings},
 };
-use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, WeakEntity};
+use gpui_kit::{App, AppContext, Bounds, Context, Entity, FocusHandle, Pixels, WeakEntity};
 use std::{
+    cell::Cell,
     collections::HashMap,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -35,7 +37,9 @@ pub(crate) struct Playback {
     pub(crate) story_loading: Option<Arc<AtomicBool>>,
     pub(crate) options_open: bool,
     pub(crate) input_progress: bool,
-    /// 鼠标拖动中的回放预览时刻，松手或执行键盘命令时才提交到音频线程。
+    /// 布局完成后画布写入最新边界。鼠标处理函数共享同一份坐标，跨帧不重复分配。
+    pub(crate) timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// 拖动中的预览时刻，松手或执行键盘命令时才提交到音频线程。
     pub(crate) scrub: Option<f32>,
     pub owner: WeakEntity<Studio>,
     pub focus: FocusHandle,
@@ -269,6 +273,7 @@ impl Studio {
             story_loading: None,
             options_open: false,
             input_progress: false,
+            timeline_bounds: Default::default(),
             scrub: None,
             owner,
             focus,

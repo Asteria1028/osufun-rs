@@ -86,6 +86,85 @@ fn preview_requests_frames_only_while_playing_and_visible(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn preview_seek_hovers_drags_and_releases_outside_without_starting_playback(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point};
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, view) = preview_window(cx, &temp, false);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let player = view.read(cx).preview.playback().unwrap().clone();
+        let initial = player.read(cx).player.position();
+        let duration = player.read(cx).player.media.chart.duration;
+        let bar = w.find("timeline").bounds();
+        let at = |t: f32| point(bar.left() + bar.size.width * t, bar.center().y);
+        for t in [0.02, 0.91, 0.50] {
+            w.dispatch_event(
+                MouseMoveEvent {
+                    position: at(t),
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.draw(cx).clear(cx);
+            let hint = w.find("timeline-time").bounds();
+            assert!(hint.left() >= bar.left() && hint.right() <= bar.right());
+            assert!(hint.bottom() <= bar.top());
+            assert_eq!(player.read(cx).player.position(), initial);
+        }
+        w.dispatch_event(
+            MouseDownEvent {
+                position: at(0.15),
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: Default::default(),
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.render_frame(cx);
+        w.dispatch_event(
+            MouseMoveEvent {
+                position: at(0.65),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Default::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.render_frame(cx);
+        assert!((player.read(cx).scrub.unwrap() - duration * 0.65).abs() < 2.);
+        assert_eq!(player.read(cx).player.position(), initial);
+        w.dispatch_event(
+            MouseUpEvent {
+                position: at(1.1),
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: Default::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.render_frame(cx);
+        assert!(player.read(cx).scrub.is_none());
+        assert_eq!(player.read(cx).player.position(), duration);
+        assert!(!player.read(cx).player.playing);
+        w.hover("preview-field", cx);
+        assert!(w.try_find("timeline-time").is_none());
+        w.click("preview-field", cx);
+        assert!(player.read(cx).player.playing);
+        w.click("preview-field", cx);
+        assert!(!player.read(cx).player.playing);
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn playback_owns_controls_and_releases_the_child_on_close(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (handle, view) = preview_window(cx, &temp, false);

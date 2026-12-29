@@ -1,66 +1,14 @@
 use super::*;
 mod adjustment;
 mod replay;
+mod timeline;
 use crate::studio::{Playback, PreviewState};
 use crate::{
     playfield,
-    preview::{Mods, Parameter, Player},
+    preview::{Mods, Parameter},
 };
 use std::{cell::Cell, rc::Rc};
-
-fn timeline(player: &Player, cx: &mut Context<Playback>) -> Stateful<Div> {
-    let chart = player.media.chart.clone();
-    let progress = player.position() / chart.duration;
-    let range = Rc::new(Cell::new((0., 1.)));
-    let click = range.clone();
-    div()
-        .id("timeline")
-        .flex_1()
-        .min_w_0()
-        .h(px(44.))
-        .cursor_pointer()
-        .child(
-            canvas(
-                move |b, _, _| {
-                    range.set((f32::from(b.left()), f32::from(b.size.width)));
-                },
-                move |b, _, window, _| {
-                    let step = b.size.width / chart.density.len() as f32;
-                    for (i, &level) in chart.density.iter().enumerate() {
-                        let h = px(4. + level * 31.);
-                        let left = b.left() + step * i as f32;
-                        let bg = if i as f32 / (chart.density.len() as f32) < progress {
-                            PINK
-                        } else {
-                            0x484c61
-                        };
-                        let area = Bounds::new(
-                            point(left, b.center().y - h / 2.),
-                            size((step - px(1.2)).max(px(1.)), h),
-                        );
-                        window.paint_quad(quad(
-                            area,
-                            px(1.6),
-                            rgb(bg),
-                            px(0.),
-                            transparent_black(),
-                            BorderStyle::default(),
-                        ));
-                    }
-                    let marker = point(b.left() + b.size.width * progress, b.top() + px(1.));
-                    window.paint_quad(fill(Bounds::new(marker, size(px(2.), px(42.))), rgb(INK)));
-                },
-            )
-            .size_full(),
-        )
-        .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
-            let (x, width) = click.get();
-            let progress = ((f32::from(e.position().x) - x) / width.max(1.)).clamp(0., 1.);
-            let p = &mut s.player;
-            p.seek(progress * p.media.chart.duration);
-            cx.notify();
-        }))
-}
+use timeline::timeline;
 
 impl Render for Playback {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -80,6 +28,7 @@ impl Render for Playback {
         if p.replay.is_some() {
             return self.replay_view(window, cx);
         }
+        let position = self.scrub.unwrap_or(p.position());
         let dance = p.dance().unwrap_or(false);
         let bg = p
             .media
@@ -87,6 +36,8 @@ impl Render for Playback {
             .as_ref()
             .and_then(|bg| self.owner.upgrade()?.read(cx).images.preview(bg));
         let scene = div()
+            .id("preview-field")
+            .cursor_pointer()
             .relative()
             .flex_1()
             .min_h_0()
@@ -103,7 +54,7 @@ impl Render for Playback {
             .child(div().absolute().inset_0().bg(rgba(0x090b18cc)))
             .child(div().absolute().inset_0().child(playfield::field(
                 p.media.chart.clone(),
-                p.position(),
+                position,
                 p.mods,
                 dance,
             )))
@@ -120,6 +71,7 @@ impl Render for Playback {
                     })))
                     .child(strong(
                         match (dance, p.playing) {
+                            _ if self.scrub.is_some() => "拖动预览",
                             (true, true) => "轨迹演示",
                             (true, false) => "轨迹演示 · 已暂停",
                             (false, true) => "自动预览",
@@ -160,18 +112,29 @@ impl Render for Playback {
                                 )
                             }),
                     ),
-            );
+            )
+            .on_click(cx.listener(|s, _, w, cx| {
+                w.focus(&s.focus, cx);
+                s.player.toggle_play();
+                cx.notify();
+            }))
+            .test_support();
 
         col()
             .flex_1()
             .min_h_0()
             .child(fade("playfield", scene))
-            .child(motion::enter("controls", self.controls(cx), 7., 0))
+            .child(motion::enter(
+                "controls",
+                self.controls(position, cx),
+                7.,
+                0,
+            ))
     }
 }
 
 impl Playback {
-    fn controls(&self, cx: &mut Context<Self>) -> Div {
+    fn controls(&self, position: f32, cx: &mut Context<Self>) -> Div {
         let p = &self.player;
         let play = if p.playing { I::Pause } else { I::Play };
         let dance = p.dance();
@@ -185,7 +148,8 @@ impl Playback {
             .border_color(rgb(LINE))
             .child(
                 tool("restart", I::RotateCcw, "从头播放")
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        w.focus(&s.focus, cx);
                         let p = &mut s.player;
                         p.seek(0.);
                         if !p.playing {
@@ -210,8 +174,15 @@ impl Playback {
                     }))
                     .test_support(),
             )
-            .child(strong(timer((p.position() / 1000.) as u32), 13., INK).w(px(40.)))
-            .child(timeline(p, cx).test_support())
+            .child(
+                strong(
+                    timer((position / 1000.) as u32),
+                    13.,
+                    if self.scrub.is_some() { MINT } else { INK },
+                )
+                .w(px(40.)),
+            )
+            .child(timeline(self, position, cx).test_support())
             .child(text(
                 timer((p.media.chart.duration / 1000.) as u32),
                 13.,
@@ -252,7 +223,8 @@ impl Playback {
                         "切换静音"
                     },
                 )
-                .on_click(cx.listener(|s, _, _, cx| {
+                .on_click(cx.listener(|s, _, w, cx| {
+                    w.focus(&s.focus, cx);
                     let p = &mut s.player;
                     p.toggle_mute();
                     cx.notify();
