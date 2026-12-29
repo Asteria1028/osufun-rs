@@ -56,14 +56,21 @@ impl PlayerData {
                 }
             }
         }
+        // 页面最多显示五位歌手。保留原有的时长、次数和同分名称顺序即可。
         let mut artists = artists.into_iter().collect::<Vec<_>>();
-        artists.sort_unstable_by_key(|&(name, d)| (std::cmp::Reverse((d.millis, d.starts)), name));
+        fn rank<'a>(&(name, d): &(&'a str, Day)) -> (std::cmp::Reverse<(u64, u64)>, &'a str) {
+            (std::cmp::Reverse((d.millis, d.starts)), name)
+        }
+        if artists.len() > 5 {
+            artists.select_nth_unstable_by_key(5, rank);
+            artists.truncate(5);
+        }
+        artists.sort_unstable_by_key(rank);
         Stats {
             totals,
             available,
             artists: artists
                 .into_iter()
-                .take(5)
                 .map(|(s, d)| (s.to_string(), d))
                 .collect(),
         }
@@ -270,25 +277,21 @@ pub(crate) fn roam(
         .map(primary)
         .collect::<HashSet<_>>();
     let avoid = current.map(primary);
-    let mut fresh = Vec::new();
-    let mut rest = Vec::new();
-    for i in 0..c.tracks.len() {
-        if primary(i) != i || Some(i) == avoid || copies.is_some_and(|d| d.unresolved.contains(&i))
-        {
-            continue;
-        }
-        if recent.contains(&i) {
-            rest.push(i)
-        } else {
-            fresh.push(i)
-        }
-    }
+    let available = |&i: &usize| {
+        primary(i) == i && Some(i) != avoid && copies.is_none_or(|d| !d.unresolved.contains(&i))
+    };
+    // 蓄水池抽样只保留 30 个候选。抽样不保证输出顺序随机，小曲库也要洗牌。
+    let candidates = (0..c.tracks.len())
+        .filter(available)
+        .filter(|i| !recent.contains(i));
+    let mut fresh = fastrand::choose_multiple(candidates, 30);
     fastrand::shuffle(&mut fresh);
     if fresh.len() < 30 {
+        let mut rest =
+            fastrand::choose_multiple(recent.into_iter().filter(available), 30 - fresh.len());
         fastrand::shuffle(&mut rest);
-        fresh.extend(rest.into_iter().take(30 - fresh.len()));
+        fresh.extend(rest);
     }
-    fresh.truncate(30);
     if fresh.is_empty()
         && let Some(i) = current.filter(|i| copies.is_none_or(|d| !d.unresolved.contains(i)))
     {
@@ -381,6 +384,40 @@ mod tests {
         assert_eq!(week[6].starts, 0);
         assert_eq!(saved.daily.len(), 90);
     }
+    #[test]
+    fn large_roam_and_artist_chart_only_keep_the_displayed_results() {
+        let mut c = library(10_000);
+        let mut data = PlayerData::default();
+        for i in 0..10_000 {
+            Arc::make_mut(&mut c.tracks)[i].artist = format!("Artist {i:05}");
+            data.record(c.key(i), true, i as u64 / 2);
+        }
+        let stats = data.stats(&c);
+        assert_eq!(stats.available, 10_000);
+        let names = stats
+            .artists
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "Artist 09998",
+                "Artist 09999",
+                "Artist 09996",
+                "Artist 09997",
+                "Artist 09994"
+            ]
+        );
+        for data in [&data, &PlayerData::default()] {
+            let rows = roam(&c, data, None, Some(0));
+            assert_eq!(rows.len(), 30);
+            assert!(rows.capacity() <= 30);
+            assert!(!rows.contains(&0));
+            assert_eq!(rows.iter().collect::<HashSet<_>>().len(), 30);
+        }
+    }
+
     #[test]
     fn roam_avoids_current_copies_and_recent_songs_even_in_small_libraries() {
         let c = library(68);

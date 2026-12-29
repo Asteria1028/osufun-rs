@@ -620,11 +620,22 @@ fn exploration_copies_stats_and_shelves_fit_small_and_large_windows(cx: &mut Tes
             w.click("explore-tab", cx);
             w.render_frame(cx);
             assert_eq!(view.read(cx).music.panel, MusicPanel::Explore);
+            assert!(view.read(cx).music.explore.stats.get().is_none());
             assert!(w.find("music-practice").visible());
             assert!(w.find("music-practice").bounds().right() < px(width));
             w.click("music-stats", cx);
             w.render_frame(cx);
-            assert_eq!(view.read(cx).music.explore.stats.totals.millis, 7500);
+            assert_eq!(
+                view.read(cx)
+                    .music
+                    .explore
+                    .stats
+                    .get()
+                    .unwrap()
+                    .totals
+                    .millis,
+                7500
+            );
             assert!(w.find(("listen-day", 6usize)).visible());
             w.click("music-stats", cx);
             w.render_frame(cx);
@@ -667,6 +678,7 @@ fn exploration_copies_stats_and_shelves_fit_small_and_large_windows(cx: &mut Tes
                 s.music_dialog(super::MusicDialog::ClearHistory, w, cx);
                 s.confirm_music(w, cx);
                 assert!(s.library.player.history.is_empty() && s.library.player.daily.is_empty());
+                assert!(s.music.explore.stats.get().is_none());
             });
             w.remove_window();
         })

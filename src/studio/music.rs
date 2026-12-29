@@ -558,9 +558,7 @@ impl Studio {
         if ms > 0 {
             self.library.player.record(library.key(i), false, ms);
             m.listened -= Duration::from_millis(ms);
-            if m.panel == MusicPanel::Explore && m.explore.show_stats {
-                m.explore.stats = self.library.player.stats(library);
-            }
+            m.explore.stats.take();
         }
         // 切歌时游标先移动，新音频成功打开前仍保存上一次有效的队列与进度。
         let changed = m.queue.dirty && m.queue.rows.get(m.queue.cursor) == Some(&i);
@@ -603,7 +601,6 @@ impl Studio {
             self.music.center_row.set(None);
             if panel == MusicPanel::Explore {
                 self.remember_music(cx);
-                self.refresh_music_stats();
             }
             if panel == MusicPanel::Playlists {
                 self.refresh_shelf();
@@ -774,7 +771,6 @@ impl Studio {
         let reload_copies = self.library.player.collapse
             || m.organizer.shelf == crate::music::library::Shelf::Copies;
         self.refresh_shelf();
-        self.refresh_music_stats();
         if reload_copies {
             self.find_copies(AfterScan::Restore, cx);
         }
@@ -1089,7 +1085,7 @@ impl Studio {
         if let Some(id) = m.current.and_then(|i| m.song_id(i)) {
             m.counted = true;
             self.library.player.record(id, true, 0);
-            self.refresh_music_stats();
+            self.music.explore.stats.take();
             if self.music.shelf() == crate::music::library::Shelf::History {
                 self.refresh_shelf();
             }

@@ -182,6 +182,8 @@ impl Studio {
             }
             if mix.limited() {
                 org.rows.truncate(100);
+                // 去重后再截榜，释放为整个曲库预留的多余空间。
+                org.rows.shrink_to_fit();
             }
         }
     }
@@ -327,6 +329,7 @@ impl Studio {
             Some(MusicDialog::ClearHistory) => {
                 self.library.player.history = Default::default();
                 self.library.player.daily.clear();
+                self.music.explore.stats.take();
                 self.music.listened = Duration::ZERO;
                 self.music.counted = false;
                 self.refresh_shelf();

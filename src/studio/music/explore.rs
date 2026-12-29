@@ -18,7 +18,7 @@ pub(crate) enum AfterScan {
 #[derive(Default)]
 pub(crate) struct Explore {
     pub scroll: ScrollHandle,
-    pub stats: Stats,
+    pub stats: std::cell::OnceCell<Stats>,
     pub show_stats: bool,
     pub copies: Option<Copies>,
     pub pending: Option<AfterScan>,
@@ -56,19 +56,11 @@ impl Drop for Explore {
 }
 
 impl Studio {
-    pub(super) fn refresh_music_stats(&mut self) {
-        if self.music.panel == MusicPanel::Explore
-            && let Some(c) = &self.music.collection
-        {
-            self.music.explore.stats = self.library.player.stats(c);
-        }
-    }
     pub(crate) fn toggle_music_stats(&mut self, cx: &mut Context<Self>) {
         self.music.explore.leave();
         self.music.explore.scroll = ScrollHandle::new();
         self.music.explore.show_stats = !self.music.explore.show_stats;
         self.remember_music(cx);
-        self.refresh_music_stats();
         cx.notify();
     }
     pub(crate) fn find_copies(&mut self, action: AfterScan, cx: &mut Context<Self>) {

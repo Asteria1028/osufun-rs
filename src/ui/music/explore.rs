@@ -48,7 +48,7 @@ impl Studio {
         let mut body = col()
             .p(px(if width < 465. { 12. } else { 18. }))
             .gap(px(13.));
-        if m.collection.is_none() {
+        let Some(library) = m.collection.as_ref() else {
             return empty(
                 I::Library,
                 if m.scanning {
@@ -59,9 +59,11 @@ impl Studio {
                 "读取本机歌曲后就可以探索。",
             )
             .flex_1();
-        }
+        };
         if ex.show_stats {
-            body = body.child(self.music_stats(cx));
+            // 切歌、写书签只标记旧统计失效。进入统计页后按需汇总一次。
+            let stats = ex.stats.get_or_init(|| self.library.player.stats(library));
+            body = body.child(self.music_stats(stats, cx));
         } else {
             let loading = ex.pending == Some(AfterScan::Roam);
             let roam = button_base("music-roam")
@@ -258,9 +260,8 @@ impl Studio {
         )
     }
 
-    fn music_stats(&self, cx: &mut Context<Self>) -> Div {
+    fn music_stats(&self, stats: &crate::music::explore::Stats, cx: &mut Context<Self>) -> Div {
         let data = &self.library.player;
-        let stats = &self.music.explore.stats;
         let now = Local::now().date_naive();
         let mut week = data.week(now);
         let pending = self.music.pending_millis();
