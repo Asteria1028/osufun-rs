@@ -282,6 +282,11 @@ impl Preferences {
             self.shortcuts = DEFAULT_KEYS.map(String::from)
         }
     }
+    /// 固定的播放器操作都让位给用户指定的播放键。带 Ctrl 的导航键互不影响。
+    pub(crate) fn player_key_free(&self, key: &str) -> bool {
+        !self.shortcuts[NAV_KEYS..].iter().any(|k| k == key)
+    }
+
     pub fn can_assign(&self, i: usize, key: &str) -> bool {
         let valid = key.len() == 1 && key.as_bytes()[0].is_ascii_graphic()
             || matches!(key, "space" | "left" | "right" | "up" | "down");

@@ -272,24 +272,46 @@ impl Playback {
             )
             .child(timeline(self, position, cx).test_support())
             .child(text(timer((p.media.chart.duration / 1000.) as u32), 13., MUTED).flex_shrink_0())
-            .when(self.clips.is_some(), |r| r.child(self.clips_button(cx)))
-            .when(p.replay.as_ref().is_some_and(|r| r.lanes.is_none()), |r| {
-                r.child(
-                    button("movie-open")
-                        .px(px(if short { 7. } else { 10. }))
-                        .bg(rgb(CARD))
-                        .child(icon(I::Film, 15., ACCENT))
-                        .child(strong("导出", 12., ACCENT))
-                        .tooltip(|w, cx| {
-                            Tooltip::new("导出视频、选取精彩片段和调整 HUD").build(w, cx)
-                        })
-                        .on_click(move |_, w, cx| {
-                            w.focus(&focus, cx);
-                            let _ = movie.update(cx, |s, cx| s.open_movie(cx));
-                        })
-                        .test_support(),
+            .when(self.expanded, |r| {
+                r.when_some(
+                    p.replay
+                        .as_ref()
+                        .filter(|track| track.lanes.is_none() && track.hud_skin().is_none()),
+                    |r, track| {
+                        r.child(divider()).child(
+                            header::score_line(track, position, true)
+                                .w(px(266.))
+                                .flex_shrink_0(),
+                        )
+                    },
                 )
+                .when(p.watch_rate != 1., |r| {
+                    r.child(strong(format!("{}×", p.watch_rate), 12., MINT))
+                })
             })
+            .when(!self.expanded && self.clips.is_some(), |r| {
+                r.child(self.clips_button(cx))
+            })
+            .when(
+                !self.expanded && p.replay.as_ref().is_some_and(|r| r.lanes.is_none()),
+                |r| {
+                    r.child(
+                        button("movie-open")
+                            .px(px(if short { 7. } else { 10. }))
+                            .bg(rgb(CARD))
+                            .child(icon(I::Film, 15., ACCENT))
+                            .child(strong("导出", 12., ACCENT))
+                            .tooltip(|w, cx| {
+                                Tooltip::new("导出视频、选取精彩片段和调整 HUD").build(w, cx)
+                            })
+                            .on_click(move |_, w, cx| {
+                                w.focus(&focus, cx);
+                                let _ = movie.update(cx, |s, cx| s.open_movie(cx));
+                            })
+                            .test_support(),
+                    )
+                },
+            )
             .child(
                 tool(
                     "replay-mute",

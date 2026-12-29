@@ -96,6 +96,23 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
+        if self.visible_playback().is_some()
+            && ((key == "escape" && self.expanded_playback(cx))
+                || (key == "f"
+                    && !mods.control
+                    && !mods.alt
+                    && !mods.platform
+                    && !mods.shift
+                    && self.focus.is_focused(win)
+                    && self.library.settings.player_key_free(key)))
+        {
+            if !ev.is_held {
+                win.focus(&self.focus, cx);
+                self.toggle_player_layout(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.tab == Tab::Welcome && !self.preview.is_open() {
             if !ev.is_held && matches!(key, "escape" | "enter") {
                 self.finish_guide(cx)
@@ -203,6 +220,10 @@ impl Studio {
             cx.stop_propagation();
         } else if self.preview.is_open() {
             if key == "escape" {
+                if ev.is_held {
+                    cx.stop_propagation();
+                    return;
+                }
                 win.focus(&self.focus, cx);
                 if let Some(view) = self.preview.playback().filter(|v| v.read(cx).clips_open()) {
                     view.update(cx, |v, cx| v.toggle_clips(cx));

@@ -205,28 +205,7 @@ impl Playback {
 
         // 普通统计栏和双局对比已有实时读数。其他面板打开时在分数旁补齐。
         let totals = compact && (self.review.open || self.options_open || self.clips_open());
-        let score = row()
-            .gap(px(6.))
-            .child(score_badge(track, ms))
-            .when(totals, |r| {
-                let stats = track.judgements.at(ms);
-                r.child(
-                    row()
-                        .id("replay-compact-hud")
-                        .flex_shrink_0()
-                        .gap(px(8.))
-                        .child(strong(format!("{}×", stats.combo), 14., MINT))
-                        .child(divider().h(px(13.)))
-                        .child(
-                            strong(format!("{:.2}%", stats.accuracy * 100.), 14., INK)
-                                .id("replay-compact-accuracy")
-                                .min_w(px(62.))
-                                .text_right()
-                                .test_support(),
-                        )
-                        .test_support(),
-                )
-            });
+        let score = score_line(track, ms, totals);
         row()
             .id("replay-player")
             .w(px(width))
@@ -244,6 +223,31 @@ impl Playback {
             )
             .test_support()
     }
+}
+
+pub(super) fn score_line(track: &ReplayTrack, ms: f32, totals: bool) -> Div {
+    row()
+        .gap(px(6.))
+        .child(score_badge(track, ms))
+        .when(totals, |r| {
+            let stats = track.judgements.at(ms);
+            r.child(
+                row()
+                    .id("replay-compact-hud")
+                    .flex_shrink_0()
+                    .gap(px(8.))
+                    .child(strong(format!("{}×", stats.combo), 14., MINT))
+                    .child(divider().h(px(13.)))
+                    .child(
+                        strong(format!("{:.2}%", stats.accuracy * 100.), 14., INK)
+                            .id("replay-compact-accuracy")
+                            .min_w(px(62.))
+                            .text_right()
+                            .test_support(),
+                    )
+                    .test_support(),
+            )
+        })
 }
 
 fn health_bar(hp: f32, width: f32) -> impl IntoElement {

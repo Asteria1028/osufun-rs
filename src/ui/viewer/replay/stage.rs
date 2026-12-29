@@ -106,21 +106,26 @@ impl Playback {
                     .left(px(14.))
                     .right(px(14.))
                     .gap(px(9.))
-                    .when(!p.playing || self.scrub.is_some() || !p.has_audio(), |r| {
-                        r.child(
-                            row()
-                                .flex_shrink_0()
-                                .gap(px(7.))
-                                .px(px(10.))
-                                .py(px(5.))
-                                .rounded(px(8.))
-                                .bg(rgba(0x090b18aa))
-                                .child(div().size(px(7.)).rounded_full().bg(rgb(status_color)))
-                                .child(strong(status, 12., INK))
-                                .when(!p.has_audio(), |row| row.child(text("无音频", 12., GOLD))),
-                        )
-                    })
-                    .when_some(track.end_marker(), |r, end| {
+                    .when(
+                        !self.expanded && (!p.playing || self.scrub.is_some() || !p.has_audio()),
+                        |r| {
+                            r.child(
+                                row()
+                                    .flex_shrink_0()
+                                    .gap(px(7.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(8.))
+                                    .bg(rgba(0x090b18aa))
+                                    .child(div().size(px(7.)).rounded_full().bg(rgb(status_color)))
+                                    .child(strong(status, 12., INK))
+                                    .when(!p.has_audio(), |row| {
+                                        row.child(text("无音频", 12., GOLD))
+                                    }),
+                            )
+                        },
+                    )
+                    .when_some(track.end_marker().filter(|_| !self.expanded), |r, end| {
                         let label = if track.data.health().is_empty() {
                             "计分约至"
                         } else {
@@ -164,7 +169,9 @@ impl Playback {
                     }),
             )
             .when(
-                (!self.review.open || self.options_open) && self.comparison.is_none(),
+                !self.expanded
+                    && (!self.review.open || self.options_open)
+                    && self.comparison.is_none(),
                 |e| e.child(self.mistake_controls(track, position, cx)),
             )
             .when(self.review.active_aim() && !self.options_open, |e| {

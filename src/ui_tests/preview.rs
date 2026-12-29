@@ -25,7 +25,9 @@ fn preview_window(
         lib.settings.animations = animations;
         let content = cx.new(|cx| {
             let mut s = Studio::from_library(window, cx, Ok(lib), false);
+            s.library.settings.onboarded = true;
             s.tab = Tab::Discover;
+            s.images.isolate_cover_cache();
             let pane = s.inspector_mut(s.tab);
             pane.selected = Some(detail.set.clone());
             pane.detail = Some(detail);
@@ -38,6 +40,51 @@ fn preview_window(
         Root::new(content, window, cx)
     });
     (handle, view.unwrap())
+}
+
+#[gpui_kit::test]
+fn preview_expands_in_place_and_respects_custom_keys(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, view) = preview_window(cx, &temp, false);
+    cx.update_window(handle.into(), |_, w, cx| {
+        let player = view.read(cx).preview.playback().unwrap().clone();
+        player.update(cx, |v, cx| {
+            v.player.seek(1500.);
+            cx.notify();
+        });
+        w.render_frame(cx);
+        let small = w.find("preview-field").bounds();
+        w.click("viewer-expand", cx);
+        w.render_frame(cx);
+        assert!(player.read(cx).expanded);
+        assert!(w.try_find("preview-download").is_none());
+        let wide = w.find("preview-field").bounds();
+        assert!(
+            wide.size.width > small.size.width + px(350.) && wide.size.height > small.size.height
+        );
+        assert!(w.find("viewer-title").visible() && w.find("play").visible());
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(!player.read(cx).expanded);
+        assert_eq!(player.read(cx).player.position(), 1500.);
+        assert_eq!(w.find("preview-field").bounds(), small);
+        w.press("f", cx);
+        assert!(view.read(cx).expanded_playback(cx));
+        w.render_frame(cx);
+        w.press("ctrl-k", cx);
+        w.render_frame(cx);
+        assert!(!player.read(cx).expanded && view.read(cx).preview.is_open());
+        view.update(cx, |s, cx| {
+            s.library.settings.shortcuts[crate::preferences::NAV_KEYS + 2] = "f".into();
+            w.focus(&s.focus, cx);
+            cx.notify();
+        });
+        w.press("f", cx);
+        assert!(!player.read(cx).expanded);
+        assert_eq!(player.read(cx).player.position(), 6500.);
+        w.remove_window();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

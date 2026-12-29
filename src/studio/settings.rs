@@ -700,6 +700,9 @@ impl Studio {
             return false;
         };
         if i == 0 {
+            if self.expanded_playback(cx) {
+                self.toggle_player_layout(cx);
+            }
             self.search_field().update(cx, |s, cx| s.focus(win, cx))
         } else {
             win.focus(&self.focus, cx);

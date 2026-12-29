@@ -169,9 +169,14 @@ impl Studio {
         }
         let submitted_search = !matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice)
             && !self.query.text.is_empty();
+        let ratio = if self.visible_playback().is_some() && width < 1080. {
+            0.305
+        } else {
+            0.34
+        };
         row()
             .occlude()
-            .w(px((width * 0.34).clamp(280., 498.)))
+            .w(px((width * ratio).clamp(260., 498.)))
             .h(px(36.))
             .rounded(px(10.))
             .bg(rgb(CARD))
@@ -236,7 +241,18 @@ impl Studio {
                 }
             })
         };
-        if self.tab == Tab::Welcome || !self.library.settings.onboarded {
+        let player = self.visible_playback().map(|p| p.read(cx));
+        if let Some(view) = player.filter(|p| p.expanded) {
+            return titlebar
+                .h(px(50.))
+                .pl(px(16.))
+                .bg(rgb(PANEL))
+                .border_color(rgb(LINE))
+                .child(self.player_actions(width, cx).mr(px(14.)))
+                .child(self.player_caption(view));
+        }
+        if !self.preview.is_open() && (self.tab == Tab::Welcome || !self.library.settings.onboarded)
+        {
             return titlebar
                 .h(px(64.))
                 .pl(px(24.))
@@ -276,6 +292,9 @@ impl Studio {
                     .min_w(px(144.))
                     .gap(px(7.))
                     .child(logo())
+                    .when(player.is_some(), |r| {
+                        r.child(self.player_actions(width, cx))
+                    })
                     .when(!self.movies.jobs.is_empty(), |r| {
                         r.child(self.queue_badge(cx))
                     }),

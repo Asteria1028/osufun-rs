@@ -31,6 +31,8 @@ pub(super) enum PreviewEvent {
 /// 只弱引用父窗口，以免形成 Studio → Playback → Studio 的所有权环。
 pub(crate) struct Playback {
     pub player: Player,
+    /// 只属于当前播放会话。切换布局时保留复盘筛选、对照录像与 A/B 区间。
+    pub(crate) expanded: bool,
     pub(crate) review: review::Review,
     pub(crate) clips: Option<Box<clips::ClipPanel>>,
     pub(crate) comparison: Option<Box<comparison::Session>>,
@@ -195,6 +197,35 @@ impl Drop for Preview {
 }
 
 impl Studio {
+    /// 导出编辑器和队列会暂时接管窗口，底下的播放器仍保留，但不接受输入。
+    pub(crate) fn visible_playback(&self) -> Option<&Entity<Playback>> {
+        if self.movies.show || self.preview.editor.is_some() {
+            return None;
+        }
+        self.preview.playback()
+    }
+
+    pub(crate) fn expanded_playback(&self, cx: &App) -> bool {
+        self.visible_playback()
+            .is_some_and(|view| view.read(cx).expanded)
+    }
+
+    pub(crate) fn toggle_player_layout(&self, cx: &mut Context<Self>) {
+        let Some(view) = self.visible_playback() else {
+            return;
+        };
+        view.update(cx, |v, cx| {
+            v.expanded = !v.expanded;
+            // 换布局后旧坐标不再适用，未松手的拖动不应跳到另一段。
+            v.scrub = None;
+            v.review.dragging = false;
+            v.review.hover = None;
+            cx.notify();
+        });
+        // 同时更新父视图的导航栏。播放帧仍只由 Playback 自己刷新。
+        cx.notify();
+    }
+
     pub fn close_preview(&mut self, cx: &mut App) {
         if self.preview.is_open() {
             self.preview.stop(cx);
@@ -267,6 +298,7 @@ impl Studio {
         let focus = self.focus.clone();
         self.preview.state = PreviewState::Ready(cx.new(|_| Playback {
             player,
+            expanded: false,
             clips,
             review: review::Review::default(),
             comparison: None,

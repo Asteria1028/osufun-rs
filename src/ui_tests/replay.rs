@@ -444,6 +444,72 @@ fn replay_drop_controls_and_layout(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn expanded_replay_keeps_one_session_and_restores_the_active_panel(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.background_executor.allow_parking();
+    let temp = tempfile::tempdir().unwrap();
+    let osz = temp.path().join("map.osz");
+    let osr = temp.path().join("test.osr");
+    std::fs::write(&osr, fixture(&osz)).unwrap();
+    let (handle, view) = profile(cx, 930., 600.);
+    drop_files(cx, handle, vec![osz, osr]);
+    wait_for_load(cx, &view);
+    let player = cx.update(|cx| view.read(cx).preview.playback().unwrap().clone());
+    cx.update_window(handle.into(), |_, w, cx| {
+        player.update(cx, |v, cx| {
+            v.player.pause_replay();
+            v.player.set_watch_rate(0.75);
+            v.player.seek(1400.);
+            v.player.mark_a();
+            v.player.seek(2100.);
+            v.player.mark_b();
+            cx.notify();
+        });
+        w.render_frame(cx);
+        w.click("replay-settings", cx);
+        w.render_frame(cx);
+        assert!(player.read(cx).options_open);
+        w.click("viewer-expand", cx);
+    })
+    .unwrap();
+    for (width, height) in [(930., 600.), (1420., 908.), (888., 558.)] {
+        cx.simulate_window_resize(handle.into(), size(px(width), px(height)));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let field = w.find("replay-field").bounds();
+            assert!(field.size.width >= px(width - 3.) && field.size.height >= px(height - 122.));
+            assert!(w.try_find("replay-settings").is_none() && w.try_find("movie-open").is_none());
+            assert!(w.find("replay-compact-accuracy").visible());
+            assert!(w.find("replay-timeline").bounds().size.width > px(160.));
+            assert!(
+                w.find("replay-current-score").bounds().right()
+                    < w.find("replay-mute").bounds().left()
+            );
+            assert_eq!(view.read(cx).preview.playback().unwrap(), &player);
+            let p = &player.read(cx).player;
+            assert_eq!(
+                (p.position(), p.loop_start, p.loop_end),
+                (1400., Some(1400.), Some(2100.))
+            );
+            assert_eq!(p.watch_rate, 0.75);
+            assert!(!p.playing);
+        })
+        .unwrap();
+    }
+    cx.simulate_keystrokes(handle.into(), "escape");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("replay-stats-back").visible());
+        assert!(player.read(cx).options_open && !player.read(cx).expanded);
+        w.click("replay-back", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("viewer-expand").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn hidden_replay_pauses_and_only_auto_resumes_if_playing(cx: &mut TestAppContext) {
     use gpui_kit::WindowVisibility;
     cx.update(gpui_kit::init);

@@ -18,13 +18,13 @@ impl Playback {
     ) -> Div {
         let ms = self.scrub.unwrap_or(self.player.position());
         let width = f32::from(viewport.width);
-        let activity = viewport.height >= px(840.)
+        let activity = !self.expanded
+            && viewport.height >= px(840.)
             && !self.clips_open()
             && self.comparison.is_none()
             && t.lanes
                 .as_ref()
                 .is_some_and(|i| !i.map_clock() && i.activity.peak.count > 0);
-        let header = self.input_header(t, short, cx);
         let pane = if self.comparison.is_some() {
             (width * 0.28).clamp(324., 386.)
         } else {
@@ -35,6 +35,15 @@ impl Playback {
         } else {
             self.input_stage(t, ms, short, activity, cx)
         };
+        if self.expanded {
+            return col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(info)
+                .child(self.replay_controls(true, ms, cx));
+        }
+        let header = self.input_header(t, short, cx);
         let side = if self.clips_open() {
             motion::enter("input-clips", self.clips_panel(pane, cx), 8., 0).into_any_element()
         } else if self.comparison.is_some() {

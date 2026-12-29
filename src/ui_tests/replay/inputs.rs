@@ -92,6 +92,14 @@ fn input_misses_can_be_located_and_looped_without_shortcuts(cx: &mut TestAppCont
                 });
                 w.render_frame(cx);
                 let bottom = w.find("replay-timeline").bounds().top();
+                let chart = w.find("input-history").bounds();
+                w.click("viewer-expand", cx);
+                w.render_frame(cx);
+                assert!(w.find("input-history").bounds().size.width > chart.size.width + px(250.));
+                assert!(w.try_find("input-miss-next").is_none());
+                w.click("viewer-expand", cx);
+                w.render_frame(cx);
+                assert_eq!(w.find("input-history").bounds(), chart);
                 let legend = w.find("input-legend").bounds();
                 let focus = w.find("input-miss-locate").bounds();
                 assert!(legend.bottom() <= focus.top() && focus.size.width >= px(115.));

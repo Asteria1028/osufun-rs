@@ -330,7 +330,12 @@ impl Studio {
                 self.movie_editor(editor, width, height, cx),
             )
         } else if self.preview.is_open() {
-            ("viewer-page".into(), self.viewer(pane, cx))
+            let id = if self.expanded_playback(cx) {
+                "viewer-expanded"
+            } else {
+                "viewer-page"
+            };
+            (id.into(), self.viewer(pane, cx))
         } else {
             let body = match self.tab {
                 Tab::Discover | Tab::Favorites => self.library_view(width - pane, pane, height, cx),
@@ -381,7 +386,11 @@ impl Render for Studio {
         }
         let content = content_size(window);
         let viewport = f32::from(content.width);
-        let rail = self.nav_width(viewport);
+        let rail = if self.expanded_playback(cx) {
+            0.
+        } else {
+            self.nav_width(viewport)
+        };
         let width = viewport - rail;
         let height = f32::from(content.height);
         self.sync_music_controls(window, animate, cx);
