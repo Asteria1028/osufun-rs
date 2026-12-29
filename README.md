@@ -44,7 +44,9 @@ Linux 版已在 Ubuntu 22.04 和 Debian 12 上验证，支持将谱面自动导�
 
 <sub>点击截图可查看原图。界面来自 Windows 和 Linux 实际运行窗口。成绩、回放和按键使用演示数据，歌单使用公开记录，歌词为自写文本。</sub>
 
-osu!fun 使用 Rust 和 GPUI Kit 开发。运行 `cargo run --locked` 可从源码启动，Windows 和 Linux 发行包由 [GitHub Actions](https://github.com/Asteria1028/osufun-rs/blob/main/.github/workflows/release.yml) 构建。
+osu!fun 使用 Rust 和 GPUI Kit 开发。运行 `cargo run --locked` 可从源码启动。Windows 和 Linux 发行包由 [GitHub Actions](https://github.com/Asteria1028/osufun-rs/blob/main/.github/workflows/release.yml) 构建，默认使用官方 GPUI。
+
+想试用 GPUI Fast，可运行 `cargo run --release --locked --no-default-features --features gpui-fast`。
 
 [discover-linux]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/discover-linux.png
 [best]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/best.png
