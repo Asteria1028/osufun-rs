@@ -176,6 +176,42 @@ fn storage_controls_and_minimize(cx: &mut gpui_kit::TestAppContext) {
 
 #[cfg(feature = "ui-tests")]
 #[gpui_kit::test]
+fn hidden_library_does_not_evict_the_mini_cover_or_clone_throttled_requests(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use super::{Images, Loaded, Request};
+    use std::sync::Arc;
+    let (tx, _rx) = async_channel::unbounded();
+    let mut cache = Images::new(&crate::api::Api::new().unwrap(), &tx);
+    cache
+        .pending
+        .get_mut()
+        .extend([Key::Jacket(0), Key::Jacket(1)]);
+    cache.request(&Key::Jacket(2), false, || panic!("队列已满，不应复制曲目"));
+    let response = |i| Loaded {
+        request: Request {
+            key: Key::Jacket(i),
+            source: Source::Jacket("mock".into(), Default::default()),
+            epoch: 0,
+        },
+        image: Some(Arc::new(gpui_kit::RenderImage::new(vec![
+            image::Frame::new(image::RgbaImage::new(32, 32)),
+        ]))),
+    };
+    cx.update(|cx| {
+        cache.accept(response(0), 64, cx);
+        cache.visible.get_mut().insert(Key::Jacket(0));
+        cache.hidden = true;
+        for i in 1..100 {
+            cache.accept(response(i), 64, cx);
+            assert!(cache.images.contains_key(&Key::Jacket(i)));
+            assert_eq!(cache.counts(), (1, 32 * 32 * 4));
+        }
+    });
+}
+
+#[cfg(feature = "ui-tests")]
+#[gpui_kit::test]
 fn eviction_protects_visible_and_rejects_late_results(cx: &mut gpui_kit::TestAppContext) {
     use super::{Images, Loaded, Request};
     use std::sync::Arc;

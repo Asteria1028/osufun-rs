@@ -211,14 +211,14 @@ impl Images {
         t
     }
 
-    fn request(&self, key: &Key, source: Source) {
+    fn request(&self, key: &Key, allow_online: bool, source: impl FnOnce() -> Source) {
         // 主窗口最小化时，独立播放器仍可请求当前曲目的单张缩略图。
         if (self.hidden && !matches!(key, Key::Jacket(_))) || self.images.contains_key(key) {
             return;
         }
         let slot = key.slot();
         if let Some((when, online)) = self.failed.get(&slot)
-            && (*online || !matches!(source, Source::Cover { online: true }))
+            && (*online || !allow_online)
             && when.elapsed() < Duration::from_secs(30)
         {
             return;
@@ -254,7 +254,7 @@ impl Images {
             .tx
             .try_send(Request {
                 key: key.clone(),
-                source,
+                source: source(),
                 epoch: self.epoch.load(Ordering::Relaxed),
             })
             .is_ok()
@@ -265,18 +265,22 @@ impl Images {
 
     pub fn prefetch(&self, sid: u32) {
         if sid != 0 {
-            self.request(
-                &Key::Cover(sid, SizeClass::Thumb),
-                Source::Cover { online: true },
-            )
+            self.request(&Key::Cover(sid, SizeClass::Thumb), true, || Source::Cover {
+                online: true,
+            })
         }
     }
 
-    fn visible_image(&self, key: Key, source: Source) -> Option<Arc<RenderImage>> {
+    fn visible_image(
+        &self,
+        key: Key,
+        online: bool,
+        source: impl FnOnce() -> Source,
+    ) -> Option<Arc<RenderImage>> {
         if self.hidden {
             return None;
         }
-        self.request(&key, source);
+        self.request(&key, online, source);
         let mut visible = self.visible.borrow_mut();
         visible.insert(key.clone());
         let entry = self.images.get(&key).or_else(|| {
@@ -292,23 +296,21 @@ impl Images {
         if sid == 0 {
             return None;
         }
-        self.visible_image(Key::Cover(sid, class), Source::Cover { online })
+        self.visible_image(Key::Cover(sid, class), online, || Source::Cover { online })
     }
 
     pub fn preview(&self, background: &Background) -> Option<Arc<RenderImage>> {
-        self.visible_image(
-            Key::Background(background.id),
-            Source::Preview(background.data.clone()),
-        )
+        self.visible_image(Key::Background(background.id), false, || {
+            Source::Preview(background.data.clone())
+        })
     }
 
     pub fn local_background(&self, path: &Path) -> Option<Arc<RenderImage>> {
         // Both recent scores and music resolve files/<prefix>/<prefix>/<sha256>.
         let id = crate::lazer::file_id(path.file_name()?.to_str()?)?;
-        self.visible_image(
-            Key::Background(id),
-            Source::LocalBackground(path.to_owned()),
-        )
+        self.visible_image(Key::Background(id), false, || {
+            Source::LocalBackground(path.to_owned())
+        })
     }
 
     // A collection's indices are stable until scan_music clears this class.
@@ -336,20 +338,19 @@ impl Images {
             entry.used.set(self.touch());
             return Some(entry.image.clone());
         }
-        if !self.pending.borrow().contains(&key)
-            && let Some(track) = library.tracks.get(index)
+        if let Some(track) = library.tracks.get(index)
             && track.has_background()
         {
-            self.request(
-                &key,
-                Source::Jacket(library.root.clone(), Box::new(track.clone())),
-            );
+            // 虚拟列表每帧都会询问可见行。确认还有空位且不在失败冷却期后再复制曲目信息。
+            self.request(&key, false, || {
+                Source::Jacket(library.root.clone(), Box::new(track.clone()))
+            });
         }
         None
     }
 
     pub fn avatar(&self, path: &Path) -> Option<Arc<RenderImage>> {
-        self.visible_image(Key::Avatar(path.to_owned()), Source::Avatar)
+        self.visible_image(Key::Avatar(path.to_owned()), false, || Source::Avatar)
     }
 
     pub(super) fn accept(&mut self, loaded: Loaded, mib: u32, cx: &mut App) -> bool {
@@ -418,7 +419,7 @@ impl Images {
             .images
             .iter()
             .filter(|(_, e)| kind.is_none_or(|k| k == e.kind))
-            .min_by_key(|(key, e)| (visible.contains(key), e.used.get()))
+            .min_by_key(|(key, e)| (!self.hidden && visible.contains(key), e.used.get()))
             .expect("eviction requires at least one matching image")
             .0
             .clone();
