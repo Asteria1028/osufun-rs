@@ -2,7 +2,10 @@
 //! 通过 [`Signal`] 接收进度和播放结果。谱面预览有独立的播放器，见 [`crate::preview::Player`]。
 pub(crate) mod decoder;
 pub(crate) mod effects;
+pub(crate) mod sound;
 pub(crate) mod stretch;
+mod tuning;
+pub(crate) use tuning::Tuning;
 mod log;
 
 use crate::{api::Api, lazer::music::Track};
@@ -317,6 +320,11 @@ impl Engine {
             animate,
         }
     }
+}
+
+fn local_audio(path: &std::path::Path) -> Result<Audio> {
+    let file = File::open(path).context(Stage::Open)?;
+    Ok(Box::new(decoder::file(file).context(Stage::Decode)?))
 }
 
 impl Job {
