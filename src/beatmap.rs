@@ -23,6 +23,13 @@ const MAX_LINE: usize = 1024 * 1024;
 const MAX_PATH_POINTS: usize = 65_536;
 const MAX_DEGREE: usize = 1024;
 
+/// 按 osu! 的文件标识格式输出 32 位小写十六进制，保留开头的零字节。
+pub(crate) fn md5_hex(bytes: impl AsRef<[u8]>) -> String {
+    use md5::{Digest, Md5};
+    let digest: [u8; 16] = Md5::digest(bytes).into();
+    format!("{:032x}", u128::from_be_bytes(digest))
+}
+
 #[derive(Default)]
 struct Budget {
     objects: usize,
@@ -190,6 +197,11 @@ pub(crate) fn decode<D: DecodeBeatmap>(bytes: &[u8], cancel: &AtomicBool) -> Res
 mod tests {
     use super::*;
     use rosu_map::Beatmap;
+
+    #[test]
+    fn beatmap_id_keeps_leading_zeroes() {
+        assert_eq!(md5_hex(b"a"), "0cc175b9c0f1b6a831c399e269772661");
+    }
 
     const HEADER: &str = "osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:测试\nVersion:Map\n[Difficulty]\nSliderMultiplier:1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n";
 

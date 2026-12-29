@@ -702,11 +702,10 @@ fn local_replay_check_frames() -> Result<()> {
 #[test]
 #[ignore = "只重播两份静音合成输入，核对导入迁移前后的 HD 倍率。需要本机无界面测试组件"]
 fn replay_check_version_boundary() -> Result<()> {
-    use md5::{Digest, Md5};
     const CHART: &[u8] = b"osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Clock\nArtist:Test\nCreator:Test\nVersion:Silence\n[Difficulty]\nCircleSize:4\nOverallDifficulty:6\nApproachRate:7\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,50,500,1,0\n180,120,800,1,0\n240,180,1200,1,0\n256,192,1500,1,0\n";
     let host = Host::build()?;
     let mut input = crate::replay::test_modded_osr(
-        &format!("{:x}", Md5::digest(CHART)),
+        &crate::beatmap::md5_hex(CHART),
         r#"{"mods":[{"acronym":"HD"}],"statistics":{"great":4},"maximum_statistics":{"great":4},"pauses":[]}"#,
     );
     // 相同四次输入只改文件头的版本。V1 HD 为 1.06，V2 HD 为 1.04。
@@ -735,7 +734,7 @@ fn replay_check_version_boundary() -> Result<()> {
     // 下载的回放可能仍以旧版容器封装新版客户端的输入。独立宿主继续分别
     // 输出文件头倍率和当前倍率，确认选择依据与原始输入、结算字段无关。
     let mut mixed = crate::replay::test_modded_osr(
-        &format!("{:x}", Md5::digest(CHART)),
+        &crate::beatmap::md5_hex(CHART),
         r#"{"mods":[{"acronym":"HD"}],"statistics":{"great":4},"maximum_statistics":{"great":4},"pauses":[],"client_version":"2026.726.0-lazer-windows"}"#,
     );
     mixed[1..5].copy_from_slice(&(multiplier::V2 - 1).to_le_bytes());

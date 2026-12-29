@@ -1,6 +1,5 @@
 //! 无音频双局操作图。通过拖放、候选切换和键盘跳转覆盖三种玩法。
 use super::*;
-use md5::{Digest, Md5};
 use std::{io::Write, sync::Arc};
 
 fn input_pair(root: &std::path::Path, mode: u8, columns: usize) -> [PathBuf; 3] {
@@ -49,7 +48,7 @@ fn input_pair(root: &std::path::Path, mode: u8, columns: usize) -> [PathBuf; 3] 
         .unwrap();
     zip.write_all(raw.as_bytes()).unwrap();
     zip.finish().unwrap();
-    let hash = format!("{:x}", Md5::digest(raw.as_bytes()));
+    let hash = crate::beatmap::md5_hex(raw.as_bytes());
     let save = |suffix: &str, (frames, extra): (&str, &str)| {
         let frames = if columns == 20 {
             frames.replace("|8|0|0,", "|524288|0|0,")
@@ -332,7 +331,7 @@ fn native_taiko_borderline_hits_keep_the_chart_and_hide_uncertain_scores(cx: &mu
     let tmp = tempfile::tempdir().unwrap();
     let raw = b"osu file format v14\n[General]\nMode:1\n[Metadata]\nTitle:Drum edges\nArtist:Test\nVersion:4\n[Difficulty]\nOverallDifficulty:7\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,500,1,0\n256,192,1000,1,8\n";
     let mut bytes = crate::replay::test_modded_frames(
-        &format!("{:x}", Md5::digest(raw)),
+        &crate::beatmap::md5_hex(raw),
         "0|0|0|0,471|0|0|1,20|0|0|0,538|0|0|8,20|0|0|0,500|0|0|0,",
         r#"{"client_version":"2025.424.0-lazer","mods":[{"acronym":"NF"}],"statistics":{"great":1,"ok":1}}"#,
     );
@@ -377,7 +376,7 @@ fn mania_rounded_releases_can_be_reviewed_without_claiming_exact_grades(cx: &mut
     std::fs::write(&map, raw).unwrap();
     std::fs::write(
         &play,
-        crate::replay::test_mania_rounded_releases(&format!("{:x}", Md5::digest(raw))),
+        crate::replay::test_mania_rounded_releases(&crate::beatmap::md5_hex(raw)),
     )
     .unwrap();
     let (handle, view) = profile(cx, 930., 600.);
@@ -413,7 +412,7 @@ fn native_catch_bananas_seek_loop_and_compare_without_changing_accuracy(cx: &mut
     cx.background_executor.allow_parking();
     let tmp = tempfile::tempdir().unwrap();
     let raw = b"osu file format v14\n[General]\nMode:2\n[Metadata]\nTitle:Shower\nArtist:Fixture\nVersion:Test\n[Difficulty]\nCircleSize:5\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n106,192,500,1,0\n256,192,1000,8,0,1300\n256,192,2400,1,0\n";
-    let hash = format!("{:x}", Md5::digest(raw));
+    let hash = crate::beatmap::md5_hex(raw);
     let map = tmp.path().join("bonus.osu");
     std::fs::write(&map, raw).unwrap();
     let [a, b] = [(106, 2), (256, 0)].map(|(x, n)| {
@@ -490,7 +489,7 @@ fn paired_mania_verified_regrabs_distinguish_segment_and_current_scores(cx: &mut
     cx.background_executor.allow_parking();
     let tmp = tempfile::tempdir().unwrap();
     let raw = b"osu file format v14\n[General]\nMode:3\n[Metadata]\nArtist:Fixture\nTitle:Check\nVersion:Check\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n64,192,1000,128,0,2000:0:0:0:0:\n192,192,1300,1,0\n192,192,1700,1,0\n64,192,2500,128,0,2500:0:0:0:0:\n";
-    let hash = format!("{:x}", Md5::digest(raw));
+    let hash = crate::beatmap::md5_hex(raw);
     let map = tmp.path().join("holds.osu");
     std::fs::write(&map, raw).unwrap();
     let [a, b] = [100, 120].map(|delay| {
@@ -601,7 +600,7 @@ fn other_ruleset_inputs_seek_and_do_not_open_unverified_judgements(cx: &mut Test
         let map = format!(
             "osu file format v14\n[General]\nMode:{mode}\n[Metadata]\nTitle:Inputs\nArtist:Unit\nVersion:Test\n[Difficulty]\nCircleSize:4\nOverallDifficulty:6\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n64,192,500,1,0\n192,192,800,1,0\n320,192,1100,1,0\n448,192,1400,1,0\n"
         );
-        let hash = format!("{:x}", Md5::digest(map.as_bytes()));
+        let hash = crate::beatmap::md5_hex(map.as_bytes());
         let mut archive = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
         archive
             .start_file("input.osu", zip::write::SimpleFileOptions::default())

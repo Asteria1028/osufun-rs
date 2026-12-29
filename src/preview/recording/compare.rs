@@ -396,7 +396,6 @@ mod tests {
         },
         replay::{test_modded_osr, test_osr},
     };
-    use md5::{Digest, Md5};
     use std::{collections::HashMap, fs};
 
     fn event(object: usize, ms: f32, part: Part, result: Grade) -> Event {
@@ -503,7 +502,7 @@ mod tests {
         let path = dir.path().join("chart");
         let raw=b"osu file format v14\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,2,1,75,1,0\n[HitObjects]\n100,50,500,1,0\n180,120,800,1,0\n240,180,1200,1,0\n";
         fs::write(&path, raw)?;
-        let hash = format!("{:x}", Md5::digest(raw));
+        let hash = crate::beatmap::md5_hex(raw);
         let files = Resources::Library(Arc::new(HashMap::from([(
             format!("{hash}.osu"),
             path.clone(),

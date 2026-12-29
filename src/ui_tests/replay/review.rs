@@ -3,14 +3,13 @@ use super::*;
 
 #[gpui_kit::test]
 fn native_rounding_warning_cycles_through_borderline_hits_paused(cx: &mut TestAppContext) {
-    use md5::{Digest, Md5};
     cx.update(gpui_kit::init);
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("limits.osu");
     let replay = temp.path().join("limits.osr");
     let raw = b"osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Edges\nArtist:Example\nVersion:A\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,50,500,1,0\n200,100,1000,1,0\n300,100,1500,1,0\n";
     let mut bytes = crate::replay::test_modded_frames(
-        &format!("{:x}", Md5::digest(raw)),
+        &crate::beatmap::md5_hex(raw),
         "0|0|0|0,450|100|50|1,50|100|50|0,550|200|100|1,100|200|100|0,401|300|100|2,200|300|100|0,",
         r#"{"client_version":"2025.424.0-lazer","mods":[],"statistics":{"great":1,"ok":2}}"#,
     );
@@ -81,7 +80,6 @@ fn mistake_navigation_and_marker_review_do_not_toggle_the_stage_twice(cx: &mut T
 
 #[gpui_kit::test]
 fn selection_survives_coincident_judgements_and_review_filters(cx: &mut TestAppContext) {
-    use md5::{Digest, Md5};
     cx.update(gpui_kit::init);
     let temp = tempfile::tempdir().unwrap();
     let map = temp.path().join("overlap.osu");
@@ -92,7 +90,7 @@ fn selection_survives_coincident_judgements_and_review_filters(cx: &mut TestAppC
     std::fs::write(
         &replay,
         crate::replay::test_frames_osr(
-            &format!("{:x}", Md5::digest(raw)),
+            &crate::beatmap::md5_hex(raw),
             "0|0|0|0,1020|256|100|1,30|256|100|0,1200|100|100|0,",
         ),
     )

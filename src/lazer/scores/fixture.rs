@@ -357,10 +357,9 @@ pub(crate) fn write_test_revision(root: &Path, version: i64) -> Result<()> {
 #[cfg(feature = "ui-tests")]
 pub(crate) fn write_test_attempts(root: &Path) -> Result<(String, [String; 3])> {
     use crate::replay::test_modded_frames;
-    use md5::{Digest as _, Md5};
 
     let chart = store(root, CHART)?;
-    let md5 = format!("{:x}", Md5::digest(CHART));
+    let md5 = crate::beatmap::md5_hex(CHART);
     let save = |x: u32| {
         let frames = format!(
             "0|0|0|0,1000|{x}|192|1,40|64|192|0,140|400|192|2,40|400|192|0,140|64|192|1,1000|64|192|0,"
@@ -437,9 +436,8 @@ fn replay_link_is_lazy_survives_web_merge_and_rejects_stale_or_corrupt_files() -
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let db = root.join("client.realm");
-    use md5::{Digest as _, Md5};
     let chart_hash = store(root, CHART)?;
-    let md5 = format!("{:x}", Md5::digest(CHART));
+    let md5 = crate::beatmap::md5_hex(CHART);
     let osr = test_osr(&md5);
     let hash = store(root, &osr)?;
     let path = path_for(root, &hash)?;
@@ -477,12 +475,11 @@ fn replay_link_is_lazy_survives_web_merge_and_rejects_stale_or_corrupt_files() -
 #[test]
 fn replay_resolves_exact_installed_revision_and_prefers_complete_copy() -> Result<()> {
     use crate::lazer::{Location, replays::resolve};
-    use md5::{Digest as _, Md5};
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let chart = b"osu file format v14\n[General]\nAudioFilename: audio\\track.mp3\nMode:0\n[Events]\n0,0,\"pic/bg.png\",0,0\n";
     let hash = store(root, chart)?;
-    let md5 = format!("{:x}", Md5::digest(chart));
+    let md5 = crate::beatmap::md5_hex(chart);
     let audio = store(root, b"audio")?;
     let art = store(root, b"image")?;
     let deleted_audio = store(root, b"deleted")?;

@@ -241,7 +241,6 @@ fn seek_repaint_release_and_show_again(cx: &mut gpui_kit::TestAppContext) {
         preview::{Player, recording::Recording},
     };
     use gpui_kit::{AppContext, Context, IntoElement, Render, base::Root, px, test::TestWindowExt};
-    use md5::{Digest, Md5};
     use std::io::Write;
 
     struct View(Player, f32);
@@ -297,7 +296,7 @@ fn seek_repaint_release_and_show_again(cx: &mut gpui_kit::TestAppContext) {
         layout.to_string(),
     )
     .unwrap();
-    let replay = crate::replay::test_osr(&format!("{:x}", Md5::digest(map)));
+    let replay = crate::replay::test_osr(&crate::beatmap::md5_hex(map));
     let opts = ReplayOptions {
         skin: ReplaySkin::File(temp.path().into()),
         ..Default::default()

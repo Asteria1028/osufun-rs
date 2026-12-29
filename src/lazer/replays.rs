@@ -8,7 +8,6 @@ use super::{
     scores::MAX_CHART,
 };
 use anyhow::{Result, anyhow, ensure};
-use md5::{Digest, Md5};
 use rosu_map::section::{events::Events, general::General};
 use std::{
     collections::HashMap,
@@ -108,7 +107,7 @@ impl Assets {
     fn load(root: &Path, md5: &str, hash: &str, cancel: &AtomicBool) -> Result<Self> {
         let chart = read_stored(root, hash, "谱面", MAX_CHART, cancel)?;
         ensure!(
-            format!("{:x}", Md5::digest(&chart)).eq_ignore_ascii_case(md5),
+            crate::beatmap::md5_hex(&chart).eq_ignore_ascii_case(md5),
             "本机谱面与回放记录的版本不符"
         );
         Ok(Self {

@@ -28,7 +28,6 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use judgement::{Judgements, Part};
-use md5::{Digest, Md5};
 use std::{
     path::Path,
     sync::{
@@ -104,7 +103,7 @@ pub struct Recording {
 }
 
 fn matches_chart(bytes: &[u8], expected: &str) -> bool {
-    format!("{:x}", Md5::digest(bytes)).eq_ignore_ascii_case(expected)
+    crate::beatmap::md5_hex(bytes).eq_ignore_ascii_case(expected)
 }
 
 /// 只在录像头与操作帧都解码成功、但原始谱面不可用时开放独立操作视图。
@@ -783,7 +782,7 @@ pub(crate) fn fixture(path: &Path) -> Vec<u8> {
     let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
     let mut map = Vec::new();
     zip.by_name("1.osu").unwrap().read_to_end(&mut map).unwrap();
-    crate::replay::test_osr(&format!("{:x}", Md5::digest(map)))
+    crate::replay::test_osr(&crate::beatmap::md5_hex(map))
 }
 
 #[cfg(test)]

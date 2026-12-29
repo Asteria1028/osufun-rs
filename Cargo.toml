@@ -23,7 +23,7 @@ html-escape = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 kugou_sdk = { version = "0.2.9", default-features = false }
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std"] }
-md-5 = "0.10"
+md-5 = "0.11"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls", "form", "query", "gzip", "socks", "system-proxy"] }
 resvg = { version = "0.49.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }

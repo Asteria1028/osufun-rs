@@ -612,7 +612,6 @@ impl Source for Mix {
 mod tests {
     use super::*;
     use crate::{lazer::Location, preview::recording::Recording};
-    use md5::{Digest, Md5};
     use std::{fs::File, io::Write};
 
     #[test]
@@ -761,7 +760,7 @@ mod tests {
         }
         zip.write_all(&wav)?;
         zip.finish()?;
-        let osr = crate::replay::test_osr(&format!("{:x}", Md5::digest(raw)));
+        let osr = crate::replay::test_osr(&crate::beatmap::md5_hex(raw));
         let replay = Recording::load(
             &osr,
             Location::default(),

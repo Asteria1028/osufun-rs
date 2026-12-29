@@ -4,7 +4,6 @@ use crate::{
     preferences::{ReplayOptions, ReplaySkin},
     replay::test_frames_osr,
 };
-use md5::{Digest, Md5};
 use std::{fmt::Write as _, fs::File, io::Write as _, process::Command};
 
 fn run(ffmpeg: &Path) -> Command {
@@ -53,7 +52,7 @@ fn sample(root: &Path, ffmpeg: &Path, seconds: u32) -> Result<Vec<u8>> {
         }
         write!(frames, "{}|{x}|{y}|{key},", if i == 0 { 0 } else { 10 })?;
     }
-    let osr = test_frames_osr(&format!("{:x}", Md5::digest(raw.as_bytes())), &frames);
+    let osr = test_frames_osr(&crate::beatmap::md5_hex(raw.as_bytes()), &frames);
     let opts =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     let mut zip = zip::ZipWriter::new(File::create(root.join("set.osz"))?);

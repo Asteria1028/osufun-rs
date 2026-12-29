@@ -11,7 +11,6 @@ use crate::{
     profile::{self, Play},
 };
 use anyhow::{Context, Result, ensure};
-use md5::{Digest, Md5};
 use rosu_map::section::general::GameMode;
 use rosu_mods::serde::GameModsSeed;
 use rosu_pp::{
@@ -67,9 +66,8 @@ fn web_chart(api: &Api, play: &Play) -> Result<Vec<u8>> {
         .filter(|h| h.len() == 32 && h.bytes().all(|c| c.is_ascii_hexdigit()));
     let path = profile::cache(&format!("map-{id}.osu"));
     // osu! publishes this checksum to identify a particular difficulty revision.
-    let matches = |bytes: &[u8]| {
-        hash.is_none_or(|h| format!("{:x}", Md5::digest(bytes)).eq_ignore_ascii_case(h))
-    };
+    let matches =
+        |bytes: &[u8]| hash.is_none_or(|h| crate::beatmap::md5_hex(bytes).eq_ignore_ascii_case(h));
     if hash.is_some()
         && let Some(bytes) = read_cache(&path, 16 * 1024 * 1024)
         && matches(&bytes)

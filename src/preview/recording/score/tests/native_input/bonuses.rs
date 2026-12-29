@@ -1,6 +1,5 @@
 //! 只给客户端输入坐标和按键。用相同的无音频合成谱交叉检查奖励，不用原局分数决定落点。
 use super::*;
-use md5::{Digest, Md5};
 use std::fmt::Write as _;
 
 fn play(host: &Host, mode: u8, objects: &str, presses: &[(i32, u8)], stats: &str) -> Result<()> {
@@ -20,7 +19,7 @@ fn play(host: &Host, mode: u8, objects: &str, presses: &[(i32, u8)], stats: &str
     let extra =
         format!(r#"{{"mods":[],"statistics":{stats},"maximum_statistics":{stats},"pauses":[]}}"#);
     let mut bytes =
-        crate::replay::test_modded_frames(&format!("{:x}", Md5::digest(raw)), &frames, &extra);
+        crate::replay::test_modded_frames(&crate::beatmap::md5_hex(raw), &frames, &extra);
     bytes[0] = mode;
     let cancel = AtomicBool::new(false);
     let mut replay = read_replay(&bytes, &cancel)?;

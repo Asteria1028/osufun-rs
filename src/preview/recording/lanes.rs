@@ -1075,7 +1075,7 @@ mod tests {
         for i in 0..6144 {
             writeln!(map, "0,200,{},2,0,L|512:200,1,512", 500 + i * 400)?;
         }
-        let osr = crate::replay::test_input_osr(&format!("{:x}", Md5::digest(&map)), 1, false);
+        let osr = crate::replay::test_input_osr(&crate::beatmap::md5_hex(&map), 1, false);
         file.start_file("test.osu", opts)?;
         file.write_all(&map)?;
         file.start_file("cover.png", opts)?;

@@ -3,7 +3,6 @@ use crate::{
     lazer::Location,
     preview::recording::{Recording, ghost::Ghost},
 };
-use md5::{Digest, Md5};
 use std::{io::Write, sync::atomic::AtomicBool};
 
 #[test]
@@ -99,7 +98,7 @@ fn offscreen_seek_reuses_slider_tracks_and_draws_the_secondary_cursor() -> anyho
     zip.start_file("sample.osu", zip::write::SimpleFileOptions::default())?;
     zip.write_all(map)?;
     drop(zip.finish()?);
-    let replay = crate::replay::test_osr(&format!("{:x}", Md5::digest(map)));
+    let replay = crate::replay::test_osr(&crate::beatmap::md5_hex(map));
     let recording = Recording::load(
         &replay,
         Location::default(),

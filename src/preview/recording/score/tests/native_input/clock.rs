@@ -1,7 +1,6 @@
 //! 送入完整输入帧，由客户端独立重放。用实际场地变速值对照回放时钟。
 //! 与固定 1 ms 步长的公式测试分开，保留画面更新与判定回调先后造成的差异。
 use super::*;
-use md5::{Digest, Md5};
 use std::fmt::Write;
 
 fn scenario(name: &str) -> Result<(Vec<u8>, Vec<u8>)> {
@@ -31,7 +30,7 @@ fn scenario(name: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     }
     frames.push_str("500|256|192|0,-12345|0|0|42,");
     let extra = serde_json::json!({"mods":[{"acronym":name}],"statistics":{"great":n},"maximum_statistics":{"great":n},"pauses":[]});
-    let hash = format!("{:x}", Md5::digest(raw.as_bytes()));
+    let hash = crate::beatmap::md5_hex(raw.as_bytes());
     Ok((
         raw.into_bytes(),
         crate::replay::test_modded_frames(&hash, &frames, &extra.to_string()),

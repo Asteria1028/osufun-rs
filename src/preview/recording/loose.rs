@@ -175,11 +175,10 @@ mod tests {
         preview::recording::{Recording, compare},
         replay::test_osr,
     };
-    use md5::{Digest, Md5};
 
     const RAW:&[u8]=b"osu file format v14\r\n[Metadata]\r\nTitle:Signal\r\nVersion:Hard\r\n[Difficulty]\r\nCircleSize:4\r\nOverallDifficulty:5\r\n[Events]\r\n0,0,\"Cover.png\",0,0\r\n[HitObjects]\r\n100,50,500,1,0\r\n";
     fn hash() -> String {
-        format!("{:x}", Md5::digest(RAW))
+        crate::beatmap::md5_hex(RAW)
     }
 
     #[test]
@@ -249,7 +248,7 @@ mod tests {
         fs::write(&chart, &with_sprites)?;
         image::RgbaImage::new(2, 3).save(root.path().join("sprite.png"))?;
         fs::write(root.path().join("cover.png"), [])?;
-        let r = test_osr(&format!("{:x}", Md5::digest(with_sprites.as_bytes())));
+        let r = test_osr(&crate::beatmap::md5_hex(with_sprites.as_bytes()));
         let cancel = AtomicBool::new(false);
         let loaded = Recording::with_options(
             &r,

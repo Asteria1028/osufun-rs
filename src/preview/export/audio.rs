@@ -153,7 +153,6 @@ fn stream(
 mod tests {
     use super::*;
     use crate::{lazer::Location, preview::recording::Recording, replay::test_modded_osr};
-    use md5::{Digest, Md5};
     use rodio::Source;
     use std::fs;
 
@@ -190,7 +189,7 @@ mod tests {
         zip.start_file("pulse.wav", opts)?;
         zip.write_all(&pulse(HZ, HZ / 4, -8192))?;
         zip.finish()?;
-        let hash = format!("{:x}", Md5::digest(raw));
+        let hash = crate::beatmap::md5_hex(raw);
         let bytes = test_modded_osr(&hash, mods);
         Recording::load(
             &bytes,

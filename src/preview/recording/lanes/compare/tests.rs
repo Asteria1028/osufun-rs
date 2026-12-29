@@ -1,7 +1,6 @@
 //! 合成的原生谱、转谱与输入帧。资源表只放一个 .osu，不需要音视频或已安装的客户端。
 use super::*;
 use crate::replay::test_modded_frames;
-use md5::{Digest, Md5};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs};
 
@@ -22,7 +21,7 @@ impl Scene {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("map.osu");
         fs::write(&path, &raw)?;
-        let hash = format!("{:x}", Md5::digest(&raw));
+        let hash = crate::beatmap::md5_hex(&raw);
         let source = Resources::Library(Arc::new(HashMap::from([(format!("{hash}.osu"), path)])));
         Ok(Self {
             dir,

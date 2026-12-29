@@ -72,7 +72,7 @@ Sprite,Overlay,Centre,"hitcircle.png",320,240
         zip.write_all(bytes)?;
     }
     zip.finish()?;
-    let bytes = crate::replay::test_osr(&format!("{:x}", Md5::digest(raw)));
+    let bytes = crate::replay::test_osr(&crate::beatmap::md5_hex(raw));
     let options = ReplayOptions {
         skin: ReplaySkin::File(folder),
         storyboard: false,
@@ -242,7 +242,7 @@ fn dynamic_recording(acronym: &str) -> Result<Recording> {
     zip.write_all(map)?;
     zip.finish()?;
     let extra = json!({"mods":[{"acronym":acronym}]}).to_string();
-    let osr = crate::replay::test_modded_osr(&format!("{:x}", Md5::digest(map)), &extra);
+    let osr = crate::replay::test_modded_osr(&crate::beatmap::md5_hex(map), &extra);
     Recording::load(
         &osr,
         Location::default(),
@@ -271,7 +271,7 @@ fn overlapping_last_note_keeps_the_longer_object_in_the_ramp() -> Result<()> {
         zip.write_all(map.as_bytes())?;
         zip.finish()?;
         let mut data = crate::replay::test_modded_osr(
-            &format!("{:x}", Md5::digest(map.as_bytes())),
+            &crate::beatmap::md5_hex(map.as_bytes()),
             r#"{"mods":[{"acronym":"WU"}]}"#,
         );
         data[0] = mode;

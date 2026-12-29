@@ -820,7 +820,6 @@ fn local_replay_ruleset_contract() -> Result<()> {
 }
 
 fn fractional_slider(held: bool, beat: f64) -> Result<(Vec<u8>, Vec<u8>)> {
-    use md5::{Digest, Md5};
     use std::fmt::Write;
     let raw = format!("osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Clock\nArtist:Test\nCreator:Test\nVersion:Silence\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nSliderMultiplier:1\nSliderTickRate:2\n[TimingPoints]\n0,{beat},4,1,0,100,1,0\n[HitObjects]\n100,100,500,2,0,L|200:100,2,100\n").into_bytes();
     let mut frames = String::from("0|100|100|0,500|100|100|1,");
@@ -838,7 +837,7 @@ fn fractional_slider(held: bool, beat: f64) -> Result<(Vec<u8>, Vec<u8>)> {
         "pauses":[]
     })
     .to_string();
-    let hash = format!("{:x}", Md5::digest(&raw));
+    let hash = crate::beatmap::md5_hex(&raw);
     let input = crate::replay::test_modded_frames(&hash, &frames, &extra);
 
     Ok((raw, input))
@@ -893,10 +892,9 @@ fn slider_threshold_just_after_an_integer_does_not_round_back() -> Result<()> {
 // 静音直线滑条。尾判门槛 622 ms，常规采样在 608、625、642、659 ms。
 // 按键始终按住。光标从距离球心 70 px 落后到 76 px，全程仍在跟随圈内。
 fn sampled_slider() -> (&'static [u8], Vec<u8>) {
-    use md5::{Digest, Md5};
     const RAW: &[u8] = b"osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Window\nArtist:Test\nCreator:Test\nVersion:Silence\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,100,4,1,0,100,1,0\n[HitObjects]\n100,50,500,2,0,L|258:50,1,158\n";
     let raw = crate::replay::test_modded_frames(
-        &format!("{:x}", Md5::digest(RAW)),
+        &crate::beatmap::md5_hex(RAW),
         "0|100|50|0,500|100|50|1,15|115|50|1,17|132|50|1,18|150|50|1,20|145|50|1,21|140|50|1,17|138|50|1,17|149|50|1,17|165|50|1,17|182|50|1,17|202|50|0,600|220|50|0,-12345|0|0|42,",
         r#"{"mods":[],"statistics":{"great":1,"large_tick_hit":1,"slider_tail_hit":1},"maximum_statistics":{"great":1,"large_tick_hit":1,"slider_tail_hit":1},"pauses":[]}"#,
     );

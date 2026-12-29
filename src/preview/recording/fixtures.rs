@@ -366,7 +366,7 @@ fn lazer_spinner_awards_are_independent_of_the_recorded_totals() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let raw = b"osu file format v14\n[Difficulty]\nOverallDifficulty:5\n[HitObjects]\n256,192,500,8,0,3500\n";
     let input = crate::replay::test_modded_frames(
-        &format!("{:x}", Md5::digest(raw)),
+        &crate::beatmap::md5_hex(raw),
         "0|0|0|0,493|0|0|0,17|0|0|0,391|0|0|0,17|0|0|0,6|0|0|0,17|0|0|0,",
         r#"{"mods":[{"acronym":"SO"}],"statistics":{"small_bonus":9,"large_bonus":8}}"#,
     );
@@ -392,7 +392,7 @@ fn lazer_drum_checkpoints_use_real_hit_edges() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let raw = b"osu file format v14\n[General]\nMode:1\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,200,4,1,0,100,1,0\n[HitObjects]\n64,192,500,1,0\n256,192,1000,2,4,L|356:192,1,100\n";
     let mut bytes = crate::replay::test_modded_frames(
-        &format!("{:x}", Md5::digest(raw)),
+        &crate::beatmap::md5_hex(raw),
         "0|0|0|0,500|0|0|1,10|0|0|0,490|0|0|1,10|0|0|0,40|0|0|4,10|0|0|0,900|0|0|0,",
         r#"{"mods":[],"statistics":{"great":1,"small_bonus":2,"large_bonus":2}}"#,
     );
@@ -415,7 +415,7 @@ fn lazer_drum_checkpoints_use_real_hit_edges() -> Result<()> {
 fn lazer_hold_checkpoints_do_not_count_repeated_releases_twice() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let raw = b"osu file format v14\n[General]\nMode:3\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n64,192,1000,128,0,2000:0:0:0:0:\n192,192,1300,1,0\n192,192,1700,1,0\n64,192,2500,128,0,2500:0:0:0:0:\n";
-    let bytes = crate::replay::test_mania_regrab(&format!("{:x}", Md5::digest(raw)), 100);
+    let bytes = crate::replay::test_mania_regrab(&crate::beatmap::md5_hex(raw), 100);
     let path = tmp.path().join("holds.osr");
     std::fs::write(
         path.with_extension("checks.jsonl"),
@@ -461,7 +461,7 @@ fn legacy_spinner_observations_work_in_reverse_even_when_the_score_is_hidden() -
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("turn.osr");
     let raw=b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nOverallDifficulty:5\nCircleSize:4\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,500,8,0,1900\n";
-    let hash = format!("{:x}", Md5::digest(raw));
+    let hash = crate::beatmap::md5_hex(raw);
     let frames = format!(
         "0|256|192|0,500|256|192|0,{}400|256|192|0,",
         "10|256|192|0,".repeat(140)

@@ -1,6 +1,5 @@
 //! 独立记录规则集从操作帧判出的逐圈奖励，只统计相对时间差，不使用结算反推。
 use super::*;
-use md5::{Digest, Md5};
 use std::fmt::Write as _;
 
 #[derive(Default)]
@@ -108,7 +107,7 @@ impl Timing {
 #[ignore = "本机客户端无界面重播静音合成谱，逐圈观察转盘奖励发生的录帧"]
 fn replay_check_spinner_samples() -> Result<()> {
     let raw=b"osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Demo\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nApproachRate:7\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,500,8,0,3500\n";
-    let hash = format!("{:x}", Md5::digest(raw));
+    let hash = crate::beatmap::md5_hex(raw);
     let host = Host::build()?;
     for (idx, (step, phase, mod_name)) in [
         (1, 0, ""),
@@ -197,7 +196,7 @@ fn local_native_spinner_samples() -> Result<()> {
 fn replay_check_spinner_recorder() -> Result<()> {
     let host = Host::build()?;
     let raw=b"osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Rotation\nArtist:Test\nCreator:Test\nVersion:Input\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nApproachRate:7\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,500,8,0,3500\n256,192,4040,8,0,7040\n256,192,7580,8,0,10580\n";
-    let hash = format!("{:x}", Md5::digest(raw));
+    let hash = crate::beatmap::md5_hex(raw);
     let flag = AtomicBool::new(false);
     let mut map = crate::beatmap::decode::<Beatmap>(raw, &flag)?;
     let chart = Chart::new(&mut map, Some(10800.), &flag)?;

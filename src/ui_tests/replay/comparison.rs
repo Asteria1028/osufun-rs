@@ -124,14 +124,13 @@ fn practice_loads_selected_native_comparison_paused_and_releases_both(cx: &mut T
 
 #[gpui_kit::test]
 fn compare_replay_drag_seek_shortcuts_and_release(cx: &mut TestAppContext) {
-    use md5::{Digest, Md5};
     use std::{io::Write, sync::Arc};
     cx.update(gpui_kit::init);
     cx.background_executor.allow_parking();
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("shared.osz");
     let raw=b"osu file format v14\n[Metadata]\nTitle:Two views\nArtist:Example\nVersion:Test\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,50,500,1,0\n180,120,820,1,0\n240,180,1230,1,0\n256,192,1530,1,0\n434,250,3900,1,0\n";
-    let hash = format!("{:x}", Md5::digest(raw));
+    let hash = crate::beatmap::md5_hex(raw);
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
     zip.start_file("test.osu", zip::write::SimpleFileOptions::default())
         .unwrap();
