@@ -689,6 +689,12 @@ impl Studio {
             Tab::Downloads => &self.queue_search,
             Tab::Cleanup => &self.cleanup.search,
             Tab::Practice => &self.practice.search,
+            Tab::Music
+                if !self.music.immersive
+                    && self.music.shelf() == crate::music::library::Shelf::Copies =>
+            {
+                &self.music.organizer.copy_search
+            }
             Tab::Music => &self.music.search,
             Tab::Profile if self.profile_search_visible() => &self.dashboard.input,
             _ => &self.search,
@@ -702,6 +708,9 @@ impl Studio {
         else {
             return false;
         };
+        if self.tab == Tab::Music && self.music.immersive {
+            self.immersive_mode(false, win, cx);
+        }
         if i == 0 {
             if self.expanded_playback(cx) {
                 self.player_command(super::PlaybackCommand::Layout, win, cx);

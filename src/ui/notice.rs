@@ -55,7 +55,8 @@ impl Studio {
             });
         row()
             .absolute()
-            .bottom(px(48.))
+            // 音乐页底部是常驻进度条和播放按钮，提示放在控制栏上方。
+            .bottom(px(if self.tab == Tab::Music { 116. } else { 48. }))
             .left_0()
             .right_0()
             .justify_center()

@@ -2,7 +2,7 @@ use super::*;
 use std::{f32::consts::TAU, sync::Arc};
 
 // 从已解码封面中等间隔取样，用色相投票选出两种背景色，避免再保留一张全屏位图。
-fn palette(art: Option<&RenderImage>) -> (Hsla, Hsla) {
+pub(super) fn palette(art: Option<&RenderImage>) -> (Hsla, Hsla) {
     let mut tones = [rgb(0xa855ad).into(), rgb(0x687beb).into()];
     if let Some(data) = art.and_then(|a| a.as_bytes(0)) {
         let mut votes = [0f32; 12];
@@ -64,13 +64,14 @@ fn rotating_layer(
     // 例如音乐已转 1/4 圈、GPUI 时钟已走 1/8 圈，就补上 1/8 圈。
     // with_max_fps(1.) 限制外层校准主动请求重绘的频率。内层 TimedTransformation
     // 仍能在显示帧之间更新旋转角度，复用已经布局好的歌单。
+    let real_period = period.div_f32(music.tuning.rate());
     mask.with_animation(
         id,
-        Animation::new(period).repeat_synced().with_max_fps(1.),
+        Animation::new(real_period).repeat_synced().with_max_fps(1.),
         move |mask, synced| {
             let angle = (clock.phase(period) - synced) * TAU;
             mask.with_timed_transformation(TimedTransformation::rotation(
-                period,
+                real_period,
                 pose.with_rotation(radians(angle)),
             ))
         },
@@ -241,6 +242,21 @@ impl Studio {
             .floor();
         let key = m.shown().map_or(0, |i| i + 1);
         let playing = m.current.is_some() && !m.paused;
+        let beat = m.beat();
+        let mut shadows =
+            vec![BoxShadow::new(px(2.), px(12.), rgba(0x05040db0).into()).blur_radius(px(32.))];
+        // 只改变封面边缘的光晕，不缩放文字或整幅背景。暂停和关闭动效后不再跳动。
+        if let Some(beat) = &beat
+            && m.animated
+            && self.library.player.visuals.rhythm
+        {
+            let strength = (1. - beat.phase).powi(3) * if beat.downbeat { 1. } else { 0.72 };
+            let tone = if beat.kiai { GOLD } else { ACCENT };
+            let glow = rgb(tone).opacity(0.06 + strength * if beat.kiai { 0.46 } else { 0.27 });
+            shadows.push(
+                BoxShadow::new(px(0.), px(0.), glow.into()).blur_radius(px(19. + strength * 13.)),
+            );
+        }
         let record_size = side * 0.94;
         let vinyl = div().absolute().top(px(side * 0.03)).size(px(record_size));
         let spinning = vinyl.child(record(record_size, m));
@@ -310,9 +326,7 @@ impl Studio {
             .size(px(side))
             .cursor_pointer()
             .rounded(px(17.))
-            .shadow(vec![
-                BoxShadow::new(px(2.), px(12.), rgba(0x05040db0).into()).blur_radius(px(32.)),
-            ])
+            .shadow(shadows)
             .child(cover)
             .on_click(cx.listener(|s, _, w, cx| {
                 w.focus(&s.focus, cx);
@@ -386,12 +400,38 @@ impl Studio {
                             .gap(px(8.))
                             .child(self.meter(ACCENT))
                             .child(strong(state, 12., INK))
-                            .when_some(track.map(|t| t.sid).filter(|id| *id != 0), |r, sid| {
-                                r.child(text("·", 13., MUTED)).child(text(
-                                    format!("#{sid}"),
-                                    12.,
-                                    0xd6cfdc,
-                                ))
+                            .when_some(beat.as_ref(), |r, b| {
+                                r.child(text("·", 13., MUTED))
+                                    .child(strong(
+                                        format!("{:.0} BPM", b.bpm),
+                                        12.,
+                                        if b.kiai { GOLD } else { MINT },
+                                    ))
+                                    .when(b.kiai, |r| r.child(strong("Kiai", 12., GOLD)))
+                            })
+                            .when_some(
+                                track.map(|t| t.sid).filter(|id| *id != 0 && width > 520.),
+                                |r, sid| {
+                                    r.child(text("·", 13., MUTED)).child(text(
+                                        format!("#{sid}"),
+                                        12.,
+                                        0xd6cfdc,
+                                    ))
+                                },
+                            )
+                            .when_some(m.shown().and_then(|i| m.song_id(i)), |r, key| {
+                                r.child(self.like_button("jacket-like", key, cx))
+                                    .child(self.add_song_button("jacket-add", key, cx))
+                                    .child(
+                                        tool(
+                                            "jacket-related",
+                                            I::Disc3,
+                                            "谱面详情、本机成绩与练习室",
+                                        )
+                                        .size(px(29.))
+                                        .on_click(cx.listener(|s, _, w, cx| s.explore_song(w, cx)))
+                                        .test_support(),
+                                    )
                             }),
                     ),
                 9.,

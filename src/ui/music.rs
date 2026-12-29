@@ -1,6 +1,8 @@
 //! 音乐模式、底栏和迷你播放器。曲库列表、唱片和歌词在子模块中组合。
 use super::*;
 mod browser;
+mod explore;
+mod organizer;
 mod stage;
 mod words;
 use crate::studio::Order;
