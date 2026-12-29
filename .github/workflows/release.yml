@@ -102,6 +102,8 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - name: Prepare AppImage tools and the official rulesets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci/fetch.py linux
       - name: Package and verify the minimum Linux environment
         run: |

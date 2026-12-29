@@ -33,7 +33,14 @@ def tool(repo, asset, path):
     # AppImage tools use a rolling release. Resolve its current asset and
     # verify against GitHub's digest before making the file executable.
     url = f"https://api.github.com/repos/AppImage/{repo}/releases/tags/continuous"
-    data = json.loads(subprocess.check_output(["curl", "-fsS", "--retry", "3", url]))
+    # Hosted runners share a small anonymous API quota. Keep the read-only
+    # token out of command lines and send it only to the GitHub metadata API.
+    args = ["curl", "-fsS", "--retry", "3", "--max-time", "60"]
+    header = None
+    if token := os.environ.get("GH_TOKEN"):
+        args.extend(["--header", "@-"])
+        header = f"Authorization: Bearer {token}\n".encode()
+    data = json.loads(subprocess.check_output([*args, url], input=header))
     row = next(a for a in data["assets"] if a["name"] == asset)
     digest = row["digest"]
     if not digest.startswith("sha256:"):
