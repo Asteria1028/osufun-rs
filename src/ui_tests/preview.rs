@@ -146,6 +146,71 @@ fn playback_commands_follow_user_bindings_and_close_only_the_top_layer(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn performance_panel_changes_the_view_and_preferences_without_seeking(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, view) = preview_window(cx, &temp, false);
+    cx.update_window(handle.into(), |_, w, cx| {
+        let child = view.read(cx).preview.playback().unwrap().clone();
+        let focus = view.read(cx).focus.clone();
+        w.focus(&focus, cx);
+        w.render_frame(cx);
+        assert!(w.try_find("playback-monitor").is_none());
+        #[cfg(windows)]
+        {
+            let minimize = w.find("minimize").bounds();
+            let maximize = w.find("maximize").bounds();
+            let close = w.find("close").bounds();
+            assert!(minimize.right() <= maximize.left() && maximize.right() <= close.left());
+            assert!(close.right() <= px(930.) && close.size.width >= px(32.));
+        }
+        w.press("f2", cx);
+        w.render_frame(cx);
+        assert!(w.find("playback-monitor").visible());
+        w.click("playback-monitor", cx);
+        w.render_frame(cx);
+        assert!(w.find("viewer-command-panel").visible());
+        w.click(("viewer-limit", 6usize), cx);
+        w.render_frame(cx);
+        assert_eq!(child.read(cx).frames.settings.limit, 320);
+        assert_eq!(view.read(cx).library.settings.playback_display.limit, 320);
+        w.click("viewer-fps-toggle", cx);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("playback-monitor").is_none());
+        assert!(!child.read(cx).player.playing);
+        assert_eq!(child.read(cx).player.position(), 0.);
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn playback_tracks_display_rate_changes_while_paused(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, view) = preview_window(cx, &temp, false);
+    let screen = cx
+        .update_window(handle.into(), |_, w, cx| w.display(cx).unwrap().id())
+        .unwrap();
+    for hz in [160, 320, 160] {
+        cx.simulate_display_refresh_interval_change(
+            screen,
+            Some(std::time::Duration::from_secs(1) / hz),
+        );
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let playback = view.read(cx).preview.playback().unwrap().read(cx);
+            assert!(!playback.player.playing);
+            assert!((playback.frames.hz.unwrap() - hz as f32).abs() < 0.01);
+            assert!(playback.frames.report().is_none());
+        })
+        .unwrap();
+    }
+    cx.update_window(handle.into(), |_, w, _| w.remove_window())
+        .unwrap();
+}
+
+#[gpui_kit::test]
 fn preview_requests_frames_only_while_playing_and_visible(cx: &mut TestAppContext) {
     use gpui_kit::WindowVisibility;
     let temp = tempfile::tempdir().unwrap();

@@ -349,6 +349,32 @@ fn ordinary_replay_tests_keep_hit_samples_off_the_output_device() -> Result<()> 
 }
 
 #[test]
+fn cursor_and_notes_share_the_same_map_clock_at_high_refresh_rates() -> Result<()> {
+    // 人工录像在 500 ms 时第一次按下，在 700 ms 时松开。600 ms 应在两点正中间。
+    for (id, rate) in [("NM", 1.), ("HD", 1.), ("DT", 1.5), ("HT", 0.75)] {
+        let mut recording = dynamic_recording(id)?;
+        recording.track.sounds = Arc::default();
+        let mut p = recording.into_player(true, false);
+        assert_eq!(p.media.chart.notes[0].start, 500.);
+        for fps in [60, 160, 320] {
+            p.seek(0.);
+            for _ in 0..fps {
+                p.advance_to(p.predict(600. / rate / f64::from(fps)));
+            }
+            let input = p.replay.as_ref().unwrap().data.sample(p.position());
+            assert_eq!(
+                (input.ms, input.x, input.y),
+                (600., 140., 85.),
+                "{id} at {fps} FPS"
+            );
+            assert!(input.left && !input.right);
+            assert_eq!(p.media.chart.notes[1].start - input.ms, 220.);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn silent_dynamic_rates_advance_identically_across_frame_rates() -> Result<()> {
     for id in ["WU", "WD", "AS"] {
         let mut recording = dynamic_recording(id)?;
@@ -357,7 +383,7 @@ fn silent_dynamic_rates_advance_identically_across_frame_rates() -> Result<()> {
         let mut p = recording.into_player(true, false);
         assert!(!p.has_audio());
         p.set_watch_rate(0.75);
-        for fps in [30, 60, 144, 240] {
+        for fps in [30, 60, 144, 160, 240, 320] {
             p.seek(800.);
             for _ in 0..fps * 2 {
                 p.advance_to(p.predict(1000. / f64::from(fps)));
@@ -502,6 +528,27 @@ fn local_replay_clock() -> Result<()> {
         bail!("回放音轨没有推进")
     };
     advance(&mut p, 1000.)?;
+    // 用音轨预热后的连续区间验证原速。动态变速先还原为实际游玩时间，再对照墙钟。
+    let data = p.replay.as_ref().unwrap().data.clone();
+    let start_ms = p.time_ms;
+    let remaining = data.real_time(f64::from(p.media.chart.duration)) - data.real_time(start_ms);
+    let sample = Duration::from_secs_f64((remaining / 1000. - 0.25).clamp(1., 6.));
+    let start = Instant::now();
+    while start.elapsed() < sample {
+        std::thread::sleep(Duration::from_millis(5));
+        p.tick();
+    }
+    let real = start.elapsed().as_secs_f64() * 1000.;
+    let played = data.real_time(p.time_ms) - data.real_time(start_ms);
+    println!(
+        "原速静音实测，经过 {real:.1} ms，谱面推进 {:.1} ms，原局时间推进 {played:.1} ms，实测 {:.4}×",
+        p.time_ms - start_ms,
+        played / real
+    );
+    ensure!(
+        p.has_audio() && (real - played).abs() < 100.,
+        "原局时钟与实测时间不符"
+    );
     p.toggle_play();
     p.set_watch_rate(0.5);
     p.seek(3000.);
