@@ -234,8 +234,20 @@ impl Caption {
 impl Companion {
     fn position(w: &Window, cx: &App) -> Option<WindowPosition> {
         let display = w.display(cx)?;
-        let WindowBounds::Windowed(bounds) = w.window_bounds() else {
+        let WindowBounds::Windowed(placement) = w.window_bounds() else {
             return None;
+        };
+        // 混合 DPI 下 Windows 的还原矩形可能仍带有创建窗口时的旧边框。
+        let bounds = if cfg!(windows) {
+            let client = w.bounds();
+            // 最小化时 WM_MOVE 可能先于可见性通知。忽略完全在屏幕外的临时
+            // 坐标，保留最后一次有效位置。左侧或上方屏幕本身可以有负坐标。
+            if !w.is_visible() || !client.intersects(&display.bounds()) {
+                return None;
+            }
+            client
+        } else {
+            placement
         };
         let origin = bounds.origin - display.visible_bounds().origin;
         Some(WindowPosition {
@@ -434,9 +446,17 @@ impl Studio {
         }
         slot.opening = true;
         let owner = cx.weak_entity();
+        #[cfg(windows)]
+        let placement = options.display_id.zip(options.window_bounds);
         // Kit 默认会用主题背景填满 Root。首帧前只清空歌词窗口的底色，
         // 保留 Root 的标题栏、工具提示及窗口缩放支持，避免影响其他窗口。
         let opening = cx.open_window(options, move |w, cx| {
+            #[cfg(windows)]
+            if let Some((id, WindowBounds::Windowed(bounds))) = placement
+                && w.display(cx).is_some_and(|display| display.id() == id)
+            {
+                crate::platform::place_companion(w, bounds, cx);
+            }
             let view = cx.new(|cx| Companion::new(kind, owner, main, pin, w, cx));
             cx.new(|cx| {
                 let root = gpui_kit::base::Root::new(view, w, cx);
@@ -533,6 +553,37 @@ mod tests {
             assert_eq!(restored.bottom(), screen.bottom());
             assert!(restored.left() >= screen.left() && restored.top() >= screen.top());
         }
+    }
+
+    #[cfg(windows)]
+    #[gpui_kit::test]
+    async fn minimize_move_before_visibility_change_keeps_last_position(cx: &mut TestAppContext) {
+        use gpui_kit::{EmptyView, WindowBounds, WindowOptions};
+        let mut saved = None;
+        // 正常停靠在屏幕左边缘，然后收到最小化的临时坐标，两次均未收到隐藏通知。
+        for (x, y) in [(-16., 125.), (-25600., -25600.)] {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(x), px(y)),
+                    MusicWindow::Mini.minimum(),
+                ))),
+                ..Default::default()
+            };
+            let handle = cx
+                .update(|cx| cx.open_window(options, |_, cx| cx.new(|_| EmptyView)))
+                .await
+                .unwrap();
+            cx.update_window(handle.into(), |_, w, cx| {
+                assert!(w.is_visible());
+                if let Some(pos) = super::Companion::position(w, cx) {
+                    saved = Some(pos);
+                }
+                w.remove_window();
+            })
+            .unwrap();
+        }
+        let saved = saved.unwrap();
+        assert_eq!((saved.x, saved.y), (-16., 125.));
     }
 
     #[gpui_kit::test]

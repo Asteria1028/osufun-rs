@@ -1,10 +1,10 @@
 //! Windows 平台集成。检测环境只读取信息，修改登录启动项等操作由用户触发。
 use anyhow::{Result, ensure};
-use gpui_kit::Window;
+use gpui_kit::{Bounds, Pixels, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{os::windows::ffi::OsStrExt, path::Path, ptr};
 use windows_sys::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     Graphics::Dwm::{
         DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
         DwmSetWindowAttribute,
@@ -161,6 +161,58 @@ pub(crate) fn pin_player(window: &Window, pinned: bool) -> bool {
     }
 }
 
+/// Windows 可能先在主屏创建窗口，再按目标屏的 DPI 二次缩放。此时 GPUI
+/// 请求的尺寸已经按目标屏换算过了。只在开窗时校正一次，之后由用户自由拖动。
+pub(crate) fn place_companion(window: &mut Window, target: Bounds<Pixels>, cx: &mut gpui_kit::App) {
+    let Some(hwnd) = hwnd(window) else { return };
+    let mut outer = RECT::default();
+    // SAFETY: 仅在创建窗口的线程中借用当前窗口的句柄。outer 是可写的栈上矩形。
+    if unsafe { GetWindowRect(hwnd, &mut outer) } == 0 {
+        return;
+    }
+    let Some([x, y, width, height]) =
+        companion_rect(outer, window.bounds(), target, window.scale_factor())
+    else {
+        return;
+    };
+    // SAFETY: 不改变窗口层级、焦点和可见性。只修正这个小窗的外框。
+    let moved = unsafe {
+        SetWindowPos(
+            hwnd,
+            ptr::null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+        ) != 0
+    };
+    if moved {
+        // 构建 Root 时窗口尚未注册，无法通过 WM_SIZE 回调更新布局。
+        // 在首帧之前同步视口，未激活的透明歌词也能立即居中。
+        window.bounds_changed(cx);
+    }
+}
+
+fn companion_rect(
+    outer: RECT,
+    client: Bounds<Pixels>,
+    target: Bounds<Pixels>,
+    scale: f32,
+) -> Option<[i32; 4]> {
+    // 先各自对齐到物理像素，再算差值。保留实际的非客户区，兼容透明歌词和普通小窗。
+    let client = client.to_device_pixels(scale);
+    let target = target.to_device_pixels(scale);
+    (client != target).then(|| {
+        [
+            outer.left + (target.origin.x - client.origin.x).0,
+            outer.top + (target.origin.y - client.origin.y).0,
+            outer.right - outer.left + (target.size.width - client.size.width).0,
+            outer.bottom - outer.top + (target.size.height - client.size.height).0,
+        ]
+    })
+}
+
 use std::{path::PathBuf, process::Command};
 pub const CLIENT_PICKER: &str = "选择 osu!lazer 的 osu!.exe";
 pub const CLIENT_HINT: &str = "请选择已安装的 osu!.exe";
@@ -219,4 +271,25 @@ fn restoring_a_window_preserves_its_placement_unless_minimized() {
     assert_eq!(restore_command(true, false), Some(SW_RESTORE));
     assert_eq!(restore_command(false, false), Some(SW_SHOW));
     assert_eq!(restore_command(false, true), None);
+}
+
+#[test]
+fn companion_restores_client_pixels_on_lower_dpi_display_to_the_left() {
+    use gpui_kit::{point, px, size};
+    // 150% 主屏创建、125% 副屏显示。客户区有 10px 左右边框和 10px 底边。
+    let outer = RECT {
+        left: -1548,
+        top: 568,
+        right: -1100,
+        bottom: 795,
+    };
+    let client = Bounds::new(point(px(-1230.4), px(454.4)), size(px(342.4), px(173.6)));
+    let target = Bounds::new(point(px(-1229.), px(458.)), size(px(410.), px(188.)));
+    assert_eq!(
+        companion_rect(outer, client, target, 1.25),
+        Some([-1546, 573, 533, 245])
+    );
+    // 512.5 个物理像素取整到 513，读回是 410.4 逻辑像素，无需再次调整。
+    let restored = Bounds::new(point(px(-1228.8), px(458.4)), size(px(410.4), px(188.)));
+    assert_eq!(companion_rect(outer, restored, target, 1.25), None);
 }
