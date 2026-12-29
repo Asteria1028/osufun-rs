@@ -165,8 +165,11 @@ fn favorite_grid_virtualizes_selects_from_visible_row_and_clears(cx: &mut TestAp
         w.render_frame(cx);
         assert!(w.try_find(("map", 1usize)).is_none());
         assert!(w.find(("map", 5001usize)).visible());
+        let before = w.find("multi").bounds().right();
         w.click("multi", cx);
         w.render_frame(cx);
+        assert!(w.find("multi").bounds().right() > before + px(240.));
+        assert!(w.find(("map", 5001usize)).visible());
         let start = view.read(cx).favorites_grid.first_item() as u32 + 1;
         w.click("select-range", cx);
         assert_eq!(view.read(cx).selection.len(), crate::api::PAGE_SIZE);

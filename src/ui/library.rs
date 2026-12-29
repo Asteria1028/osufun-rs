@@ -397,7 +397,10 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Div {
         let empty = self.maps().is_empty();
-        let show_pane = !empty || self.inspector().selected.is_some();
+        // 多选时点卡片只切换勾选，旧的单张详情会误导用户。把空间还给列表，
+        // 交给 GridScroll 按可见首项换算列数，退出时仍保留原先的难度。
+        let show_pane = !self.selecting && (!empty || self.inspector().selected.is_some());
+        let width = if show_pane { width } else { width + pane };
         let filters = self.tab != Tab::Favorites || !empty || self.maps().filtered();
         row()
             .flex_1()

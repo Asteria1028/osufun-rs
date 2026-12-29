@@ -103,13 +103,11 @@ impl Studio {
                     .right(px(18.))
                     .child(status(map))
                     .child(space())
-                    .when(!self.selecting, |r| {
-                        r.child(
-                            self.sample_button(self.map_target(sid, None), cx)
-                                .mr(px(7.))
-                                .test_support(),
-                        )
-                    })
+                    .child(
+                        self.sample_button(self.map_target(sid, None), cx)
+                            .mr(px(7.))
+                            .test_support(),
+                    )
                     .child(
                         tool("open-in-game", I::Gamepad2, "在游戏中打开谱面集")
                             .size(px(27.))
