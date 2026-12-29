@@ -212,7 +212,8 @@ impl Images {
     }
 
     fn request(&self, key: &Key, source: Source) {
-        if self.hidden || self.images.contains_key(key) {
+        // 主窗口最小化时，独立播放器仍可请求当前曲目的单张缩略图。
+        if (self.hidden && !matches!(key, Key::Jacket(_))) || self.images.contains_key(key) {
             return;
         }
         let slot = key.slot();
@@ -321,7 +322,16 @@ impl Images {
             return None;
         }
         let key = Key::Jacket(index);
-        self.visible.borrow_mut().insert(key.clone());
+        self.visible.borrow_mut().insert(key);
+        self.mini_jacket(library, index)
+    }
+
+    pub(crate) fn mini_jacket(
+        &self,
+        library: &crate::lazer::music::Collection,
+        index: usize,
+    ) -> Option<Arc<RenderImage>> {
+        let key = Key::Jacket(index);
         if let Some(entry) = self.images.get(&key) {
             entry.used.set(self.touch());
             return Some(entry.image.clone());
@@ -380,6 +390,7 @@ impl Images {
         self.bytes += bytes;
         let max = match kind {
             Kind::Cover => MAX_ENTRIES,
+            Kind::Jacket if self.hidden => 1,
             Kind::Jacket => 96,
             Kind::Preview => 1,
             Kind::LocalBackground => RECENT_BACKGROUNDS,

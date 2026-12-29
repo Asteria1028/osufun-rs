@@ -24,7 +24,9 @@ mod work;
 pub(crate) use downloads::QueueAction;
 pub(crate) use downloads::QueueScope;
 pub(crate) use images::{Images, SizeClass};
-pub(crate) use music::{AfterScan, Music, MusicDialog, MusicPanel, Order, Sleep};
+pub(crate) use music::{
+    AfterScan, Companion, Music, MusicDialog, MusicPanel, MusicWindow, Order, Sleep,
+};
 pub(crate) use viewer::movie;
 pub(crate) use viewer::{EventTarget, Playback, PlaybackCommand, PreviewState, ReplayStart};
 
@@ -364,7 +366,8 @@ impl Studio {
             s.preview.release_replay_images(cx);
             s.images.clear(cx);
             // 此时不能再依赖定时器。交付尚未写入的修改，再等唯一的写入线程退出。
-            if s.capture_music() {
+            let windows_changed = s.music.windows.close_all(&mut s.library.player, cx);
+            if s.capture_music() || windows_changed {
                 s.persistence.request(true);
             }
             if let Err(error) = s.persistence.finish(&s.library, &s.tx) {

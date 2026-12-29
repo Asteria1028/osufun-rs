@@ -15,6 +15,8 @@ pub(crate) use controls::Sleep;
 pub(crate) use explore::AfterScan;
 mod organizer;
 mod queue;
+mod windows;
+pub(crate) use windows::{Companion, MusicWindow};
 #[cfg(all(test, feature = "ui-tests"))]
 mod ui_tests;
 mod words;
@@ -85,6 +87,7 @@ pub struct Music {
     pub media: controls::Media,
     pub effects: effects::Effects,
     pub explore: explore::Explore,
+    pub windows: windows::MusicWindows,
     pub organizer: Organizer,
     pub words: words::Words,
     pub queue_list: UniformListScrollHandle,
@@ -230,6 +233,7 @@ impl Music {
             media: controls::Media::new(w),
             effects: Default::default(),
             explore: Default::default(),
+            windows: Default::default(),
             organizer: Organizer::new(w, cx),
             words: Default::default(),
             lyric_query,
@@ -465,12 +469,14 @@ impl Music {
         self.explore.leave();
         self.immersive = false;
         self.effects.panel = false;
-        self.words.cancel();
+        if !self.windows.open(MusicWindow::Lyrics) {
+            self.words.cancel();
+        }
         self.organizer.reset();
         if self.clip.is_some() {
             self.stop()
         }
-        if self.current.is_none() {
+        if self.current.is_none() && !self.windows.open(MusicWindow::Mini) {
             self.clear_library()
         }
     }
@@ -1132,6 +1138,7 @@ impl Studio {
                     self.remember_music(cx);
                 }
                 if self.images.hidden || (self.tab != Tab::Music && self.music.clip.is_none()) {
+                    self.music.windows.progress(self, cx);
                     return;
                 }
             }

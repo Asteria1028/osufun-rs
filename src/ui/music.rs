@@ -1,6 +1,7 @@
 //! 音乐模式、底栏和迷你播放器。曲库列表、唱片和歌词在子模块中组合。
 use super::*;
 mod browser;
+mod companion;
 mod effects;
 mod explore;
 mod immersive;
@@ -412,6 +413,7 @@ impl Studio {
                             .flex_1()
                             .justify_end()
                             .gap(px(if small { 5. } else { 12. }))
+                            .child(self.music_views(width, cx))
                             .child(self.volume_slider(false).w(px(if small {
                                 125.
                             } else {

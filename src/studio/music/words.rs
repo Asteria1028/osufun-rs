@@ -220,7 +220,8 @@ impl Studio {
     }
 
     pub(crate) fn lyrics_visible(&self) -> bool {
-        self.tab == Tab::Music && (self.music.immersive || self.music.panel == MusicPanel::Lyrics)
+        (self.tab == Tab::Music && (self.music.immersive || self.music.panel == MusicPanel::Lyrics))
+            || self.music.windows.open(MusicWindow::Lyrics)
     }
 
     pub(crate) fn lyric_prefs(&self) -> Option<&LyricPrefs> {
