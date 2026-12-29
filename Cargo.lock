@@ -5745,6 +5745,7 @@ dependencies = [
  "windows 0.101.0",
  "windows-sys 0.101.0",
  "winreg",
+ "zbus 5.19.0",
  "zip",
 ]
 

@@ -9,6 +9,7 @@ mod linux;
 #[cfg(not(windows))]
 pub use linux::*;
 
+pub(crate) mod media;
 mod typography;
 pub(crate) use typography::ui_font;
 

@@ -44,11 +44,12 @@ lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "e
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.4", default-features = false, features = ["zruntime", "blocking"] }
+zbus = "5.19"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.9"
-windows = { version = "0.101", features = ["Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Foundation"] }
+windows = { version = "0.101", features = ["Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Foundation", "Win32_System_WinRT", "Media", "Foundation"] }
 windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp"] }
 raw-window-handle = "0.6"
 winreg = "0.56"
