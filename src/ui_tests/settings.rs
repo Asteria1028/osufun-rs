@@ -36,6 +36,16 @@ fn settings_and_onboarding(cx: &mut TestAppContext) {
             );
             window.click("guide-settings", cx);
             assert_eq!(view.read(cx).hub.section, Section::Lazer);
+            window.render_frame(cx);
+            let directory = window.find("data-path");
+            assert!(directory.visible() && directory.bounds().bottom() < px(height));
+            window.click("edit-path", cx);
+            window.render_frame(cx);
+            assert!(window.find("cancel-dir").visible());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.find("data-path").visible());
+            assert!(view.read(cx).tab == Tab::Settings);
             for section in Section::ALL {
                 let id = ("category", section as usize);
                 let target = window.find(id);

@@ -1,5 +1,6 @@
 //! 首次启动和本机游戏环境。
 use super::*;
+mod library;
 
 // 首次进入只播放一次，由一条动画曲线驱动整幅波形，静止后不再请求动画帧。
 fn welcome_wave(small: bool) -> AnyElement {
@@ -55,7 +56,7 @@ fn welcome_intro(short: bool) -> Div {
         .rounded_full()
         .border_color(rgba(0xffffff0d))
         .border(px(43.));
-    let note = "在「发现谱面」找新歌，到「个人数据」看成绩和回放。切到音乐模式就能听本机曲库。";
+    let note = "浏览和下载谱面，查看游玩成绩与回放，或把本机曲库变成音乐播放器。";
     col()
         .relative()
         .overflow_hidden()
@@ -351,13 +352,14 @@ impl Studio {
                     s.message("未找到默认客户端，请手动选择", cx)
                 }
             }));
-        let path_hint = "选择同时包含 client.realm 和 files 的文件夹。";
-        let files = block(I::FolderOpen, "客户端与数据")
-            .child(path_picker(true, self.library.lazer.as_deref(), cx))
-            .child(actions.child(detect))
-            .child(rule())
+        let files = panel()
+            .p(px(19.))
+            .gap(px(15.))
+            .flex_shrink_0()
             .child(self.storage_settings(cx))
-            .child(text(path_hint, 12., MUTED));
+            .child(rule())
+            .child(path_picker(true, self.library.lazer.as_deref(), cx))
+            .child(actions.child(detect));
         let test = action(
             "pp-test",
             I::Play,
@@ -383,8 +385,8 @@ impl Studio {
                 download,
             ));
         stack()
-            .child(self.health_card(true, cx).flex_none())
             .child(files)
+            .child(self.health_card(true, cx).flex_none())
             .child(components)
     }
 }
