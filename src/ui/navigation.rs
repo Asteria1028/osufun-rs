@@ -228,6 +228,12 @@ impl Studio {
         let scope = match self.tab {
             Tab::Favorites => Some("收藏"),
             Tab::Downloads => Some("队列"),
+            Tab::Music
+                if !self.music.immersive
+                    && self.music.shelf() == crate::music::library::Shelf::Copies =>
+            {
+                Some("重复组")
+            }
             Tab::Cleanup | Tab::Music | Tab::Practice => Some("本机"),
             _ => None,
         };
@@ -344,6 +350,48 @@ impl Studio {
                                     w.focus(&s.focus, cx);
                                     s.finish_guide(cx)
                                 })),
+                        ),
+                );
+        }
+        if self.tab == Tab::Music && self.music.immersive && !self.preview.is_open() {
+            return titlebar
+                .h(px(58.))
+                .pl(px(18.))
+                .bg(rgb(BG))
+                .border_color(rgb(BG))
+                .child(
+                    button("leave-immersive")
+                        .occlude()
+                        .px(px(12.))
+                        .gap(px(9.))
+                        .child(icon(I::ChevronDown, 18., MUTED))
+                        .child(strong("退出沉浸", 14., INK))
+                        .tooltip(|w, cx| Tooltip::new("返回播放器  Esc").build(w, cx))
+                        .on_click(cx.listener(|s, _, w, cx| s.immersive_mode(false, w, cx)))
+                        .test_support(),
+                )
+                .child(space())
+                .child(
+                    row()
+                        .gap(px(7.))
+                        .mr(px(14.))
+                        .child(
+                            button("manage-lyrics")
+                                .occlude()
+                                .px(px(12.))
+                                .child(icon(I::MicVocal, 15., MUTED))
+                                .child("歌词设置")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.music_panel(crate::studio::MusicPanel::Lyrics, cx);
+                                    s.immersive_mode(false, w, cx);
+                                }))
+                                .test_support(),
+                        )
+                        .child(
+                            tool("music-fullscreen", I::Fullscreen, "切换全屏  F11")
+                                .occlude()
+                                .on_click(cx.listener(|s, _, w, cx| s.music_fullscreen(w, cx)))
+                                .test_support(),
                         ),
                 );
         }

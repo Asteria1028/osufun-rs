@@ -58,6 +58,29 @@ impl Studio {
         }
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+        if self.tab == Tab::Music && !self.preview.is_open() && !self.movies.show {
+            if self.music.effects.panel && key == "escape" && !ev.is_held {
+                self.music.effects.panel = false;
+                win.focus(&self.focus, cx);
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if key == "f11" && !mods.control && !mods.alt && !ev.is_held {
+                self.music_fullscreen(win, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.music.immersive && key == "escape" && !ev.is_held {
+                if self.music.organizer.dialog.is_some() {
+                    self.cancel_music_edit(win, cx);
+                } else {
+                    self.immersive_mode(false, win, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.tab == Tab::Practice
             && !self.preview.is_open()
             && !self.movies.show
@@ -155,6 +178,16 @@ impl Studio {
                 cx.stop_propagation();
                 return;
             }
+        }
+        if self.tab == Tab::Music
+            && key == "escape"
+            && (self.music.organizer.dialog.is_some()
+                || self.music.organizer.selecting
+                || self.music.shelf() != crate::music::library::Shelf::Home)
+        {
+            self.cancel_music_edit(win, cx);
+            cx.stop_propagation();
+            return;
         }
         if !self.preview.is_open() && self.planner_open() && key == "escape" {
             self.close_planner(win, cx);

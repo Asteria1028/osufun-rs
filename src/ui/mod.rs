@@ -62,8 +62,7 @@ const LILAC: u32 = 0xc5a4ff;
 const ROSE: u32 = 0xff81ad;
 const CORAL: u32 = 0xf97d82;
 
-// 目前只有一个应用窗口。render 先写入本帧的配色和动效偏好，辅助函数再按需读取。
-// thread_local! 按线程隔离，多窗口共用 UI 线程时不能靠它区分各个窗口的主题。
+// 主窗口、迷你播放器和桌面歌词共用配色。每次渲染都从同一份设置同步动效偏好。
 thread_local! {static LOOK:std::cell::Cell<(usize,usize,bool)>=const {std::cell::Cell::new((0,0,true))};}
 const COLORS: [[u32; 3]; 4] = [
     [PINK, ACCENT, SOFT],
@@ -318,7 +317,7 @@ impl Studio {
         &mut self,
         width: f32,
         height: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pane = (width * 0.278).clamp(326., 408.);
@@ -345,7 +344,7 @@ impl Studio {
                 Tab::Settings => self.settings_center(width, height, cx),
                 Tab::Welcome => self.guide(width, height, cx),
                 Tab::Cleanup => self.cleanup_page(pane, width, cx),
-                Tab::Music => self.music_page(width, height, cx),
+                Tab::Music => self.music_page(width, height, window, cx),
                 Tab::Practice => self.practice_page(width, height, cx),
             };
             (("page", self.tab as usize).into(), body)

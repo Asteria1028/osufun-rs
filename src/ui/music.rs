@@ -1,8 +1,11 @@
 //! 音乐模式、底栏和迷你播放器。曲库列表、唱片和歌词在子模块中组合。
 use super::*;
 mod browser;
+mod effects;
 mod explore;
+mod immersive;
 mod organizer;
+mod sound;
 mod stage;
 mod words;
 use crate::studio::Order;
@@ -17,6 +20,26 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let visible = window.is_visible();
+        if visible
+            && self.tab == Tab::Music
+            && self.music.effects.panel
+            && self.music.effects.audio_page
+        {
+            for (band, db) in self.music.bands.iter().zip(self.library.player.sound.bands) {
+                let value = f32::from(db);
+                if band.read(cx).value().end() != value {
+                    band.update(cx, |slider, cx| slider.set_value(value, window, cx));
+                }
+            }
+        }
+        self.sync_music_effects(
+            visible
+                && self.tab == Tab::Music
+                && !self.preview.is_open()
+                && self.preview.editor.is_none()
+                && !self.movies.show,
+            cx,
+        );
         self.music.animate(
             (self.tab == Tab::Music || self.music.clip.is_some())
                 && !self.preview.is_open()
@@ -299,7 +322,13 @@ impl Studio {
                 linear_color_stop(rgba(0x0c0b1600), 0.),
                 linear_color_stop(rgba(0x0a0a14bb), 1.),
             ))
-            .child(row().h(px(25.)).child(self.timeline_slider()))
+            .child(
+                row()
+                    .h(px(25.))
+                    .relative()
+                    .child(self.timeline_slider())
+                    .when(!m.effects.marks.is_empty(), |r| r.child(self.kiai_marks())),
+            )
             .child(
                 row()
                     .flex_1()
@@ -310,7 +339,8 @@ impl Studio {
                             .child(strong(self.elapsed(cx), 14., INK))
                             .child(text("/", 13., FAINT))
                             .child(text(duration, 14., MUTED))
-                            .child(self.audio_bars(small)),
+                            .child(self.effects_button(width, cx))
+                            .when(width >= 1130., |r| r.child(self.audio_bars(width < 1300.))),
                     )
                     .child(
                         row()
@@ -347,7 +377,7 @@ impl Studio {
                                     ))
                                     .hover(|h| h.bg(rgb(ACCENT)))
                                     .tooltip(|w, cx| Tooltip::new("播放 / 暂停  空格").build(w, cx))
-                                    .when(!active && m.rows.is_empty(), |b| b.opacity(0.45))
+                                    .when(!active && m.browsing().is_empty(), |b| b.opacity(0.45))
                                     .on_click(cx.listener(|s, _, w, cx| {
                                         w.focus(&s.focus, cx);
                                         s.toggle_music(cx)
@@ -366,7 +396,7 @@ impl Studio {
                                     .test_support(),
                             )
                             .child(
-                                tool("music-stop", I::Square, "停止播放并清除续播位置")
+                                tool("music-stop", I::Square, "停止播放并清空队列与续播位置")
                                     .when(!active, |b| b.opacity(0.45))
                                     .on_click(cx.listener(|s, _, w, cx| {
                                         w.focus(&s.focus, cx);
@@ -381,9 +411,9 @@ impl Studio {
                         row()
                             .flex_1()
                             .justify_end()
-                            .gap(px(if small { 10. } else { 17. }))
+                            .gap(px(if small { 5. } else { 12. }))
                             .child(self.volume_slider(false).w(px(if small {
-                                142.
+                                125.
                             } else {
                                 184.
                             }))),
@@ -391,7 +421,16 @@ impl Studio {
             )
     }
 
-    pub(super) fn music_page(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn music_page(
+        &self,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if self.music.immersive {
+            return self.immersive_music(width, height, window, cx);
+        }
         let pad = (width * 0.037).round();
         let available = height - 58. - 110.;
         let gap = (available * 0.052).round();
@@ -404,7 +443,7 @@ impl Studio {
             .min_h_0()
             .relative()
             .overflow_hidden()
-            .child(self.ambient(art.as_deref(), width, height))
+            .child(self.music_backdrop(art.as_deref(), width, height, window, cx))
             .child(
                 row()
                     .relative()
@@ -415,5 +454,8 @@ impl Studio {
                     .child(self.music_browser(right, available - gap * 2., cx)),
             )
             .child(self.transport(width, cx))
+            .when(self.music.effects.panel, |el| {
+                el.child(self.effects_panel(width, cx))
+            })
     }
 }
