@@ -3,6 +3,64 @@
 use super::*;
 use gpui_kit::component::TitleBar;
 
+/// Windows 的原生最小化和关闭热区在持续悬停时会周期性阻塞播放。
+/// 播放页让 GPUI 接收这两个按钮的鼠标事件，最大化保留系统的贴靠布局。
+#[cfg(windows)]
+#[derive(IntoElement)]
+struct PlaybackWindowControls {
+    tray: bool,
+}
+
+#[cfg(windows)]
+impl RenderOnce for PlaybackWindowControls {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        use gpui_kit::component::{IconName, TITLE_BAR_HEIGHT};
+        let control = |id: &'static str, label: &'static str, glyph: IconName| {
+            row()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .w(TITLE_BAR_HEIGHT)
+                .h_full()
+                .flex_shrink_0()
+                .justify_center()
+                .occlude()
+                .hover(move |el| {
+                    if id == "close" {
+                        el.bg(rgb(0xc42b3c)).text_color(rgb(0xffffff))
+                    } else {
+                        el.bg(rgb(HOVER))
+                    }
+                })
+                .child(Icon::new(glyph).size(px(14.)))
+                .test_support()
+        };
+        let (name, glyph) = if window.is_maximized() {
+            ("还原", IconName::WindowRestore)
+        } else {
+            ("最大化", IconName::WindowMaximize)
+        };
+        row()
+            .h_full()
+            .flex_shrink_0()
+            .child(
+                control("minimize", "最小化", IconName::WindowMinimize).on_click(|_, w, cx| {
+                    cx.stop_propagation();
+                    w.minimize_window()
+                }),
+            )
+            .child(control("maximize", name, glyph).window_control_area(WindowControlArea::Max))
+            .child(
+                control("close", "关闭", IconName::WindowClose).on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    if !(self.tray && crate::platform::to_tray(w, cx)) {
+                        w.remove_window()
+                    }
+                }),
+            )
+    }
+}
+
 pub(super) fn logo() -> Div {
     row()
         .gap(px(10.))
@@ -244,6 +302,14 @@ impl Studio {
             })
         };
         let player = self.visible_playback();
+        #[cfg(windows)]
+        let titlebar = titlebar.window_controls(player.is_none());
+        #[cfg(windows)]
+        let controls = player.map(|_| PlaybackWindowControls {
+            tray: self.library.settings.tray,
+        });
+        #[cfg(not(windows))]
+        let controls: Option<Div> = None;
         if let Some(view) = player.map(|p| p.read(cx)).filter(|p| p.expanded()) {
             return titlebar
                 .h(px(50.))
@@ -252,7 +318,8 @@ impl Studio {
                 .border_color(rgb(LINE))
                 .child(self.player_actions(width, cx).mr(px(14.)))
                 .child(self.player_caption(view))
-                .child(row().mr(px(12.)).child(self.keys_button(true, cx)));
+                .child(row().mr(px(12.)).child(self.keys_button(true, cx)))
+                .children(controls);
         }
         if !self.preview.is_open() && (self.tab == Tab::Welcome || !self.library.settings.onboarded)
         {
@@ -333,5 +400,6 @@ impl Studio {
                     // Linux 的窗口按钮可能在左侧或由桌面绘制，右侧不留孤立的分隔线。
                     .when(cfg!(windows), |r| r.child(divider())),
             )
+            .children(controls)
     }
 }
