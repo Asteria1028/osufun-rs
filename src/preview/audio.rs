@@ -3,7 +3,7 @@
 
 pub(super) mod original;
 mod pcm;
-mod stretch;
+use crate::music::stretch;
 pub(super) use pcm::music;
 
 use super::{
