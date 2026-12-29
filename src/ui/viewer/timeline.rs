@@ -2,6 +2,7 @@
 //! 时间提示只保存指针位置，不持有谱面、录像或窗口的强引用。
 use super::*;
 use crate::preview::recording::ReplayTrack;
+use crate::studio::EventTarget;
 
 #[derive(IntoElement)]
 struct Pointer {
@@ -106,8 +107,9 @@ pub(super) fn timeline(
     let chart = p.media.chart.clone();
     let duration = chart.duration.max(1.);
     let replay = p.replay.is_some();
-    let filtered = view.review.active_aim() && !view.options_open;
-    let comparing = view.comparison.is_some() && !view.options_open;
+    let event = view.event_target();
+    let filtered = matches!(event, EventTarget::Filtered);
+    let comparing = matches!(event, EventTarget::Difference);
     let mistakes = if comparing {
         view.comparison.as_ref().map(|c| c.markers())
     } else if filtered {

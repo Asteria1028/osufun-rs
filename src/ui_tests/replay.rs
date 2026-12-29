@@ -493,6 +493,16 @@ fn expanded_replay_keeps_one_session_and_restores_the_active_panel(cx: &mut Test
             );
             assert_eq!(p.watch_rate, 0.75);
             assert!(!p.playing);
+            w.hover("replay-timeline", cx);
+            w.render_frame(cx);
+            assert!(w.find("timeline-time").visible());
+            w.click("viewer-keys", cx);
+            w.render_frame(cx);
+            for command in crate::studio::PlaybackCommand::REPLAY {
+                assert!(w.find(("viewer-command", command as usize)).visible());
+            }
+            w.press("escape", cx);
+            assert!(player.read(cx).expanded && !view.read(cx).preview.keys_open);
         })
         .unwrap();
     }

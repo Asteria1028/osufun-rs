@@ -24,7 +24,7 @@ pub(crate) use downloads::QueueAction;
 pub(crate) use images::{Images, SizeClass};
 pub(crate) use music::{Music, MusicPanel, Order};
 pub(crate) use viewer::movie;
-pub(crate) use viewer::{Playback, PreviewState, ReplayStart};
+pub(crate) use viewer::{EventTarget, Playback, PlaybackCommand, PreviewState, ReplayStart};
 
 use crate::{
     api::{self, Api, Detail, Difficulty, Page, Query, Set},

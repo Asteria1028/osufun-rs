@@ -780,6 +780,12 @@ impl Player {
         self.sync_audio(Some(self.position()));
         self.last = Instant::now();
     }
+    pub fn restart(&mut self) {
+        self.clear_loop();
+        self.playing = true;
+        self.seek(0.);
+    }
+
     pub fn toggle_play(&mut self) {
         if !self.playing
             && let (Some(a), Some(b)) = (self.loop_start, self.loop_end)

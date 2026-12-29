@@ -241,15 +241,16 @@ impl Studio {
                 }
             })
         };
-        let player = self.visible_playback().map(|p| p.read(cx));
-        if let Some(view) = player.filter(|p| p.expanded) {
+        let player = self.visible_playback();
+        if let Some(view) = player.map(|p| p.read(cx)).filter(|p| p.expanded) {
             return titlebar
                 .h(px(50.))
                 .pl(px(16.))
                 .bg(rgb(PANEL))
                 .border_color(rgb(LINE))
                 .child(self.player_actions(width, cx).mr(px(14.)))
-                .child(self.player_caption(view));
+                .child(self.player_caption(view))
+                .child(row().mr(px(12.)).child(self.keys_button(cx)));
         }
         if !self.preview.is_open() && (self.tab == Tab::Welcome || !self.library.settings.onboarded)
         {
@@ -307,6 +308,7 @@ impl Studio {
                     .gap(px(8.))
                     .mr(px(12.))
                     .when(mini, |r| r.child(self.mini_player(width, cx)))
+                    .when(player.is_some(), |r| r.child(self.keys_button(cx)))
                     .child(self.mode_switch(music_mode, width, cx))
                     .child(
                         tool("open-settings", I::Settings, "设置中心")

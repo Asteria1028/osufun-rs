@@ -2,6 +2,8 @@
 //! 播放画布和时间轴属于独立的 GPUI 实体，窗口只协调选曲、资源获取和星级计算。
 
 mod clips;
+mod command;
+pub(crate) use command::{EventTarget, PlaybackCommand};
 pub(crate) mod comparison;
 pub(crate) mod movie;
 mod replay;
@@ -75,6 +77,7 @@ pub(crate) enum ReplayStart {
 
 #[derive(Default)]
 pub(crate) struct Preview {
+    pub(crate) keys_open: bool,
     pub(crate) editor: Option<Box<movie::Editor>>,
     pub(crate) allow_input_only: bool,
     // 补谱失败时只保留书签和文件标识，重试不必持有上一局的帧或图片。
@@ -163,6 +166,7 @@ impl Preview {
         }
     }
     fn stop(&mut self, cx: &mut App) {
+        self.keys_open = false;
         self.close_editor(cx);
         self.release_replay_images(cx);
         self.cancel();
@@ -208,22 +212,6 @@ impl Studio {
     pub(crate) fn expanded_playback(&self, cx: &App) -> bool {
         self.visible_playback()
             .is_some_and(|view| view.read(cx).expanded)
-    }
-
-    pub(crate) fn toggle_player_layout(&self, cx: &mut Context<Self>) {
-        let Some(view) = self.visible_playback() else {
-            return;
-        };
-        view.update(cx, |v, cx| {
-            v.expanded = !v.expanded;
-            // 换布局后旧坐标不再适用，未松手的拖动不应跳到另一段。
-            v.scrub = None;
-            v.review.dragging = false;
-            v.review.hover = None;
-            cx.notify();
-        });
-        // 同时更新父视图的导航栏。播放帧仍只由 Playback 自己刷新。
-        cx.notify();
     }
 
     pub fn close_preview(&mut self, cx: &mut App) {
@@ -293,6 +281,7 @@ impl Studio {
     }
 
     pub(crate) fn install_player(&mut self, player: Player, cx: &mut Context<Self>) {
+        self.preview.keys_open = false;
         let owner = cx.weak_entity();
         let clips = clips::ClipPanel::new(&player, &self.library.clips);
         let focus = self.focus.clone();

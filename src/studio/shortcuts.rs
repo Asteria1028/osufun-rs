@@ -96,20 +96,7 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
-        if self.visible_playback().is_some()
-            && ((key == "escape" && self.expanded_playback(cx))
-                || (key == "f"
-                    && !mods.control
-                    && !mods.alt
-                    && !mods.platform
-                    && !mods.shift
-                    && self.focus.is_focused(win)
-                    && self.library.settings.player_key_free(key)))
-        {
-            if !ev.is_held {
-                win.focus(&self.focus, cx);
-                self.toggle_player_layout(cx);
-            }
+        if self.preview.is_open() && self.player_key(ev, win, cx) {
             cx.stop_propagation();
             return;
         }
@@ -219,73 +206,7 @@ impl Studio {
             }
             cx.stop_propagation();
         } else if self.preview.is_open() {
-            if key == "escape" {
-                if ev.is_held {
-                    cx.stop_propagation();
-                    return;
-                }
-                win.focus(&self.focus, cx);
-                if let Some(view) = self.preview.playback().filter(|v| v.read(cx).clips_open()) {
-                    view.update(cx, |v, cx| v.toggle_clips(cx));
-                } else {
-                    self.close_preview(cx);
-                }
-            } else if let Some(view) = self.preview.playback() {
-                if mods.control || mods.alt || mods.platform || !self.focus.is_focused(win) {
-                    return;
-                }
-                let action = self.library.settings.shortcuts[crate::preferences::NAV_KEYS..]
-                    .iter()
-                    .position(|k| k == key);
-                if action.is_none()
-                    && !(self.preview.is_replay()
-                        && matches!(key, "," | "." | "[" | "]" | "j" | "k"))
-                {
-                    return;
-                }
-                view.update(cx, |v, cx| {
-                    v.review.dragging = false;
-                    if let Some(ms) = v.scrub.take() {
-                        v.player.seek(ms);
-                    }
-                    if action.is_none()
-                        && matches!(key, "j" | "k")
-                        && v.comparison.is_some()
-                        && !v.options_open
-                    {
-                        v.jump_difference(key == "k", cx);
-                        return;
-                    }
-                    if action.is_none()
-                        && matches!(key, "j" | "k")
-                        && v.review.active_aim()
-                        && !v.options_open
-                    {
-                        v.review.jump(&mut v.player, key == "k");
-                        cx.notify();
-                        return;
-                    }
-                    let p = &mut v.player;
-                    match action {
-                        Some(0) if !ev.is_held => p.toggle_play(),
-                        Some(1) => p.seek_by(-5000.),
-                        Some(2) => p.seek_by(5000.),
-                        Some(3) if !ev.is_held => p.toggle_mute(),
-                        None if key == "j" || key == "k" => v.review.jump_mistake(p, key == "k"),
-                        None if key == "," => p.step_frame(false),
-                        None if key == "." => p.step_frame(true),
-                        None if key == "[" && !ev.is_held => p.mark_a(),
-                        None if key == "]" && !ev.is_held => p.mark_b(),
-                        _ => return,
-                    }
-                    if !p.playing && v.review.open {
-                        v.review.center(p.position(), p.media.chart.duration);
-                    }
-                    cx.notify();
-                });
-                cx.stop_propagation();
-                return;
-            }
+            return;
         } else if self.tab == Tab::Music
             && self.focus.is_focused(win)
             && !ev.is_held

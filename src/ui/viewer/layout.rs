@@ -27,7 +27,7 @@ impl Studio {
                 .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
                 .on_click(cx.listener(|s, _, w, cx| {
                     w.focus(&s.focus, cx);
-                    s.toggle_player_layout(cx);
+                    s.player_command(crate::studio::PlaybackCommand::Layout, w, cx);
                 }))
                 .test_support(),
         )

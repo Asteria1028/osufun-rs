@@ -88,6 +88,64 @@ fn preview_expands_in_place_and_respects_custom_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn playback_commands_follow_user_bindings_and_close_only_the_top_layer(cx: &mut TestAppContext) {
+    use crate::studio::PlaybackCommand as Cmd;
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, view) = preview_window(cx, &temp, false);
+    cx.update_window(handle.into(), |_, w, cx| {
+        let child = view.read(cx).preview.playback().unwrap().clone();
+        view.update(cx, |s, cx| {
+            s.library.settings.shortcuts[crate::preferences::NAV_KEYS + 2] = "f".into();
+            w.focus(&s.focus, cx);
+            cx.notify();
+        });
+        w.render_frame(cx);
+        w.press("f1", cx);
+        w.render_frame(cx);
+        assert!(w.find("viewer-command-panel").visible());
+        assert!(
+            w.try_find(("viewer-keycap", Cmd::Layout as usize))
+                .is_none()
+        );
+        assert!(
+            w.try_find(("viewer-command", Cmd::NextFrame as usize))
+                .is_none()
+        );
+        assert!(w.find(("viewer-keycap", Cmd::Forward as usize)).visible());
+        w.click(("viewer-command", Cmd::Layout as usize), cx);
+        w.render_frame(cx);
+        assert!(!view.read(cx).preview.keys_open && child.read(cx).expanded);
+        w.click("viewer-keys", cx);
+        w.render_frame(cx);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("viewer-commands").is_none() && child.read(cx).expanded);
+        assert!(!child.read(cx).player.playing);
+        w.press("f1", cx);
+        w.render_frame(cx);
+        w.click("viewer-keys-close", cx);
+        w.render_frame(cx);
+        assert!(!view.read(cx).preview.keys_open);
+        w.press("escape", cx);
+        assert!(!child.read(cx).expanded);
+        w.render_frame(cx);
+        w.press("ctrl-k", cx);
+        w.press("f", cx);
+        assert_eq!(child.read(cx).player.position(), 0.);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(view.read(cx).preview.is_open());
+        w.press("f", cx);
+        assert_eq!(child.read(cx).player.position(), 5000.);
+        w.press("r", cx);
+        assert!(child.read(cx).player.playing);
+        assert!(child.read(cx).player.position() < 100.);
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn preview_requests_frames_only_while_playing_and_visible(cx: &mut TestAppContext) {
     use gpui_kit::WindowVisibility;
     let temp = tempfile::tempdir().unwrap();

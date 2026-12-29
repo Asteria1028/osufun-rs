@@ -420,6 +420,11 @@ impl Render for Studio {
                     .when(rail > 0., |r| r.child(self.sidebar(rail, height, cx)))
                     .child(body),
             )
+            .when(self.preview.keys_open, |el| {
+                el.when_some(self.visible_playback(), |el, view| {
+                    el.child(self.player_keys(view.read(cx), cx))
+                })
+            })
             .when(self.cleanup.writing, |el| {
                 el.child(
                     div()

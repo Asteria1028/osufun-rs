@@ -1,5 +1,6 @@
 use super::*;
 mod adjustment;
+mod commands;
 mod layout;
 mod replay;
 mod timeline;
@@ -151,11 +152,7 @@ impl Playback {
                 tool("restart", I::RotateCcw, "从头播放")
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus, cx);
-                        let p = &mut s.player;
-                        p.seek(0.);
-                        if !p.playing {
-                            p.toggle_play();
-                        }
+                        s.player.restart();
                         cx.notify();
                     }))
                     .test_support(),
