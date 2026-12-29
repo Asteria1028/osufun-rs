@@ -461,20 +461,6 @@ fn rescanning_preserves_a_live_session_and_counts_only_unpaused_progress(cx: &mu
         .unwrap();
 }
 
-// 本地歌词恢复使用 Latest 的系统线程。GPUI 调度器空闲时文件可能还在读，
-// 要等当前曲目的完成通知，超时仍保留原断言和失败诊断。
-fn wait_for_local_lyrics(cx: &mut TestAppContext, view: &gpui_kit::Entity<Studio>) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        cx.run_until_parked();
-        if !cx.read(|cx| view.read(cx).music.words.loading) {
-            return;
-        }
-        assert!(std::time::Instant::now() < deadline, "等待本地歌词恢复超时");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
 #[gpui_kit::test]
 fn immersive_controls_and_lyric_bindings_survive_a_restart(cx: &mut TestAppContext) {
     use crate::{lyrics::Sheet, music::library::LyricBinding};
@@ -549,7 +535,7 @@ fn immersive_controls_and_lyric_bindings_survive_a_restart(cx: &mut TestAppConte
             })
             .unwrap();
         }
-        wait_for_local_lyrics(cx, &view);
+        cx.run_until_parked();
         cx.update_window(main.into(), |_, w, cx| {
             w.render_frame(cx);
             let m = &view.read(cx).music;
@@ -927,7 +913,7 @@ fn delayed_lyrics_cannot_replace_a_missing_binding_on_the_next_song(cx: &mut Tes
         Root::new(app, w, cx)
     });
     let view = view.unwrap();
-    wait_for_local_lyrics(cx, &view);
+    cx.run_until_parked();
     cx.update_window(main.into(), |_, w, cx| {
         w.render_frame(cx);
         let state = view.read(cx);

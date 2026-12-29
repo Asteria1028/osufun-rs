@@ -32,6 +32,7 @@ pub struct Words {
     cache: VecDeque<Cached>,
     provider: Arc<Provider>,
     work: Latest,
+    local_load: Option<Task<()>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -41,6 +42,7 @@ impl Words {
     }
     pub(super) fn cancel(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        self.local_load = None;
         self.loading = false;
     }
     pub(super) fn reset(&mut self) {
@@ -313,7 +315,9 @@ impl Studio {
         words.loading = true;
         words.cancel = Default::default();
         let cancel = words.cancel.clone();
-        let pending = words.work.start(move || {
+        // 本地文件有限长，直接复用 GPUI 后台执行器，避免占用在线查询的
+        // 两条工作线程。切歌时丢弃等待任务，过期结果不能替换当前歌词。
+        let pending = cx.background_executor().spawn(async move {
             let sheet = read_lyric_file(&file)?;
             if let Some(path) = translation {
                 match sheet.with_translation(&path) {
@@ -323,10 +327,8 @@ impl Studio {
             }
             Ok::<_, anyhow::Error>((sheet, false))
         });
-        cx.spawn(async move |view, cx| {
-            let Ok(result) = pending.recv().await else {
-                return;
-            };
+        words.local_load = Some(cx.spawn(async move |view, cx| {
+            let result = pending.await;
             let _ = view.update(cx, |s, cx| {
                 if cancel.load(Ordering::Acquire) || s.music.current_id() != Some(id) {
                     return;
@@ -348,8 +350,7 @@ impl Studio {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     pub fn toggle_lyric_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
