@@ -12,6 +12,40 @@ fn example(artist: &str, title: &str, seconds: u64) -> Song {
 }
 
 #[test]
+fn saved_versions_do_not_store_temporary_keys_or_switch_sources() -> Result<()> {
+    let row = Candidate {
+        id: TrackId::Kugou {
+            id: "123".into(),
+            key: "temporary-site-key".into(),
+        },
+        title: "Local test".into(),
+        artist: "Test artist".into(),
+        seconds: 30,
+        source: Source::Kugou,
+        synced: true,
+    };
+    let public = serde_json::to_string(&row.choice())?;
+    assert!(!public.contains("temporary-site-key"));
+    let choice: Choice = serde_json::from_str(&public)?;
+    assert!(choice.allowed(Source::Auto) && choice.allowed(Source::Kugou));
+    assert!(!choice.allowed(Source::Netease));
+    let provider = Provider::default();
+    assert!(
+        provider
+            .lookup(
+                &Api::new()?,
+                &example("A", "B", 30),
+                Source::Netease,
+                Request::Restore(choice),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+    );
+    assert!(provider.next.lock().unwrap().iter().all(Option::is_none));
+    Ok(())
+}
+
+#[test]
 fn automatic_order_and_cancelled_requests() -> Result<()> {
     let api = Api::new()?;
     let provider = Provider::default();

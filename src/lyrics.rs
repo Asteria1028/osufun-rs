@@ -4,6 +4,7 @@ mod matching;
 mod online;
 
 use anyhow::{Context, Result, ensure};
+pub(crate) use online::Choice;
 pub use online::{Candidate, Lookup, Provider, Request, Source};
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 

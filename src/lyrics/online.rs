@@ -1,4 +1,4 @@
-//! 自动模式依次尝试国内歌词站和 LRCLIB。只有打开歌词页并允许联网时才进入这里。
+//! 自动模式依次尝试国内歌词站和 LRCLIB。只有显示歌词并允许联网时才进入这里。
 mod sites;
 #[cfg(test)]
 mod tests;
@@ -61,7 +61,64 @@ pub struct Candidate {
     synced: bool,
 }
 
+/// 只持久化候选的公开标识。酷狗的临时 accesskey 需重新查询，不能随配置保存。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Choice {
+    pub source: Source,
+    id: String,
+    title: String,
+    artist: String,
+    seconds: u64,
+    synced: bool,
+}
+
+impl Choice {
+    pub fn allowed(&self, mode: Source) -> bool {
+        mode.sites().contains(&self.source) && self.source != Source::Auto
+    }
+
+    fn candidate(&self, session: &Session<'_>, song: &Song) -> Result<Candidate> {
+        let id = self.id.parse::<u64>()?;
+        let key = match self.source {
+            Source::Netease => TrackId::Netease(id),
+            Source::Lrclib => TrackId::Lrclib(id),
+            Source::Kugou => {
+                let query = format!("{} {}", self.artist, self.title);
+                ensure!(query.len() <= 512, "歌词版本名称过长");
+                return session
+                    .search(self.source, query.trim(), song.seconds)?
+                    .into_iter()
+                    .find(|row| matches!(&row.id, TrackId::Kugou{id,..} if *id==self.id))
+                    .ok_or_else(|| anyhow::anyhow!("找不到上次选择的版本，请重新选择歌词"));
+            }
+            Source::Auto => bail!("请重新选择歌词来源"),
+        };
+        Ok(Candidate {
+            id: key,
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            seconds: self.seconds,
+            source: self.source,
+            synced: self.synced,
+        })
+    }
+}
+
 impl Candidate {
+    pub(crate) fn choice(&self) -> Choice {
+        let id = match &self.id {
+            TrackId::Netease(n) | TrackId::Lrclib(n) => n.to_string(),
+            TrackId::Kugou { id, .. } => id.clone(),
+        };
+        Choice {
+            source: self.source,
+            id,
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            seconds: self.seconds,
+            synced: self.synced,
+        }
+    }
     #[cfg(all(test, feature = "ui-tests"))]
     pub fn example() -> Self {
         Self {
@@ -91,6 +148,7 @@ pub enum Request {
     Match,
     Search(String),
     Select(Candidate),
+    Restore(Choice),
 }
 
 pub enum Lookup {
@@ -178,6 +236,10 @@ impl Provider {
         };
         let manual = matches!(request, Request::Search(_));
         let queries = match request {
+            Request::Restore(choice) => {
+                ensure!(choice.allowed(mode), "歌词来源已切换，请重新搜索");
+                return session.select(song, &choice.candidate(&session, song)?);
+            }
             Request::Select(row) => {
                 ensure!(
                     mode.sites().contains(&row.source),
