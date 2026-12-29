@@ -23,7 +23,7 @@ Linux 版已在 Ubuntu 22.04 和 Debian 12 上验证，支持将谱面自动导�
 - **清理曲库**　找出所有难度都低于指定星级的谱面集，按占用空间、游玩记录等条件筛选。默认保留有成绩、在合集里或已收藏的谱面。
 - **练习室**　在本机历史里找差一点 FC 的谱面，按配置推荐练习曲，整理清单，查看游玩热力图。
 - **个人数据**　用本机成绩离线计算 PP、FC 和 SS，按目标反推单曲所需 PP。用六种模板制作成绩卡，支持匿名分享。
-- **回放**　从本机成绩或 `.osr` 打开录像。四种模式都能收藏练习片段、对比同一难度的两次游玩。标准模式还支持[逐物件复盘][replay-review]和 MP4 导出（需要 FFmpeg）。
+- **回放**　从本机成绩或 `.osr` 打开录像。四种模式都能用[大画面][replay-wide]慢放、收藏片段和对比两局。标准模式还支持[逐物件复盘][replay-review]和 MP4 导出（需要 FFmpeg）。
 - **测手速**　对照 KPS 和稳定度曲线，看看从哪一秒开始掉速或乱拍。
 
 普通浏览、下载和本地播放无需登录。官方搜索、按日期补图、BP 100、通过进度和常玩歌单需要[配置 osu! API v2](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md#按上架日期补图)。使用游戏组件计算 PP、星级或回放分数，以及清理曲库，需要兼容的 osu!lazer 客户端和 .NET 10 运行时。缺少组件时仍可使用内置计算。
@@ -50,6 +50,7 @@ osu!fun 使用 Rust 和 GPUI Kit 开发。运行 `cargo run --locked` 可从源�
 [best]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/best.png
 [scorecard]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/scorecard.png
 [replay-review]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/replay-review.png
+[replay-wide]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/replay-wide.png
 [replay-export]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/replay-export.png
 [music]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/music.png
 [preview]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/preview.png
