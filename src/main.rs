@@ -109,7 +109,7 @@ fn open_studio(cx: &mut App, bounds: Bounds<Pixels>, startup: studio::Startup) {
         },
         cx,
         move |window, cx| {
-            window.set_window_title("osu!fun  ·  谱面浏览器");
+            platform::init_window(window, "谱面浏览器");
             // 外层 cx 是应用上下文，cx.new 的闭包拿到 Context<Studio>。
             // 返回的 Entity<Studio> 是可跨帧持有的句柄，GPUI Kit 会为它包一层 Root。
             cx.new(|cx| {

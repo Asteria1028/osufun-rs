@@ -14,6 +14,21 @@ pub(crate) use typography::ui_font;
 
 use std::path::{Path, PathBuf};
 
+/// 主窗、迷你播放器和桌面歌词使用同一套原生窗口外观。
+pub(crate) fn init_window(window: &mut gpui_kit::Window, title: &str) {
+    window.set_window_title(&format!("osu!fun  ·  {title}"));
+    #[cfg(windows)]
+    windows::hide_window_border(window);
+}
+
+pub(crate) fn bring_to_front(window: &gpui_kit::Window) {
+    #[cfg(windows)]
+    if windows::restore_if_hidden(window) {
+        return;
+    }
+    window.activate_window();
+}
+
 pub fn data_roots(exe: Option<&Path>) -> Vec<PathBuf> {
     let mut roots = storage_paths(exe);
     if let Some(parent) = exe.and_then(Path::parent) {

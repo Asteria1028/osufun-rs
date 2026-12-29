@@ -4,17 +4,23 @@ use gpui_kit::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{os::windows::ffi::OsStrExt, path::Path, ptr};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::HWND,
+    Graphics::Dwm::{
+        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+        DwmSetWindowAttribute,
+    },
     Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
     },
-    System::LibraryLoader::GetModuleHandleW,
-    UI::{Shell::*, WindowsAndMessaging::*},
+    UI::WindowsAndMessaging::*,
 };
 use winreg::{
     RegKey,
     enums::{HKEY_CURRENT_USER, KEY_SET_VALUE},
 };
+
+mod tray;
+pub use tray::to_tray;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const NAME: &str = "osuFun";
@@ -76,78 +82,82 @@ pub fn file_version(path: &Path) -> Option<String> {
     }
 }
 
-const TRAY: u32 = WM_APP + 0x345;
-fn notify(hwnd: HWND) -> NOTIFYICONDATAW {
-    NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: 1,
-        ..Default::default()
-    }
-}
-unsafe extern "system" fn callback(
-    hwnd: HWND,
-    msg: u32,
-    w: WPARAM,
-    l: LPARAM,
-    id: usize,
-    recreated: usize,
-) -> LRESULT {
-    // SAFETY: 参数来自 SetWindowSubclass 注册的回调，recreated 是消息编号。
-    // 恢复、关闭或资源管理器重启时移除子类回调，其余消息交还原窗口过程。
-    unsafe {
-        if msg == WM_NCDESTROY
-            || msg == recreated as u32
-            || (msg == TRAY && matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP))
-        {
-            Shell_NotifyIconW(NIM_DELETE, &notify(hwnd));
-            RemoveWindowSubclass(hwnd, Some(callback), id);
-            if msg != WM_NCDESTROY {
-                ShowWindow(hwnd, SW_SHOW);
-                SetForegroundWindow(hwnd);
-                return 0;
-            }
-        }
-        DefSubclassProc(hwnd, msg, w, l)
+fn hwnd(window: &Window) -> Option<HWND> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as HWND),
+        _ => None,
     }
 }
 
-pub fn to_tray(window: &Window, _: &gpui_kit::App) -> bool {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return false;
-    };
-    let RawWindowHandle::Win32(h) = handle.as_raw() else {
-        return false;
-    };
-    let hwnd = h.hwnd.get() as HWND;
-    // SAFETY: 窗口句柄来自当前借用的 Window。注册时仅传入函数地址和整数，
-    // 不把栈上 data 的地址留给后续回调。图标和回调都安装成功后才隐藏窗口。
+pub(super) fn hide_window_border(window: &Window) {
+    let Some(hwnd) = hwnd(window) else { return };
+    // Windows 11 会随焦点变化给自绘标题栏的窗口加上描边。只关闭这层描边，
+    // 保留系统阴影、圆角和缩放热区。旧版 Windows 不支持该属性，沿用系统外观。
+    let color = DWMWA_COLOR_NONE;
+    // SAFETY: HWND 来自当前窗口，DWM 在调用期间读取一个 COLORREF。
     unsafe {
-        let mut data = notify(hwnd);
-        data.uFlags = NIF_MESSAGE | NIF_TIP | NIF_ICON;
-        data.uCallbackMessage = TRAY;
-        // MAKEINTRESOURCEW(1) matches assets/app.rc.
-        data.hIcon = LoadIconW(GetModuleHandleW(ptr::null()), ptr::without_provenance(1));
-        if data.hIcon.is_null() {
-            return false;
-        }
-        for (dst, ch) in data
-            .szTip
-            .iter_mut()
-            .zip("osu!fun · 点击恢复窗口".encode_utf16())
-        {
-            *dst = ch
-        }
-        let msg = RegisterWindowMessageW(windows_sys::w!("TaskbarCreated"));
-        if msg == 0 || SetWindowSubclass(hwnd, Some(callback), TRAY as usize, msg as usize) == 0 {
-            return false;
-        }
-        if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
-            RemoveWindowSubclass(hwnd, Some(callback), TRAY as usize);
-            return false;
-        }
-        ShowWindow(hwnd, SW_HIDE);
-        true
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            (&raw const color).cast(),
+            std::mem::size_of_val(&color) as u32,
+        );
+    }
+}
+
+pub(crate) fn hide_lyrics_frame(window: &Window) {
+    let Some(hwnd) = hwnd(window) else { return };
+    // 透明区域不应该投下整块矩形的阴影。只对歌词关闭系统非客户区的绘制，
+    // 主窗和迷你播放器仍保留 Windows 原生窗口效果。
+    let policy = DWMNCRP_DISABLED;
+    // SAFETY: 句柄来自当前窗口，policy 在调用期间有效。
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY as u32,
+            (&raw const policy).cast(),
+            std::mem::size_of_val(&policy) as u32,
+        );
+    }
+}
+
+fn restore_command(minimized: bool, visible: bool) -> Option<SHOW_WINDOW_CMD> {
+    match (minimized, visible) {
+        (true, _) => Some(SW_RESTORE),
+        // 托盘用 SW_HIDE 隐藏，SW_SHOW 会保留隐藏前的最大化状态。
+        (false, false) => Some(SW_SHOW),
+        (false, true) => None,
+    }
+}
+
+pub(super) fn restore_if_hidden(window: &Window) -> bool {
+    let Some(hwnd) = hwnd(window) else {
+        return false;
+    };
+    // SAFETY: 只操作借用中的窗口。异步显示避免在 GPUI 处理点击时同步重入
+    // 窗口的尺寸和焦点回调。两条显示命令都会激活窗口，无需再发一次激活请求。
+    unsafe {
+        restore_command(IsIconic(hwnd) != 0, IsWindowVisible(hwnd) != 0)
+            .is_some_and(|command| ShowWindowAsync(hwnd, command) != 0)
+    }
+}
+
+/// 使用普通可缩放窗口，置顶时不激活窗口，也不抢走主窗口的输入焦点。
+pub(crate) fn pin_player(window: &Window, pinned: bool) -> bool {
+    let Some(hwnd) = hwnd(window) else {
+        return false;
+    };
+    // SAFETY: HWND 只在当前窗口借用期间使用。标志排除了位置、大小和激活更改。
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        ) != 0
     }
 }
 
@@ -201,4 +211,12 @@ pub(super) fn import_command(exe: &Path, paths: &[PathBuf]) -> Command {
     let mut cmd = Command::new(exe);
     cmd.args(paths);
     cmd
+}
+
+#[test]
+fn restoring_a_window_preserves_its_placement_unless_minimized() {
+    assert_eq!(restore_command(true, true), Some(SW_RESTORE));
+    assert_eq!(restore_command(true, false), Some(SW_RESTORE));
+    assert_eq!(restore_command(false, false), Some(SW_SHOW));
+    assert_eq!(restore_command(false, true), None);
 }
