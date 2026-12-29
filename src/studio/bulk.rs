@@ -219,10 +219,20 @@ impl Studio {
     fn update_library_index(&mut self, (root, ids): LibraryIndex, cx: &mut Context<Self>) {
         // 切回窗口时 storage.ini 可能已由游戏改写。普通新增谱面不打断练习室。
         let moved = self.bulk.path.as_ref().is_some_and(|old| old != &root);
+        // Realm 版本也会因打分而变化，只有实际的谱面集合变化才重扫音乐。
+        let changed = moved
+            || self
+                .bulk
+                .installed
+                .as_ref()
+                .is_some_and(|old| !Arc::ptr_eq(old, &ids) && old != &ids);
         self.bulk.path = Some(root);
         self.bulk.library_error = None;
         self.library.reconcile_imports(&ids);
         self.bulk.installed = Some(ids);
+        if changed && (self.music.collection.is_some() || self.music.scanning) {
+            self.scan_music(cx);
+        }
         if moved && self.tab == Tab::Practice {
             self.refresh_practice(false, cx);
         }

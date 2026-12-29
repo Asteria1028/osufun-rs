@@ -1,11 +1,15 @@
-//! 歌词页负责在线授权、候选选择和会话缓存。切歌、离开歌词页或切换来源都会取消旧请求。
+//! 歌词页、沉浸模式和桌面歌词共用一份进度和会话缓存。切歌或关闭最后一个歌词视图时取消旧请求。
 use super::*;
 use crate::lyrics::{Candidate, Lookup, Provider, Request as LyricRequest, Sheet, Song, Source};
+use crate::{
+    lazer::music::SongId,
+    music::library::{LyricBinding, LyricPrefs},
+};
 use std::collections::VecDeque;
 
 #[derive(Clone)]
 struct Cached {
-    song: Song,
+    id: SongId,
     sheet: Arc<Sheet>,
     source: Option<Source>,
     different_length: bool,
@@ -65,18 +69,18 @@ impl Words {
     }
     fn remember(
         &mut self,
-        song: Song,
+        id: SongId,
         sheet: Sheet,
         source: Option<Source>,
         different_length: bool,
     ) {
         let entry = Cached {
-            song,
+            id,
             sheet: Arc::new(sheet),
             source,
             different_length,
         };
-        self.cache.retain(|old| old.song != entry.song);
+        self.cache.retain(|old| old.id != entry.id);
         self.cache.push_front(entry.clone());
         self.cache.truncate(12);
         self.display(entry);
@@ -118,7 +122,28 @@ impl Drop for Words {
     }
 }
 
+fn read_lyric_file(path: &std::path::Path) -> anyhow::Result<Sheet> {
+    anyhow::ensure!(
+        path.extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| { s.eq_ignore_ascii_case("lrc") || s.eq_ignore_ascii_case("txt") }),
+        "请选择 .lrc 或 .txt 文件"
+    );
+    Sheet::local(path)
+}
+
 impl Music {
+    pub fn current_line(&self, cx: &App) -> Option<usize> {
+        let Sheet::Synced(lines) = self.words.sheet.as_deref()? else {
+            return None;
+        };
+        Sheet::index(lines, self.lyric_time(cx))
+    }
+
+    pub(crate) fn current_id(&self) -> Option<SongId> {
+        self.song_id(self.current?)
+    }
+
     fn song_key(&self) -> Option<Song> {
         if !self.ready {
             return None;
@@ -143,10 +168,11 @@ impl Music {
         (position.as_millis() as u64).saturating_add_signed(self.words.offset)
     }
     pub fn jump_line(&mut self, ms: u64) {
-        if let Some(d) = self.duration.filter(|d| !d.is_zero()) {
+        if self.duration.is_some_and(|d| !d.is_zero()) {
             self.words.cursor = None;
-            let seconds = ms.saturating_add_signed(-self.words.offset) as f32 / 1000.;
-            self.seek(seconds / d.as_secs_f32());
+            self.seek_to(Duration::from_millis(
+                ms.saturating_add_signed(-self.words.offset),
+            ));
         }
     }
 }
@@ -193,12 +219,44 @@ impl Studio {
         cx.notify();
     }
 
+    pub(crate) fn lyrics_visible(&self) -> bool {
+        self.tab == Tab::Music && (self.music.immersive || self.music.panel == MusicPanel::Lyrics)
+    }
+
+    pub(crate) fn lyric_prefs(&self) -> Option<&LyricPrefs> {
+        self.library.player.lyrics.get(&self.music.current_id()?)
+    }
+
+    fn save_lyrics(&mut self, prefs: LyricPrefs, cx: &mut Context<Self>) {
+        let Some(id) = self.music.current_id() else {
+            return;
+        };
+        let entries = Arc::make_mut(&mut self.library.player.lyrics);
+        if prefs == LyricPrefs::default() {
+            entries.remove(&id);
+        } else {
+            entries.insert(id, prefs);
+        }
+        self.save(cx);
+    }
+
+    pub(crate) fn adjust_lyrics(&mut self, delta: Option<i64>, cx: &mut Context<Self>) {
+        let words = &mut self.music.words;
+        let offset = delta.map_or(0, |ms| (words.offset + ms).clamp(-30000, 30000));
+        words.offset = offset;
+        words.cursor = None;
+        let mut prefs = self.lyric_prefs().cloned().unwrap_or_default();
+        prefs.offset = offset;
+        self.save_lyrics(prefs, cx);
+        cx.notify();
+    }
+
     pub(in crate::studio) fn sync_lyrics(&mut self, cx: &mut Context<Self>) {
-        if self.tab != Tab::Music || self.music.panel != MusicPanel::Lyrics {
+        if !self.lyrics_visible() {
             self.music.words.cancel();
             return;
         }
-        let Some(song) = self.music.song_key() else {
+        let (Some(song), Some(id)) = (self.music.song_key(), self.music.current_id()) else {
             return;
         };
         let words = &mut self.music.words;
@@ -207,18 +265,90 @@ impl Studio {
             return;
         }
         let online = self.library.settings.online_lyrics;
+        let mode = self.library.settings.lyric_mode();
+        let prefs = self
+            .library
+            .player
+            .lyrics
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
+        let offset = prefs.offset.clamp(-30000, 30000);
         if let Some(entry) = words
             .cache
             .iter()
-            .find(|old| old.song == song && (online || old.source.is_none()))
+            .find(|old| old.id == id && (online || old.source.is_none()))
             .cloned()
         {
             words.display(entry);
+            words.offset = offset;
             return;
         }
-        if online {
-            self.lookup_lyrics(song, LyricRequest::Match, cx);
+        match prefs.binding {
+            Some(LyricBinding::Local { file, translation }) => {
+                // 保留关联直到用户主动更换。文件暂时不可用时不自动请求在线版本。
+                if words.error.is_none() {
+                    self.restore_local_lyrics(id, file, translation, offset, cx);
+                }
+            }
+            Some(LyricBinding::Online(choice)) if online && choice.allowed(mode) => {
+                self.lookup_lyrics(song, LyricRequest::Restore(choice), cx);
+            }
+            _ if online => self.lookup_lyrics(song, LyricRequest::Match, cx),
+            _ => {}
         }
+    }
+
+    fn restore_local_lyrics(
+        &mut self,
+        id: SongId,
+        file: PathBuf,
+        translation: Option<PathBuf>,
+        offset: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let words = &mut self.music.words;
+        words.cancel();
+        words.loading = true;
+        words.cancel = Default::default();
+        let cancel = words.cancel.clone();
+        let pending = words.work.start(move || {
+            let sheet = read_lyric_file(&file)?;
+            if let Some(path) = translation {
+                match sheet.with_translation(&path) {
+                    Ok(merged) => return Ok((merged, false)),
+                    Err(_) => return Ok((sheet, true)),
+                }
+            }
+            Ok::<_, anyhow::Error>((sheet, false))
+        });
+        cx.spawn(async move |view, cx| {
+            let Ok(result) = pending.recv().await else {
+                return;
+            };
+            let _ = view.update(cx, |s, cx| {
+                if cancel.load(Ordering::Acquire) || s.music.current_id() != Some(id) {
+                    return;
+                }
+                let words = &mut s.music.words;
+                words.loading = false;
+                match result {
+                    Ok((sheet, missing_translation)) => {
+                        words.remember(id, sheet, None, false);
+                        words.offset = offset;
+                        if missing_translation {
+                            s.message("译文无法载入，可用「+译」重新选择", cx);
+                        }
+                    }
+                    Err(_) => {
+                        words.error =
+                            Some("无法读取上次关联的文件。请重新选择本地歌词，或取消关联。".into())
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_lyric_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -264,14 +394,21 @@ impl Studio {
     }
 
     fn lookup_lyrics(&mut self, song: Song, request: LyricRequest, cx: &mut Context<Self>) {
-        if self.tab != Tab::Music
-            || self.music.panel != MusicPanel::Lyrics
+        if !self.lyrics_visible()
             || !self.library.settings.online_lyrics
             || self.music.words.local()
         {
             return;
         }
+        let Some(id) = self.music.current_id() else {
+            return;
+        };
         let mode = self.library.settings.lyric_mode();
+        let choice = if let LyricRequest::Select(candidate) = &request {
+            Some(candidate.choice())
+        } else {
+            None
+        };
         let words = &mut self.music.words;
         words.cancel();
         words.loading = true;
@@ -280,7 +417,7 @@ impl Studio {
         let cancel = words.cancel.clone();
         let provider = words.provider.clone();
         let api = self.dl.api.clone();
-        let automatic = matches!(request, LyricRequest::Match);
+        let automatic = matches!(request, LyricRequest::Match | LyricRequest::Restore(_));
         cx.spawn(async move |view, cx| {
             // 连续切歌时只查询停留的那首。手动搜索和点选候选无需等待。
             if automatic {
@@ -305,7 +442,10 @@ impl Studio {
                 return;
             };
             let _ = view.update(cx, |s, cx| {
-                if cancel.load(Ordering::Acquire) || s.music.song_key().as_ref() != Some(&song) {
+                if cancel.load(Ordering::Acquire)
+                    || s.music.current_id() != Some(id)
+                    || !s.lyrics_visible()
+                {
                     return;
                 }
                 let words = &mut s.music.words;
@@ -315,7 +455,20 @@ impl Studio {
                         sheet,
                         source,
                         different_length,
-                    }) => words.remember(song, sheet, Some(source), different_length),
+                    }) => {
+                        words.remember(id, sheet, Some(source), different_length);
+                        if let Some(choice) = choice {
+                            s.save_lyrics(
+                                LyricPrefs {
+                                    binding: Some(LyricBinding::Online(choice)),
+                                    offset: 0,
+                                },
+                                cx,
+                            );
+                        } else if let Some(prefs) = s.library.player.lyrics.get(&id) {
+                            words.offset = prefs.offset.clamp(-30000, 30000);
+                        }
+                    }
                     Ok(Lookup::Choices(rows)) => {
                         words.candidates = rows;
                         words.results = UniformListScrollHandle::new();
@@ -335,10 +488,11 @@ impl Studio {
     }
 
     pub fn rematch_lyrics(&mut self, cx: &mut Context<Self>) {
-        let Some(song) = self.music.song_key() else {
+        let Some(id) = self.music.current_id() else {
             return;
         };
-        self.music.words.cache.retain(|old| old.song != song);
+        self.save_lyrics(LyricPrefs::default(), cx);
+        self.music.words.cache.retain(|old| old.id != id);
         self.music.words.reset();
         self.sync_lyrics(cx);
         cx.notify();
@@ -353,7 +507,7 @@ impl Studio {
     }
 
     fn choose_lyric_file(&mut self, translation: bool, cx: &mut Context<Self>) {
-        let Some(song) = self.music.song_key() else {
+        let Some(id) = self.music.current_id().filter(|_| self.music.ready) else {
             return self.message("请先播放一首本机歌曲", cx);
         };
         let original = if translation {
@@ -390,22 +544,18 @@ impl Studio {
                 return;
             };
             let source = original.clone();
+            let picked = path.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     if let Some(sheet) = source {
                         return sheet.with_translation(&path);
                     }
-                    if !path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
-                        s.eq_ignore_ascii_case("lrc") || s.eq_ignore_ascii_case("txt")
-                    }) {
-                        anyhow::bail!("请选择 .lrc 或 .txt 文件")
-                    }
-                    Sheet::local(&path)
+                    read_lyric_file(&path)
                 })
                 .await;
             let _ = view.update(cx, |s, cx| {
-                if s.music.token != token || s.music.song_key().as_ref() != Some(&song) {
+                if s.music.token != token || s.music.current_id() != Some(id) {
                     return s.message("歌曲已切换，未载入歌词", cx);
                 }
                 if let Some(original) = original {
@@ -413,6 +563,13 @@ impl Studio {
                         Ok(merged) => {
                             if !s.music.words.replace_with_translation(&original, merged) {
                                 return s.message("原文已更换，未载入译文", cx);
+                            }
+                            if let Some(mut prefs) = s.lyric_prefs().cloned()
+                                && let Some(LyricBinding::Local { translation, .. }) =
+                                    &mut prefs.binding
+                            {
+                                *translation = Some(picked);
+                                s.save_lyrics(prefs, cx);
                             }
                             if !s.library.settings.lyric_translation {
                                 s.message("已载入译文，点击「译」可显示", cx);
@@ -424,7 +581,19 @@ impl Studio {
                     return;
                 }
                 match result {
-                    Ok(sheet) => s.music.words.remember(song, sheet, None, false),
+                    Ok(sheet) => {
+                        s.music.words.remember(id, sheet, None, false);
+                        s.save_lyrics(
+                            LyricPrefs {
+                                binding: Some(LyricBinding::Local {
+                                    file: picked,
+                                    translation: None,
+                                }),
+                                offset: 0,
+                            },
+                            cx,
+                        );
+                    }
                     Err(e) => s.message(e.to_string(), cx),
                 }
                 cx.notify();
@@ -436,21 +605,20 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ordering, Sheet, Song, Source, Words};
+    use super::{Ordering, Sheet, Source, Words};
+    fn song(sid: u32) -> super::SongId {
+        let mut track = super::Track::default();
+        track.sid = sid;
+        track.song_id()
+    }
 
     #[test]
     fn local_translation_updates_one_cache_entry_and_rejects_stale_content() {
-        let song = Song {
-            sid: 10,
-            title: "x".into(),
-            artist: "y".into(),
-            native: None,
-            seconds: 100,
-        };
+        let song = song(10);
         let mut words = Words::default();
         let text = || Sheet::parse("[00:01]A").unwrap();
         let merged = || Sheet::parse("[00:01]A\n[00:01]甲").unwrap();
-        words.remember(song.clone(), text(), None, false);
+        words.remember(song, text(), None, false);
         let prev = words.sheet.clone().unwrap();
         words.remember(song, text(), None, false);
         assert!(!words.replace_with_translation(&prev, merged()));
@@ -470,13 +638,6 @@ mod tests {
     #[test]
     fn offline_keeps_local_words_and_discards_online_state() {
         let mut words = Words::default();
-        let song = |sid| Song {
-            sid,
-            title: "t".into(),
-            artist: "a".into(),
-            native: None,
-            seconds: 120,
-        };
         for i in 0..20 {
             words.remember(song(i), Sheet::Instrumental, Some(Source::Kugou), false);
         }

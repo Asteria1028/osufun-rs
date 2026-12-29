@@ -172,7 +172,7 @@ fn decode_sample(bytes: Arc<[u8]>) -> Result<Audio> {
 
 pub enum Request {
     Sample(u32, crate::lazer::music::Lookup),
-    Local(PathBuf, Track, Duration),
+    Local(PathBuf, Track, Duration, Tuning),
 }
 
 // 用带类型的错误上下文区分曲目和设备错误，避免根据驱动返回的文案判断是否切歌。
@@ -208,6 +208,7 @@ pub enum Signal {
     Progress(Duration, f32),
     Failed(Stage, String),
     SeekFailed,
+    TuneFailed(Tuning),
     Finished,
 }
 
@@ -215,15 +216,30 @@ pub enum Control {
     Pause(bool),
     Volume(u8),
     Seek(Duration),
+    Tune(Tuning),
+    Sound(sound::Sound),
 }
 
 pub struct Handle {
+    bus: Arc<sound::Bus>,
     tx: mpsc::Sender<Control>,
     cancel: Arc<AtomicBool>,
     animate: Arc<AtomicBool>,
 }
 
 impl Handle {
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(crate) fn silent() -> Self {
+        Self {
+            tx: mpsc::channel().0,
+            bus: Arc::default(),
+            cancel: Arc::default(),
+            animate: Arc::default(),
+        }
+    }
+    pub(crate) fn switching(&self) {
+        self.bus.switching.store(true, Ordering::Release);
+    }
     pub fn animate(&self, active: bool) {
         self.animate.store(active, Ordering::Relaxed);
     }
@@ -240,6 +256,8 @@ impl Drop for Handle {
 }
 
 struct Job {
+    bus: Arc<sound::Bus>,
+    analyzer: Arc<sound::Analyzer>,
     #[cfg(test)]
     allow_device: bool,
     emit: Box<dyn Fn(Signal) -> bool + Send>,
@@ -251,6 +269,7 @@ struct Job {
 }
 
 pub struct Engine {
+    analyzer: Arc<sound::Analyzer>,
     samples: async_channel::Sender<Job>,
     library: async_channel::Sender<Job>,
 }
@@ -273,7 +292,7 @@ impl Engine {
                         {
                             let stage = e.downcast_ref::<Stage>().copied().unwrap_or(Stage::Sample);
                             let message = format!("{e:#}");
-                            if let Request::Local(_, track, _) = &job.request
+                            if let Request::Local(_, track, _, _) = &job.request
                                 && let Some(dir) = &log_dir
                                 && !job.cancel.load(Ordering::Acquire)
                             {
@@ -288,6 +307,7 @@ impl Engine {
             tx
         };
         Self {
+            analyzer: Arc::default(),
             samples: workers(2),
             library: workers(1),
         }
@@ -297,16 +317,21 @@ impl Engine {
         &self,
         request: Request,
         volume: u8,
+        sound: sound::Sound,
         emit: impl Fn(Signal) -> bool + Send + 'static,
     ) -> Handle {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let animate = Arc::new(AtomicBool::new(false));
+        let bus = Arc::<sound::Bus>::default();
+        bus.change(sound);
         let queue = match request {
             Request::Sample(..) => &self.samples,
             Request::Local(..) => &self.library,
         };
         let _ = queue.force_send(Job {
+            bus: bus.clone(),
+            analyzer: self.analyzer.clone(),
             #[cfg(test)]
             allow_device: crate::test_audio::allowed(),
             emit: Box::new(emit),
@@ -317,9 +342,26 @@ impl Engine {
             rx,
         });
         Handle {
+            bus,
             tx,
             cancel,
             animate,
+        }
+    }
+}
+
+struct Opened {
+    source: Audio,
+    art: Option<PathBuf>,
+    path: Option<PathBuf>,
+}
+
+impl Opened {
+    fn sample(source: Audio) -> Self {
+        Self {
+            source,
+            art: None,
+            path: None,
         }
     }
 }
@@ -329,8 +371,51 @@ fn local_audio(path: &std::path::Path) -> Result<Audio> {
     Ok(Box::new(decoder::file(file).context(Stage::Decode)?))
 }
 
+struct Playback {
+    sink: AudioPlayer,
+    origin: Duration,
+    tuning: Tuning,
+}
+
+impl Playback {
+    fn new(
+        output: &rodio::MixerDeviceSink,
+        source: Audio,
+        origin: Duration,
+        tuning: Tuning,
+        volume: u8,
+        level: &Arc<AtomicU32>,
+    ) -> Self {
+        let sink = AudioPlayer::connect_new(output.mixer());
+        sink.pause();
+        let player = Self {
+            sink,
+            origin,
+            tuning,
+        };
+        player.volume(volume);
+        player.sink.append(Meter {
+            source,
+            level: level.clone(),
+            squares: 0.,
+            count: 0,
+        });
+        player
+    }
+    fn volume(&self, volume: u8) {
+        self.sink.set_volume(if cfg!(test) {
+            0.
+        } else {
+            f32::from(volume) / 100.
+        });
+    }
+    fn position(&self) -> Duration {
+        self.origin + self.sink.get_pos().mul_f32(self.tuning.rate())
+    }
+}
+
 impl Job {
-    fn open(&self, api: &Api, cache: &Mutex<Samples>) -> Result<(Audio, Option<PathBuf>)> {
+    fn open(&self, api: &Api, cache: &Mutex<Samples>) -> Result<Opened> {
         match &self.request {
             Request::Sample(sid, lookup) => {
                 if let Ok(local) = crate::preview::Resources::local(lookup, *sid, &self.cancel)
@@ -339,12 +424,12 @@ impl Job {
                     && let Ok(decoder) = decoder::file(file)
                     && let Ok(clip) = Clip::new(Box::new(decoder), ms)
                 {
-                    return Ok((Box::new(clip), None));
+                    return Ok(Opened::sample(Box::new(clip)));
                 }
                 ensure!(!self.cancel.load(Ordering::Acquire), "已取消试听");
                 let cached = cache.lock().unwrap().get(*sid);
                 if let Some(data) = cached {
-                    return Ok((decode_sample(data)?, None));
+                    return Ok(Opened::sample(decode_sample(data)?));
                 }
                 let path = crate::download::cache_dir()
                     .join("preview")
@@ -358,7 +443,7 @@ impl Job {
                         && bytes.len() <= MAX_SAMPLE
                         && let Ok(audio) = decode_sample(bytes.into())
                     {
-                        return Ok((audio, None));
+                        return Ok(Opened::sample(audio));
                     }
                 }
                 let data =
@@ -366,13 +451,15 @@ impl Job {
                 let source = decode_sample(data.clone()).context("无法解码试听片段")?;
                 let _ = crate::profile::store(&path, &data);
                 cache.lock().unwrap().insert(*sid, data);
-                Ok((source, None))
+                Ok(Opened::sample(source))
             }
-            Request::Local(root, track, _) => {
+            Request::Local(root, track, _, _) => {
                 let files = track.files(root).context(Stage::Lookup)?;
-                let file = File::open(files.audio).context(Stage::Open)?;
-                let decoder = decoder::file(file).context(Stage::Decode)?;
-                Ok((Box::new(decoder), files.background))
+                Ok(Opened {
+                    source: local_audio(&files.audio)?,
+                    art: files.background,
+                    path: Some(files.audio),
+                })
             }
         }
     }
@@ -382,7 +469,11 @@ impl Job {
         if !self.allow_device && matches!(self.request, Request::Sample(..)) {
             anyhow::bail!(Stage::Output);
         }
-        let (source, art) = self.open(api, cache)?;
+        let Opened {
+            mut source,
+            art,
+            path,
+        } = self.open(api, cache)?;
         if self.cancel.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -390,56 +481,65 @@ impl Job {
         ensure!(self.allow_device, Stage::Output);
         let mut output = DeviceSinkBuilder::open_default_sink().context(Stage::Output)?;
         output.log_on_drop(false);
-        let sink = AudioPlayer::connect_new(output.mixer());
         let level = Arc::new(AtomicU32::new(0));
         let duration = source.total_duration();
-        let set_volume = |value| {
-            sink.set_volume(if cfg!(test) {
-                0.
-            } else {
-                f32::from(value) / 100.
-            })
+        let (mut start, mut tuning) = match &self.request {
+            Request::Local(_, _, at, tune) => (*at, *tune),
+            Request::Sample(..) => (Duration::ZERO, Tuning::default()),
         };
-        set_volume(self.volume);
-        // 恢复时先让输出保持暂停。把进度设好再开始播放，避免听到歌曲的开头。
-        let mut start = match &self.request {
-            Request::Local(_, _, at) => *at,
-            Request::Sample(..) => Duration::ZERO,
-        };
+        let mut volume = self.volume;
         let mut paused = false;
         for control in self.rx.try_iter() {
             match control {
                 Control::Pause(value) => paused = value,
-                Control::Volume(value) => set_volume(value),
+                Control::Volume(value) => volume = value,
                 Control::Seek(to) => start = to,
+                Control::Tune(value) if path.is_some() => tuning = value,
+                Control::Tune(_) => {}
+                Control::Sound(sound) => self.bus.change(sound),
             }
         }
-        sink.pause();
-        sink.append(Meter {
-            source,
-            level: level.clone(),
-            squares: 0.,
-            count: 0,
-        });
-        if !start.is_zero() && sink.try_seek(start).is_err() {
+        // 定位发生在工作线程和变速之前。设备只需打开一次，不让变速后的秒数进入书签。
+        if !start.is_zero() && source.try_seek(start).is_err() {
+            if let Some(path) = &path {
+                source = local_audio(path)?;
+            }
+            start = Duration::ZERO;
             emit(Signal::SeekFailed);
-            emit(Signal::Progress(Duration::ZERO, 0.));
+            emit(Signal::Progress(start, 0.));
         }
+        if let Some(path) = &path {
+            self.analyzer.request(path, &self.bus, &self.cancel);
+        }
+        let prepare = |input, at, tuning: Tuning, opening| {
+            let input = tuning.process(input);
+            if path.is_none() {
+                return input;
+            }
+            let remaining = duration.map(|d| d.saturating_sub(at).div_f32(tuning.rate()));
+            self.bus.process(input, remaining, opening)
+        };
+        let mut playing = Playback::new(
+            &output,
+            prepare(source, start, tuning, true),
+            start,
+            tuning,
+            volume,
+            &level,
+        );
         if self.cancel.load(Ordering::Acquire) || !emit(Signal::Ready(duration, art)) {
             return Ok(());
         }
         if !paused {
-            sink.play();
+            playing.sink.play();
         }
         let mut last = Instant::now();
         while !self.cancel.load(Ordering::Acquire) {
-            if sink.empty() {
+            if playing.sink.empty() {
                 emit(Signal::Finished);
                 break;
             }
-            // 这里控制音频进度和音量数据的上报频率。唱片转动由 GPUI 独立驱动。
-            // recv_timeout 在收到命令时立刻返回，暂停时也能及时响应拖动或继续播放。
-            let interval = if sink.is_paused() {
+            let interval = if paused {
                 Duration::from_secs(1)
             } else if self.animate.load(Ordering::Relaxed) {
                 METER_INTERVAL
@@ -447,27 +547,92 @@ impl Job {
                 Duration::from_millis(80)
             };
             match self.rx.recv_timeout(interval) {
-                Ok(Control::Pause(true)) => sink.pause(),
-                Ok(Control::Pause(false)) => sink.play(),
-                Ok(Control::Volume(value)) => set_volume(value),
-                Ok(Control::Seek(to)) => {
-                    if sink.try_seek(to).is_err() {
-                        emit(Signal::SeekFailed);
+                Ok(first) => {
+                    let mut seek = None;
+                    let mut next = playing.tuning;
+                    for command in std::iter::once(first).chain(self.rx.try_iter()) {
+                        match command {
+                            Control::Pause(value) => paused = value,
+                            Control::Volume(value) => volume = value,
+                            Control::Seek(value) => seek = Some(value),
+                            Control::Tune(value) if path.is_some() => next = value,
+                            Control::Tune(_) => {}
+                            Control::Sound(next) => {
+                                let previous = self.bus.sound();
+                                self.bus.change(next);
+                                if next.normalize
+                                    && !previous.normalize
+                                    && let Some(path) = &path
+                                {
+                                    self.analyzer.request(path, &self.bus, &self.cancel);
+                                }
+                            }
+                        }
                     }
-                    emit(Signal::Progress(sink.get_pos(), 0.));
+                    let retune = next != playing.tuning;
+                    if retune || seek.is_some() {
+                        // 合并连续指令。在新位置重置重采样和重叠窗口，旧段的尾音不会漏到新位置。
+                        playing.sink.pause();
+                        let at = seek.unwrap_or_else(|| playing.position());
+                        if let Some(path) = &path {
+                            let prepared = local_audio(path).and_then(|mut audio| {
+                                if !at.is_zero() {
+                                    audio.try_seek(at)?;
+                                }
+                                Ok(audio)
+                            });
+                            if self.cancel.load(Ordering::Acquire) {
+                                break;
+                            }
+                            match prepared {
+                                Ok(audio) => {
+                                    playing = Playback::new(
+                                        &output,
+                                        prepare(audio, at, next, false),
+                                        at,
+                                        next,
+                                        volume,
+                                        &level,
+                                    );
+                                }
+                                Err(_) if retune => {
+                                    emit(Signal::TuneFailed(playing.tuning));
+                                }
+                                Err(_) => {
+                                    emit(Signal::SeekFailed);
+                                }
+                            }
+                        } else if playing.sink.try_seek(at).is_err() {
+                            emit(Signal::SeekFailed);
+                        } else {
+                            playing.origin = Duration::ZERO;
+                        }
+                        level.store(0, Ordering::Relaxed);
+                        emit(Signal::Progress(playing.position(), 0.));
+                        last = Instant::now();
+                    }
+                    playing.volume(volume);
+                    if paused {
+                        playing.sink.pause();
+                    } else {
+                        playing.sink.play();
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            if !sink.is_paused() && last.elapsed() >= interval {
+            if !paused && last.elapsed() >= interval {
                 let rms = f32::from_bits(level.load(Ordering::Relaxed));
-                if !emit(Signal::Progress(sink.get_pos(), rms)) {
+                if !emit(Signal::Progress(playing.position(), rms)) {
                     break;
                 }
                 last = Instant::now();
             }
         }
-        sink.stop();
+        if !paused && !playing.sink.empty() && path.is_some() {
+            self.bus.retire();
+        }
+        playing.sink.stop();
         Ok(())
     }
 }
@@ -541,8 +706,14 @@ mod tests {
         let mut track = Track::default();
         track.sid = 123;
         let _handle = engine.start(
-            Request::Local(dir.path().to_owned(), track, Duration::ZERO),
+            Request::Local(
+                dir.path().to_owned(),
+                track,
+                Duration::ZERO,
+                Tuning::default(),
+            ),
             0,
+            sound::Sound::default(),
             move |signal| tx.send(signal).is_ok(),
         );
         let Signal::Failed(Stage::Lookup, error) = rx.recv_timeout(Duration::from_secs(5))? else {
@@ -599,8 +770,19 @@ mod tests {
         let play = |n: usize, at: Duration| {
             let tx = tx.clone();
             engine.start(
-                Request::Local(library.root.clone(), library.tracks[n].clone(), at),
+                Request::Local(
+                    library.root.clone(),
+                    library.tracks[n].clone(),
+                    at,
+                    Tuning::default(),
+                ),
                 0,
+                sound::Sound {
+                    normalize: true,
+                    fade: true,
+                    equalizer: true,
+                    bands: sound::PRESETS[1].1,
+                },
                 move |event| tx.send((n as u64, event)).is_ok(),
             )
         };
@@ -617,8 +799,8 @@ mod tests {
                 if let Signal::Failed(_, e) = event {
                     anyhow::bail!(e)
                 }
-                if matches!(event, Signal::SeekFailed) {
-                    anyhow::bail!("seek failed")
+                if matches!(event, Signal::SeekFailed | Signal::TuneFailed(_)) {
+                    anyhow::bail!("seek or tuning failed")
                 }
                 if accept(&event) {
                     return Ok(event);
@@ -633,6 +815,11 @@ mod tests {
             |e| matches!(e,Signal::Progress(position,_) if position.as_millis() > 100),
         )?;
         handle.send(Control::Pause(true));
+        handle.send(Control::Tune(Tuning {
+            percent: 150,
+            semitones: -3,
+            follow: false,
+        }));
         handle.send(Control::Seek(duration / 2));
         let Signal::Progress(pos, _) =
             wait(0, |e| matches!(e,Signal::Progress(p,_) if p.as_secs() > 1))?
@@ -643,8 +830,34 @@ mod tests {
             pos.abs_diff(duration / 2) < Duration::from_secs(1),
             "seek mismatch"
         );
+        let start = Instant::now();
         handle.send(Control::Pause(false));
+        loop {
+            let Signal::Progress(p, _) =
+                wait(0, |e| matches!(e,Signal::Progress(_,level) if *level > 0.))?
+            else {
+                unreachable!()
+            };
+            let elapsed = start.elapsed();
+            if elapsed >= Duration::from_secs(1) {
+                ensure!(
+                    p.saturating_sub(pos).abs_diff(elapsed.mul_f32(1.5))
+                        < Duration::from_millis(260),
+                    "1.5x playback mismatch {elapsed:?}, {p:?} vs {pos:?}"
+                );
+                break;
+            }
+            ensure!(p >= pos, "unexpected backwards jump");
+        }
+        handle.send(Control::Tune(Tuning::default()));
+        handle.send(Control::Sound(sound::Sound::default()));
         wait(0, |e| matches!(e,Signal::Progress(_,level) if *level > 0.))?;
+        handle.send(Control::Sound(sound::Sound {
+            fade: true,
+            ..Default::default()
+        }));
+        wait(0, |e| matches!(e,Signal::Progress(_,level) if *level > 0.))?;
+        handle.switching();
         drop(handle);
         drop(play(1, Duration::ZERO));
         // 真正写入再读取书签。这里用临时路径，不触碰用户配置和游戏数据库。

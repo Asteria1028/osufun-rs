@@ -1,7 +1,7 @@
 use super::*;
 use crate::lyrics::{LyricLine, Sheet, Source};
 
-fn lyric_width_em(text: &str) -> f32 {
+pub(super) fn lyric_width_em(text: &str) -> f32 {
     text.chars()
         .map(|c| if c.is_ascii() { 0.56 } else { 1. })
         .sum()
@@ -62,12 +62,31 @@ impl Studio {
             .unwrap_or_default()
             .min(lines.len() - 1);
         let bilingual = m.words.has_translation && self.library.settings.lyric_translation;
-        let mut step = if height < 410. { 64. } else { 78. };
+        let spacious = m.immersive && height >= 460.;
+        let mut step = if spacious {
+            (height * 0.135).clamp(84., 116.)
+        } else if height < 410. {
+            64.
+        } else {
+            78.
+        };
         if bilingual {
             step += 22.;
         }
+        // 让沉浸页围绕当前行显示奇数个完整行，避免视口边缘只露出半句译文。
+        if m.immersive {
+            let slots = ((height / step).floor() as usize).max(3);
+            let slots = if slots.is_multiple_of(2) {
+                slots - 1
+            } else {
+                slots
+            };
+            step = height / slots as f32;
+        }
         let available = width - 68.;
-        let translation_size = if width < 480. || height < 410. {
+        let translation_size = if spacious {
+            (width / 36.).clamp(16., 22.)
+        } else if width < 480. || height < 410. {
             14.
         } else {
             16.
@@ -120,7 +139,15 @@ impl Studio {
                 0.27
             };
             let desired: f32 = if focused {
-                if width < 480. { 21. } else { 25. }
+                if spacious {
+                    (width / 17.).clamp(28., 42.)
+                } else if width < 480. {
+                    21.
+                } else {
+                    25.
+                }
+            } else if spacious {
+                (width / 28.).clamp(19., 26.)
             } else if width < 480. {
                 16.
             } else {
@@ -173,6 +200,16 @@ impl Studio {
                     .test_support(),
                 );
             }
+            // 只显示当前行在两个时间戳之间的进度，不推测逐字时间。
+            let interval = lines
+                .get(i + 1)
+                .map_or_else(
+                    || m.duration.map_or(time, |d| d.as_millis() as u64),
+                    |(next, _)| *next,
+                )
+                .saturating_sub(time);
+            let progress = (m.lyric_time(cx).saturating_sub(time) as f32 / interval.max(1) as f32)
+                .clamp(0., 1.);
             let content = row()
                 .id(("lyric-line", i))
                 .size_full()
@@ -190,6 +227,25 @@ impl Studio {
                     |bar, v| bar.h(px(23. * v.clamp(0., 1.))),
                 ))
                 .child(phrase)
+                .when(focused && m.immersive && interval > 0, |r| {
+                    r.relative().child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left(px(28.))
+                            .right(px(22.))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(rgba(0xffffff0e))
+                            .child(
+                                div()
+                                    .rounded_full()
+                                    .h_full()
+                                    .w(relative(progress))
+                                    .bg(rgb(ACCENT).opacity(0.76)),
+                            ),
+                    )
+                })
                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus, cx);
@@ -408,7 +464,7 @@ impl Studio {
         body.child(self.scroll_frame("lyric-result-scroll", &words.results, results))
     }
 
-    fn lyric_content(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn lyric_content(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let words = &self.music.words;
         let online = self.library.settings.online_lyrics;
         let enabled = self.music.current.is_some() && self.music.ready;
@@ -420,12 +476,16 @@ impl Studio {
             .gap(px(5.))
             .flex_shrink_0()
             .child(text(source, 12., MUTED))
-            .when(words.local(), |r| {
-                r.child(
-                    tool("clear-local-lyrics", I::X, "移除本次载入的歌词")
-                        .on_click(cx.listener(|s, _, _, cx| s.rematch_lyrics(cx))),
-                )
-            })
+            .when(
+                self.lyric_prefs().is_some_and(|p| p.binding.is_some()) || words.local(),
+                |r| {
+                    r.child(
+                        tool("clear-local-lyrics", I::X, "取消这首歌的歌词关联并重置校时")
+                            .on_click(cx.listener(|s, _, _, cx| s.rematch_lyrics(cx)))
+                            .test_support(),
+                    )
+                },
+            )
             .when(words.has_translation, |r| {
                 r.child(
                     button("toggle-lyric-translation")
@@ -486,10 +546,7 @@ impl Studio {
                     tool(id, icon, tip)
                         .size(px(28.))
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            s.music.words.offset =
-                                (s.music.words.offset + delta).clamp(-30000, 30000);
-                            s.music.words.cursor = None;
-                            cx.notify();
+                            s.adjust_lyrics(Some(delta), cx);
                         }))
                         .test_support()
                 };
@@ -521,10 +578,7 @@ impl Studio {
                                         INK,
                                     ))
                                     .tooltip(|w, cx| Tooltip::new("重置时间偏移").build(w, cx))
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.music.words.offset = 0;
-                                        cx.notify()
-                                    }))
+                                    .on_click(cx.listener(|s, _, _, cx| s.adjust_lyrics(None, cx)))
                                     .test_support(),
                             )
                             .child(adjust("lyric-earlier", I::Plus, "歌词提前 0.5 秒", 500, cx)),
@@ -574,10 +628,10 @@ impl Studio {
         }
         let mode = self.library.settings.lyric_mode();
         let notice = if mode == Source::Auto {
-            "仅在歌词页向网易云、酷狗和 LRCLIB 发送当前曲名、歌手、时长或搜索词。".to_owned()
+            "开启后，显示歌词时会向网易云、酷狗和 LRCLIB 发送曲名、歌手、时长或搜索词。".to_owned()
         } else {
             format!(
-                "仅在歌词页向{}发送当前曲名、歌手、时长或搜索词。",
+                "显示歌词时向{}发送当前曲名、歌手、时长或搜索词。",
                 mode.label()
             )
         };
@@ -601,7 +655,13 @@ impl Studio {
             )
         };
         let mut controls = row().gap(px(10.)).mt(px(12.));
-        if !online {
+        if self.lyric_prefs().is_some_and(|p| p.binding.is_some()) && words.error.is_some() {
+            controls = controls.child(
+                action("forget-missing-lyrics", I::X, "取消关联", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.rematch_lyrics(cx)))
+                    .test_support(),
+            );
+        } else if !online {
             controls = controls.child(
                 action("allow-lyrics", I::Globe, "开启在线歌词", true)
                     .on_click(cx.listener(|s, _, _, cx| s.enable_lyrics(cx)))

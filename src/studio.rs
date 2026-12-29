@@ -24,7 +24,7 @@ mod work;
 pub(crate) use downloads::QueueAction;
 pub(crate) use downloads::QueueScope;
 pub(crate) use images::{Images, SizeClass};
-pub(crate) use music::{Music, MusicPanel, Order};
+pub(crate) use music::{AfterScan, Music, MusicDialog, MusicPanel, Order, Sleep};
 pub(crate) use viewer::movie;
 pub(crate) use viewer::{EventTarget, Playback, PlaybackCommand, PreviewState, ReplayStart};
 
@@ -192,6 +192,7 @@ impl Startup {
     fn prepare(lib: anyhow::Result<Library>, persist: bool) -> Self {
         let readable = lib.is_ok();
         let mut library = lib.unwrap_or_default();
+        library.player.sound.clamp();
         library.catalog.inspect_config();
         let api = Api::with(&library.settings.network).unwrap_or_else(|_| {
             library.settings.network = Default::default();
@@ -347,6 +348,7 @@ impl Studio {
             }
             if s.images.hidden {
                 s.music.animate(false);
+                s.music.effects.clear(cx);
             }
             if s.images.hidden && s.library.settings.trim_hidden {
                 s.preview.release_replay_images(cx);
@@ -358,6 +360,7 @@ impl Studio {
         .detach();
         cx.on_release(|s, cx| {
             s.bulk.stop();
+            s.music.effects.clear(cx);
             s.preview.release_replay_images(cx);
             s.images.clear(cx);
             // 此时不能再依赖定时器。交付尚未写入的修改，再等唯一的写入线程退出。
@@ -383,7 +386,7 @@ impl Studio {
             hub: Hub::new(&library.settings.network, window, cx),
             cleanup: cleanup::Cleanup::new(window, cx),
             practice: practice::Practice::new(window, cx),
-            music: music::Music::new(window, &library.settings, cx),
+            music: music::Music::new(window, &library.settings, library.player.sound, cx),
             search,
             favorite_search,
             queue_search,
