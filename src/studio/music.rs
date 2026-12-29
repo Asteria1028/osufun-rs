@@ -8,6 +8,7 @@ use crate::{
 };
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use std::time::Instant;
+mod queue;
 #[cfg(all(test, feature = "ui-tests"))]
 mod ui_tests;
 mod words;
@@ -21,49 +22,9 @@ pub enum MusicPanel {
     Lyrics,
 }
 
-#[derive(Default)]
-struct Queue {
-    original: Vec<usize>,
-    rows: Vec<usize>,
-    cursor: usize,
-    order: Order,
-}
-
-const MAX_AUTO_FAILURES: usize = 5;
-
-impl Queue {
-    fn begin(&mut self, rows: &[usize], index: usize) {
-        self.original = rows.to_vec();
-        self.reorder(index);
-    }
-    fn reorder(&mut self, index: usize) {
-        self.rows.clone_from(&self.original);
-        self.cursor = self.rows.iter().position(|&i| i == index).unwrap_or(0);
-        if self.order == Order::Shuffle && !self.rows.is_empty() {
-            self.rows.swap(self.cursor, 0);
-            self.cursor = 0;
-            fastrand::shuffle(&mut self.rows[1..]);
-        }
-    }
-    fn step(&mut self, next: bool, auto: bool) -> Option<usize> {
-        let n = self.rows.len();
-        if n == 0 {
-            return None;
-        }
-        if !auto || self.order != Order::One {
-            self.cursor = (self.cursor + if next { 1 } else { n - 1 }) % n;
-        }
-        self.rows.get(self.cursor).copied()
-    }
-
-    fn after_failure(&mut self, failures: usize) -> Option<usize> {
-        // 按当前队列顺序跳过坏歌，不重新洗牌。最多尝试一轮，避免全坏时循环。
-        if failures >= self.rows.len().min(MAX_AUTO_FAILURES) || self.order == Order::One {
-            return None;
-        }
-        self.step(true, false)
-    }
-}
+#[cfg(test)]
+use queue::MAX_AUTO_FAILURES;
+use queue::Queue;
 
 /// 用上一次音频进度和经过的时间推算动画位置，让唱片在两次上报之间也能连续旋转。
 /// 进度条、跳转和歌词仍以播放进度为准，动画的平滑修正不会改变音乐本身。

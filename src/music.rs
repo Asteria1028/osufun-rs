@@ -2,6 +2,8 @@
 //! 通过 [`Signal`] 接收进度和播放结果。谱面预览有独立的播放器，见 [`crate::preview::Player`]。
 pub(crate) mod decoder;
 pub(crate) mod effects;
+pub(crate) mod explore;
+pub(crate) mod library;
 pub(crate) mod sound;
 pub(crate) mod stretch;
 mod tuning;

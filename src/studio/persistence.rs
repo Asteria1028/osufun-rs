@@ -96,7 +96,7 @@ impl Persistence {
         let writer = match &mut self.writer {
             Some(writer) => writer,
             None => self.writer.insert(Writer::start(
-                |lib| lib.save_to(&library_path()),
+                Library::writer(library_path()),
                 events.clone(),
             )?),
         };
@@ -198,7 +198,7 @@ mod tests {
         let out = path.clone();
         let (tx, _) = async_channel::unbounded();
         let mut state = Persistence::new(true);
-        state.writer = Some(Writer::start(move |lib| lib.save_to(&out), tx.clone())?);
+        state.writer = Some(Writer::start(Library::writer(out), tx.clone())?);
         let mut library = Library::default();
         library.enqueue([Set::from_id(42)], false);
         assert!(state.request(true));

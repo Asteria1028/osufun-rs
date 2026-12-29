@@ -162,6 +162,7 @@ pub struct Library {
     pub profile: crate::profile::Preferences,
     pub tapping: crate::tapping::Preferences,
     pub(crate) clips: crate::preview::recording::clips::Clips,
+    pub(crate) player: crate::music::library::PlayerData,
     pub kind: Package,
     pub jobs: Jobs,
     // 队列只持久化 jobs。这个按 (SID, 下标) 排序的辅助索引在加载或清理历史后重建。
@@ -213,6 +214,7 @@ impl Default for Library {
             profile: Default::default(),
             tapping: Default::default(),
             clips: Default::default(),
+            player: Default::default(),
             kind: Package::Full,
             jobs: Jobs::default(),
             job_slots: Default::default(),
@@ -228,11 +230,30 @@ impl Library {
     pub fn load() -> Result<Self> {
         Self::load_from(&library_path())
     }
-    fn load_from(path: &Path) -> Result<Self> {
+    pub(crate) fn load_from(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
         }
         let mut lib: Self = serde_json::from_reader(BufReader::new(File::open(path)?))?;
+        // 队列可丢弃重建。文件损坏或版本不配对时仍要正常打开配置、喜欢和歌单。
+        if let Some(expected) = lib.player.queue_revision {
+            let saved = File::open(path.with_extension("queue.json"))
+                .ok()
+                .and_then(|f| {
+                    serde_json::from_reader::<_, (u64, crate::music::library::SavedQueue)>(
+                        BufReader::new(f),
+                    )
+                    .ok()
+                });
+            if let Some((id, queue)) = saved
+                && id == expected
+            {
+                lib.player.queue = queue;
+                lib.player.loaded_revision = Some(id);
+            } else {
+                lib.player.queue_revision = None;
+            }
+        }
         lib.reindex_jobs();
         if lib.lazer.is_none() {
             lib.lazer = crate::preferences::environment::default_client()
@@ -262,6 +283,7 @@ impl Library {
             profile: self.profile.clone(),
             tapping: self.tapping.clone(),
             clips: self.clips.clone(),
+            player: self.player.clone(),
             kind: self.kind,
             jobs: self.jobs.clone(),
             job_slots: Default::default(),
@@ -272,7 +294,39 @@ impl Library {
             fallback: self.fallback,
         }
     }
+    // 一个保存线程对应一个写入器。万首歌曲的队列只在编辑或改变顺序时落盘，
+    // 每次进度更新只保存小的续播位置。版本号防止异常退出后误用另一份队列。
+    pub(crate) fn writer(path: PathBuf) -> impl FnMut(&Self) -> Result<()> {
+        let queue_path = path.with_extension("queue.json");
+        let mut previous = None;
+        move |library: &Self| {
+            let written = previous.get_or_insert_with(|| {
+                library
+                    .player
+                    .loaded_revision
+                    .filter(|_| queue_path.is_file())
+            });
+            let revision = library.player.queue_revision;
+            if revision != *written
+                && let Some(id) = revision
+            {
+                Self::save_json(&queue_path, &(id, &library.player.queue))?;
+                *written = revision;
+            }
+            Self::save_json(&path, library)?;
+            if revision.is_none() && written.take().is_some() {
+                let _ = fs::remove_file(&queue_path);
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn save_to(&self, path: &Path) -> Result<()> {
+        Self::writer(path.to_path_buf())(self)
+    }
+
+    fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         // 在目标目录内写临时文件，完整序列化并刷新缓冲区后再替换原文件。
@@ -280,7 +334,7 @@ impl Library {
         let mut tmp = NamedTempFile::new_in(dir)?;
         {
             let mut writer = BufWriter::new(&mut tmp);
-            serde_json::to_writer(&mut writer, self)?;
+            serde_json::to_writer(&mut writer, value)?;
             writer.flush()?;
         }
         tmp.persist(path)?;
