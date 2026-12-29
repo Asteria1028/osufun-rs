@@ -161,7 +161,7 @@ impl Studio {
         ));
         for (idx, title, range) in [
             (0, "页面与搜索", 0..NAV_KEYS),
-            (1, "谱面预览", NAV_KEYS..KEY_LABELS.len()),
+            (1, "谱面预览与回放", NAV_KEYS..KEY_LABELS.len()),
             (2, "手速测试", 0..2),
         ] {
             let mut card = block([I::Compass, I::Play, I::Keyboard][idx], title);

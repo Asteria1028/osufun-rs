@@ -28,9 +28,14 @@ fn label(command: Command, view: &Playback) -> &'static str {
 }
 
 impl Studio {
-    pub(in crate::ui) fn keys_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(in crate::ui) fn keys_button(
+        &self,
+        labeled: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         tool("viewer-keys", I::Keyboard, "播放快捷操作  F1")
             .occlude()
+            .when(labeled, |b| b.w(px(98.)).child("快捷操作"))
             .on_click(cx.listener(|s, _, w, cx| s.toggle_player_keys(w, cx)))
             .test_support()
     }

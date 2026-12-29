@@ -250,7 +250,7 @@ impl Studio {
                 .border_color(rgb(LINE))
                 .child(self.player_actions(width, cx).mr(px(14.)))
                 .child(self.player_caption(view))
-                .child(row().mr(px(12.)).child(self.keys_button(cx)));
+                .child(row().mr(px(12.)).child(self.keys_button(true, cx)));
         }
         if !self.preview.is_open() && (self.tab == Tab::Welcome || !self.library.settings.onboarded)
         {
@@ -308,7 +308,9 @@ impl Studio {
                     .gap(px(8.))
                     .mr(px(12.))
                     .when(mini, |r| r.child(self.mini_player(width, cx)))
-                    .when(player.is_some(), |r| r.child(self.keys_button(cx)))
+                    .when(player.is_some(), |r| {
+                        r.child(self.keys_button(width >= 1220., cx))
+                    })
                     .child(self.mode_switch(music_mode, width, cx))
                     .child(
                         tool("open-settings", I::Settings, "设置中心")
