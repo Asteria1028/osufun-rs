@@ -2,7 +2,11 @@
 use super::{Collection, Track};
 use rodio::Source as _;
 use serde::{Deserialize, Serialize};
-use std::{fs::File, path::PathBuf, time::Duration};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bookmark {
@@ -54,18 +58,38 @@ impl Bookmark {
 }
 
 impl Collection {
+    fn bookmark_index(&self, bookmark: &Bookmark) -> Option<usize> {
+        // 先找到用户上次听的那份副本。重新入库后本机键可能变化，再用曲目信息匹配。
+        let mut fallback = None;
+        for (i, track) in self.tracks.iter().enumerate() {
+            if bookmark.matches(track) {
+                if track.set == bookmark.set {
+                    return Some(i);
+                }
+                fallback.get_or_insert(i);
+            }
+        }
+        fallback
+    }
+
     // 仅在扫描线程中读取保存曲目的时长和封面。重新进入播放器时不占用音频设备。
     pub fn resume(&self, bookmark: &Bookmark) -> Option<Resume> {
-        let index = self
-            .tracks
-            .iter()
-            .position(|track| bookmark.matches(track))?;
-        let files = self.tracks[index].files(&self.root).ok()?;
+        let index = self.bookmark_index(bookmark)?;
+        let mut resume = self.tracks[index].cue(&self.root, index)?;
+        resume.position = bookmark.position(resume.duration);
+        Some(resume)
+    }
+}
+
+impl Track {
+    /// 在后台读取待播曲目的时长和封面，不创建音频输出设备。
+    pub(crate) fn cue(&self, root: &Path, index: usize) -> Option<Resume> {
+        let files = self.files(root).ok()?;
         let decoder = crate::music::decoder::file(File::open(files.audio).ok()?).ok()?;
         let duration = decoder.total_duration();
         Some(Resume {
             index,
-            position: bookmark.position(duration),
+            position: Duration::ZERO,
             duration,
             art: files.background,
         })
@@ -75,6 +99,34 @@ impl Collection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn duplicate_online_sets_keep_distinct_keys_and_restore_the_right_copy() {
+        let tracks = |sets: &[i64]| {
+            Collection::new(
+                PathBuf::new(),
+                sets.iter()
+                    .map(|&set| Track {
+                        sid: 21,
+                        set,
+                        audio: "same.mp3".into(),
+                        title: "Same".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            )
+        };
+        let original = tracks(&[2, 7, 3]);
+        let changed = tracks(&[7, 3, 2]);
+        for (i, new) in [2, 0, 1].into_iter().enumerate() {
+            let key = original.key(i);
+            assert_eq!(original.find(key), Some(i));
+            assert_eq!(changed.find(key), Some(new));
+            let mark = original.tracks[i].bookmark(Duration::from_secs(8));
+            assert_eq!(changed.bookmark_index(&mark), Some(new));
+            assert_eq!(tracks(&[99]).bookmark_index(&mark), Some(0));
+        }
+    }
+
     #[test]
     fn bookmarks_reject_other_audio_unrelated_local_sets_and_invalid_times() {
         let mut t = Track {

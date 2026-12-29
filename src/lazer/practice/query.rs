@@ -88,6 +88,7 @@ pub struct Query {
     pub bounds: [Option<f64>; 8],
     pub bucket: Option<super::stats::Bucket>,
     pub focus: Option<i64>,
+    pub song: Option<std::sync::Arc<crate::lazer::music::Charts>>,
     pub similar: Option<(i64, f64, f64, f64, f64, f64)>,
 }
 
@@ -284,6 +285,14 @@ impl Criteria {
     }
 
     fn maps(&mut self, q: &Query) -> Result<()> {
+        if let Some(song) = &q.song {
+            let sql = if q.page == Page::Library {
+                "m.hash IN (SELECT value FROM json_each(?))"
+            } else {
+                "p.hash IN (SELECT value FROM json_each(?))"
+            };
+            self.field(sql, serde_json::to_string(&song.hashes)?);
+        }
         if q.page == Page::Library {
             for (col, pair) in ["m.cs", "m.ar", "m.od", "m.seconds"]
                 .into_iter()
@@ -602,6 +611,36 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_scope_filters_by_chart_and_respects_the_active_account() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut db = super::super::fixture(temp.path())?;
+        let cancel = AtomicBool::new(false);
+        let mut query = Query {
+            actor: "id:42".into(),
+            song: Some(std::sync::Arc::new(crate::lazer::music::Charts {
+                title: "Song".into(),
+                modes: 1,
+                hashes: vec![format!("{:064x}", 2)],
+            })),
+            ..Default::default()
+        };
+        let scores = db.search(&query, &cancel)?;
+        assert_eq!(
+            scores.rows.iter().map(|e| e.score_key).collect::<Vec<_>>(),
+            [2, 4]
+        );
+        query.actor = "id:51".into();
+        assert_eq!(db.search(&query, &cancel)?.total, 0);
+        query.page = Page::Library;
+        let maps = db.search(&query, &cancel)?;
+        assert_eq!(maps.total, 1);
+        assert_eq!(maps.rows[0].map.key, 2);
+        query.reset();
+        assert_eq!(db.search(&query, &cancel)?.total, 400);
+        Ok(())
+    }
 
     #[test]
     fn clip_filter_matches_the_played_chart_and_active_account_only() -> Result<()> {

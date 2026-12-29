@@ -126,6 +126,7 @@ impl Practice {
                     return;
                 }
                 s.practice.filter.focus = None;
+                s.practice.filter.song = None;
                 s.query_practice(true, cx);
             }
             InputEvent::PressEnter { .. } => {
@@ -737,12 +738,35 @@ impl Studio {
         .detach();
     }
 
+    pub(crate) fn practice_song(
+        &mut self,
+        song: crate::lazer::music::Charts,
+        page: Section,
+        win: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        win.focus(&self.focus, cx);
+        self.clear_practice_fields(true, win, cx);
+        let filter = &mut self.practice.filter;
+        filter.page = page;
+        if song.modes & (1 << filter.mode) == 0 {
+            filter.mode = song.modes.trailing_zeros().min(3) as u8;
+        }
+        filter.song = Some(Arc::new(song));
+        self.navigate(Tab::Practice, cx);
+    }
+
     pub fn practice_section(&mut self, section: Section, win: &mut Window, cx: &mut Context<Self>) {
         if self.practice.filter.page == section {
             return;
         }
         self.practice.filter.page = section;
-        self.reset_practice(false, win, cx);
+        let song = self.practice.filter.song.take();
+        self.clear_practice_fields(false, win, cx);
+        if matches!(section, Section::Library | Section::History | Section::Near) {
+            self.practice.filter.song = song;
+        }
+        self.query_practice(false, cx);
     }
 
     pub fn reset_practice(&mut self, clear_search: bool, win: &mut Window, cx: &mut Context<Self>) {

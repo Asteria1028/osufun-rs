@@ -190,6 +190,34 @@ impl Studio {
                 .child(self.practice_statistics(width, height, cx));
         }
         content = content
+            .when_some(p.filter.song.as_ref(), |c, song| {
+                c.child(
+                    row()
+                        .h(px(31.))
+                        .gap(px(8.))
+                        .flex_shrink_0()
+                        .child(icon(I::Music2, 15., MINT))
+                        .child(strong(song.title.clone(), 13., INK).min_w_0().truncate())
+                        .child(
+                            text(format!("{} 个关联难度", song.hashes.len()), 12., MUTED)
+                                .flex_shrink_0(),
+                        )
+                        .child(space())
+                        .child(
+                            button("clear-song-filter")
+                                .px(px(8.))
+                                .h(px(26.))
+                                .bg(rgb(RAISED))
+                                .child(icon(I::X, 13., MUTED))
+                                .child("取消限定")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.practice.filter.song = None;
+                                    s.query_practice(false, cx);
+                                }))
+                                .test_support(),
+                        ),
+                )
+            })
             .child(self.practice_filters(cx))
             .when_some(p.menu, |e, menu| {
                 e.child(self.practice_menu(menu, width, cx))
