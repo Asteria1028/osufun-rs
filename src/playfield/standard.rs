@@ -10,7 +10,7 @@ impl Painter<'_> {
         if let Some(skin) = self.skin {
             skin.begin_objects();
         }
-        let approach = self.mods.approach(chart.ar);
+        let approach = self.mods.approach(chart.ar).trunc();
         let r = self.mods.radius(chart.cs);
         if let Some(rec) = self.recording
             && let Some(skin) = self.skin
@@ -24,20 +24,12 @@ impl Painter<'_> {
         let start = self.ms - extra;
         let window = approach + extra;
         for (index, n) in chart.visible(start, window).rev().take(MAX_VISIBLE) {
-            let left = n.start - self.ms;
-            let fade = ((1. - left / approach) * 3.).clamp(0., 1.);
             let hit = self
                 .recording
                 .and_then(|rec| rec.judgement.first_event(index));
             let hit_ms = hit.map_or(n.start, |event| event.ms);
-            let after = (self.ms - hit_ms).max(0.);
-            let end = if !n.spinner && n.path.is_empty() {
-                hit_ms
-            } else {
-                n.end
-            };
-            let alpha = fade * (1. - (self.ms - end) / 180.).clamp(0., 1.);
-            if alpha <= 0. {
+            let visible = n.visibility(self.mods, approach, self.ms, hit_ms);
+            if visible.fade <= 0. {
                 continue;
             }
             let hex = self
@@ -46,39 +38,36 @@ impl Painter<'_> {
                 .unwrap_or(COLORS[n.combo % COLORS.len()]);
             let pos = n.pos.flip(self.mods);
             if n.spinner {
-                self.spinner(n, hit, hex, alpha);
+                self.spinner(n, hit, hex, visible.fade);
                 continue;
             }
             if self.skin.is_some()
                 && !self.mods.hidden
                 && let Some(prev) = index.checked_sub(1).map(|i| &chart.notes[i])
             {
-                self.follow_points(prev, n, r, fade);
+                self.follow_points(prev, n, r, visible.fade);
             }
             if !n.path.is_empty() {
-                let track_alpha = if self.mods.hidden {
-                    alpha * ((n.end - self.ms) / (n.end - n.start).max(1.)).clamp(0., 1.)
-                } else {
-                    alpha
-                };
-                self.slider(n, index, r, hex, track_alpha);
+                self.slider(n, index, r, hex, visible);
             }
-            let a = if self.mods.hidden {
-                alpha * ((left / approach - 0.3) * 3.3).clamp(0., 1.)
-            } else {
-                fade * (1. - after / 135.).clamp(0., 1.)
-            };
+            let a = visible.head;
             if a <= 0. {
                 continue;
             }
-            let age = (approach - left).max(0.);
-            if left > 0. && !self.mods.hidden && self.ms < hit_ms {
-                let size = r * (1. + 3. * left / approach);
-                if !self.sprite("approachcircle", pos, age, size / 64., tint(hex, a)) {
-                    self.ring(pos, size, 2., hex, a);
+            let age = visible.age;
+            if visible.ring > 0. {
+                let size = r * visible.scale;
+                if !self.sprite(
+                    "approachcircle",
+                    pos,
+                    age,
+                    size / 64.,
+                    tint(hex, visible.ring),
+                ) {
+                    self.ring(pos, size, 2., hex, visible.ring);
                 }
             }
-            let radius = r * (1. + after / 300.);
+            let radius = r * (1. + visible.after / 300.);
             let scale = radius / 64.;
             let piece = if n.path.is_empty() {
                 CirclePart::Hit

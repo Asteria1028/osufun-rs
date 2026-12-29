@@ -530,7 +530,12 @@ fn layout(raw: &[serde_json::Value], map: &mut Beatmap) -> Layout {
         match id {
             "HR" => mods.hard = true,
             "EZ" => mods.easy = true,
-            "HD" => mods.hidden = true,
+            "HD" => {
+                mods.hidden = true;
+                mods.only_fade_approach = params["only_fade_approach_circles"]
+                    .as_bool()
+                    .unwrap_or(false);
+            }
             "WU" | "WD" | "AS" => {}
             "DT" | "NC" => mods.dt = true,
             "HT" | "DC" => mods.ht = true,

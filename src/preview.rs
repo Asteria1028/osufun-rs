@@ -9,6 +9,7 @@ pub mod ratings;
 pub mod recording;
 mod sounds;
 pub mod video;
+pub(crate) mod visibility;
 use crate::api::Difficulty;
 pub(crate) use adjustment::{Adjustments, Parameter};
 use anyhow::{Context, Result, bail, ensure};
@@ -39,6 +40,7 @@ pub struct Mods {
     pub hard: bool,
     pub easy: bool,
     pub hidden: bool,
+    pub(crate) only_fade_approach: bool,
     pub mirror: bool,
     pub dt: bool,
     pub ht: bool,

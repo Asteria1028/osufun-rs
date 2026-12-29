@@ -57,7 +57,15 @@ impl Painter<'_> {
         }
     }
 
-    pub(super) fn slider(&mut self, n: &Note, index: usize, r: f32, hex: u32, a: f32) {
+    pub(super) fn slider(
+        &mut self,
+        n: &Note,
+        index: usize,
+        r: f32,
+        hex: u32,
+        visible: crate::preview::visibility::Visibility,
+    ) {
+        let a = visible.body;
         let cfg = self.skin.map(|s| &s.settings);
         let border = cfg.and_then(|s| s.slider_border).unwrap_or(0xdce6ff);
         let track = cfg.and_then(|s| s.slider_track).unwrap_or_else(|| {
@@ -90,10 +98,12 @@ impl Painter<'_> {
         let target = if reversed { head } else { tail };
         let scale = r / 64.;
         let (base, overlay) = CirclePart::Tail.layers(self.skin);
+        let a = visible.tail;
         if !self.sprite(base, target, age, scale, tint(hex, a)) {
             self.ring(target, r * 0.72, 1.6, hex, a * 0.8);
         }
         self.sprite(overlay, target, age, scale, tint(WHITE, a));
+        let a = visible.fade;
         if span < n.spans - 1 {
             let edge = if reversed {
                 1
@@ -110,6 +120,7 @@ impl Painter<'_> {
                 self.label(target, "↩".into(), r, a);
             }
         }
+        let a = visible.body;
         if let Some(rec) = self.recording {
             // 只遍历当前往返区间中尚未经过的 tick，避免随回放进度扫描历史事件。
             let events = &rec.judgement.events;
@@ -132,11 +143,7 @@ impl Painter<'_> {
             return;
         }
         // Hidden 令滑条轨迹逐渐消失。滑条球和跟随圈仍由跟踪状态控制。
-        let a = if self.mods.hidden && self.recording.is_some() {
-            1.
-        } else {
-            a
-        };
+        let a = visible.fade;
         let ball = n.at(self.ms).flip(self.mods);
         let following = self
             .recording

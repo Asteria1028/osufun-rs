@@ -10,7 +10,7 @@ impl Draw<'_> {
     pub(super) fn objects(&mut self) {
         let input = self.scene;
         let chart = input.chart;
-        let approach = input.mods.approach(chart.ar);
+        let approach = input.mods.approach(chart.ar).trunc();
         let r = self.radius;
         let mut sliders = 0;
         let mut spinners = 0;
@@ -23,21 +23,13 @@ impl Draw<'_> {
             if self.commands == 0 || self.left == 0 {
                 break;
             }
-            let left = n.start - self.ms;
-            let fade = ((1. - left / approach) * 3.).clamp(0., 1.);
             let hit = input
                 .track
                 .judgements
                 .first_event(index)
                 .map_or(n.start, |e| e.ms);
-            let after = (self.ms - hit).max(0.);
-            let end = if n.spinner || !n.path.is_empty() {
-                n.end
-            } else {
-                hit
-            };
-            let alpha = fade * (1. - (self.ms - end) / 180.).clamp(0., 1.);
-            if alpha <= 0. {
+            let visible = n.visibility(input.mods, approach, self.ms, hit);
+            if visible.fade <= 0. {
                 continue;
             }
             let hex = self
@@ -47,33 +39,35 @@ impl Draw<'_> {
             let pos = n.pos.flip(input.mods);
             if n.spinner {
                 if spinners < 3 {
-                    self.spinner(n, pos, hex, alpha);
+                    self.spinner(n, pos, hex, visible.fade);
                     spinners += 1;
                 }
                 continue;
             }
             let slider = !n.path.is_empty();
             if slider && sliders < 16 {
-                self.slider(index, n, hex, alpha);
+                self.slider(index, n, hex, visible);
                 sliders += 1;
             }
-            let a = if input.mods.hidden {
-                alpha * ((left / approach - 0.3) * 3.3).clamp(0., 1.)
-            } else {
-                fade * (1. - after / 135.).clamp(0., 1.)
-            };
+            let a = visible.head;
             if a <= 0. {
                 continue;
             }
-            let age = (approach - left).max(0.);
+            let age = visible.age;
             let ink = Ink::new(hex, a);
-            if left > 0. && !input.mods.hidden && self.ms < hit {
-                let extent = r * (1. + 3. * left / approach);
-                if !self.sprite("approachcircle", pos, age, extent / 64., ink) {
-                    self.circle(pos, extent, 2., hex, a);
+            if visible.ring > 0. {
+                let extent = r * visible.scale;
+                if !self.sprite(
+                    "approachcircle",
+                    pos,
+                    age,
+                    extent / 64.,
+                    Ink::new(hex, visible.ring),
+                ) {
+                    self.circle(pos, extent, 2., hex, visible.ring);
                 }
             }
-            let radius = r * (1. + after / 300.);
+            let radius = r * (1. + visible.after / 300.);
             let scale = radius / 64.;
             let piece = if slider {
                 CirclePart::Head
@@ -107,7 +101,14 @@ impl Draw<'_> {
         }
     }
 
-    fn slider(&mut self, index: usize, n: &Note, hex: u32, alpha: f32) {
+    fn slider(
+        &mut self,
+        index: usize,
+        n: &Note,
+        hex: u32,
+        visible: crate::preview::visibility::Visibility,
+    ) {
+        let alpha = visible.fade;
         let scene = self.scene;
         let mods = scene.mods;
         let cfg = self.skin.map(|s| &s.settings);
@@ -121,11 +122,7 @@ impl Draw<'_> {
         });
         let r = self.radius;
         let view = self.view;
-        let opacity = if mods.hidden {
-            alpha * ((n.end - self.ms) / (n.end - n.start).max(1.)).clamp(0., 1.)
-        } else {
-            alpha
-        };
+        let opacity = visible.body;
         if opacity > 0.
             && self.left > 0
             && self.slider_pixels > 0
@@ -166,16 +163,17 @@ impl Draw<'_> {
         .flip(mods);
         let scale = r / 64.;
         let (base, cover) = CirclePart::Tail.layers(self.skin);
-        if !self.sprite(base, end, age, scale, Ink::new(hex, opacity)) {
-            self.circle(end, r * 0.72, 1.7, hex, opacity * 0.85);
+        let tail = visible.tail;
+        if !self.sprite(base, end, age, scale, Ink::new(hex, tail)) {
+            self.circle(end, r * 0.72, 1.7, hex, tail * 0.85);
         }
-        self.sprite(cover, end, age, scale, Ink::new(WHITE, opacity));
+        self.sprite(cover, end, age, scale, Ink::new(WHITE, tail));
         if span < n.spans - 1 && n.path.len() > 1 {
             let edge = if reverse { 1 } else { n.path.len() - 2 };
             let p = n.path[edge].flip(mods);
             let angle = (p.1 - end.1).atan2(p.0 - end.0);
             let pulse = 1. + 0.07 * (self.ms * 0.019).cos();
-            let ink = Ink::new(WHITE, opacity).rotate(angle);
+            let ink = Ink::new(WHITE, alpha).rotate(angle);
             if !self.sprite("reversearrow", end, age, scale * pulse, ink) {
                 self.glyph(
                     b'<',
