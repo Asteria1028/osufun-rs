@@ -4,6 +4,73 @@ use crate::music::{Signal, Stage};
 use gpui_kit::{AppContext, TestAppContext, base::Root, point, px, size, test::TestWindowExt};
 
 #[gpui_kit::test]
+fn missing_library_and_filtered_playback_have_a_way_back(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = None;
+    let handle = cx.open_window(size(px(888.), px(558.)), |w, cx| {
+        let content = cx.new(|cx| crate::ui_tests::offline_page(Tab::Music, false, w, cx));
+        app = Some(content.clone());
+        Root::new(content, w, cx)
+    });
+    let app = app.unwrap();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let open = w.find("music-library-path").bounds();
+        let rescan = w.find("music-library-scan").bounds();
+        assert!(open.right() < rescan.left() && rescan.right() < px(888.));
+        app.update(cx, |s, cx| {
+            let tracks = (1..=24)
+                .map(|sid| {
+                    let mut track = Track::default();
+                    track.sid = sid;
+                    track.search = format!("track {sid}");
+                    track.title = track.search.clone();
+                    track
+                })
+                .collect();
+            s.music.collection = Some(Collection::new(temp.path().to_path_buf(), tracks));
+            s.filter_music(cx);
+            s.music.restore(music::Resume {
+                index: 20,
+                position: Duration::from_secs(50),
+                duration: Some(Duration::from_secs(180)),
+                art: None,
+            });
+            cx.notify();
+        });
+        w.render_frame(cx);
+        w.press("ctrl-k", cx);
+        w.input("nowhere", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("music-clear-filters").visible());
+        w.click("music-locate", cx);
+        w.render_frame(cx);
+        let music = &app.read(cx).music;
+        assert!(music.panel == MusicPanel::Queue);
+        assert_eq!(music.search.read(cx).value().as_ref(), "nowhere");
+        assert!(music.rows.is_empty());
+        assert_eq!(music.queued()[music.queue.cursor], 20);
+        w.click("library-tab", cx);
+        w.click("music-favorites", cx);
+        w.click("music-clear-filters", cx);
+        w.render_frame(cx);
+        let music = &app.read(cx).music;
+        assert_eq!(music.rows.len(), 24);
+        assert!(music.search.read(cx).value().is_empty() && !music.favorites_only);
+        assert!(music.paused && music.current == Some(20));
+        assert_eq!(music.position, Duration::from_secs(50));
+        assert_eq!(music.queued().len(), 24);
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn automatic_skip_respects_queue_bookmark_and_user_actions(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     // 即使手动注入了加载结果，播放器仍会启动真实工作线程并异步报告空目录。

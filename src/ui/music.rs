@@ -387,14 +387,44 @@ impl Studio {
         if m.scanning {
             return loading("正在读取本机音乐…").flex_1();
         }
-        if let Some(err) = &m.error {
-            return empty(I::HardDrive, "无法读取 osu!lazer 曲库", err)
-                .flex_1()
-                .child(
-                    action("music-setup", I::Settings, "检查曲库位置", false)
+        if m.tracks().is_empty() {
+            let issue = m.error.as_ref();
+            let (title, hint) = if issue.is_some() {
+                ("无法读取 osu!lazer 曲库", "检查曲库位置，或重新扫描。")
+            } else {
+                ("本机曲库暂无歌曲", "在 osu!lazer 中导入谱面后重新扫描。")
+            };
+            return empty(I::Library, title, hint).flex_1().child(
+                row()
+                    .gap(px(8.))
+                    .child(
+                        action(
+                            "music-library-path",
+                            I::FolderOpen,
+                            "曲库设置",
+                            issue.is_some(),
+                        )
                         .on_click(cx.listener(|s, _, _, cx| s.settings_page(Section::Lazer, cx)))
                         .test_support(),
-                );
+                    )
+                    .child(
+                        action(
+                            "music-library-scan",
+                            I::RefreshCw,
+                            "重新扫描",
+                            issue.is_none(),
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if !s.music.scanning {
+                                s.scan_music(cx);
+                            }
+                        }))
+                        .test_support(),
+                    )
+                    .when_some(issue, |r, reason| {
+                        r.child(info_tip("music-error", reason.clone()))
+                    }),
+            );
         }
         let (count, list) = if queued {
             (m.queued().len(), &m.queue_list)
@@ -414,14 +444,21 @@ impl Studio {
             );
         }
         if count == 0 {
-            let hint = if m.tracks().is_empty() {
-                "在 osu!lazer 中导入谱面后刷新曲库。"
+            let (title, hint) = if !m.search.read(cx).value().trim().is_empty() {
+                ("没有匹配的歌曲", "试试其他曲名、歌手或谱面集 ID。")
             } else if m.popular.is_some() {
-                "常玩记录中没有与本机曲库及筛选条件匹配的歌曲，点击常玩可返回。"
+                ("暂无匹配的常玩歌曲", "常玩歌单仅显示已在本机曲库中的歌曲。")
             } else {
-                "尝试其他关键词，或关闭收藏筛选。"
+                (
+                    "收藏中暂无本机歌曲",
+                    "在「发现谱面」收藏歌曲并导入 osu!lazer 后即可播放。",
+                )
             };
-            return empty(I::Music2, "没有找到歌曲", hint).flex_1();
+            return empty(I::Music2, title, hint).flex_1().child(
+                action("music-clear-filters", I::ListMusic, "查看全部歌曲", false)
+                    .on_click(cx.listener(|s, _, w, cx| s.show_music_library(w, cx)))
+                    .test_support(),
+            );
         }
         // 由虚拟列表已测量的行高计算居中位置。只消费一次定位请求，后续帧和中断交给滚动容器。
         let destination = m.center_row.take().map(|i| {
@@ -525,11 +562,9 @@ impl Studio {
             tabs = tabs.child(
                 tool("music-locate", I::LocateFixed, "定位正在播放的歌曲")
                     .when(m.current.is_none(), |b| b.opacity(0.48))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        if s.music.current.is_some() && !s.music.locate() {
-                            s.message("当前歌曲不在筛选结果中", cx);
-                        }
-                        cx.notify();
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        w.focus(&s.focus, cx);
+                        s.locate_song(cx);
                     }))
                     .test_support(),
             );

@@ -7,7 +7,7 @@ use crate::{
     music::{Control, Engine, Handle, Request, Signal},
 };
 use gpui_kit::component::slider::{SliderEvent, SliderState};
-use std::{collections::HashSet, time::Instant};
+use std::time::Instant;
 #[cfg(all(test, feature = "ui-tests"))]
 mod ui_tests;
 mod words;
@@ -508,6 +508,32 @@ impl Studio {
         }
     }
 
+    pub(crate) fn locate_song(&mut self, cx: &mut Context<Self>) {
+        if self.music.current.is_none() {
+            return;
+        }
+        if self.music.locate() {
+            cx.notify();
+        } else if self.music.panel == MusicPanel::Library && !self.music.queued().is_empty() {
+            // 搜索结果可能排除了正在播放的曲目。保留筛选，切到有该曲目的原始播放队列。
+            self.music_panel(MusicPanel::Queue, cx);
+        } else {
+            self.message("当前歌曲不在列表中", cx);
+        }
+    }
+
+    pub(crate) fn show_music_library(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.music.favorites_only = false;
+        self.music.popular = None;
+        self.music.popular_pending = false;
+        self.music.popular_epoch += 1;
+        self.music
+            .search
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        w.focus(&self.focus, cx);
+        self.filter_music(cx);
+    }
+
     pub fn play_queued(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(&index) = self.music.queued().get(row) {
             self.music.queue.cursor = row;
@@ -565,13 +591,8 @@ impl Studio {
     pub fn filter_music(&mut self, cx: &mut Context<Self>) {
         let filter = self.music.search.read(cx).value().to_lowercase();
         let words: Vec<_> = filter.split_whitespace().collect();
-        let favorites = self.music.favorites_only.then(|| {
-            self.library
-                .favorites
-                .iter()
-                .map(|m| m.sid)
-                .collect::<HashSet<_>>()
-        });
+        // 与谱面卡片共用已维护的收藏索引，避免每次输入都重新构造集合。
+        let favorites = self.music.favorites_only.then_some(&self.favorite_ids);
         // Keep both sort orders in the background-built index. A search only
         // filters them, without sorting the entire library on each keystroke.
         let music = &mut self.music;
@@ -866,7 +887,8 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, HashSet, Instant, Order, Queue, VisualClock};
+    use super::{Duration, Instant, Order, Queue, VisualClock};
+    use std::collections::HashSet;
 
     #[test]
     fn visual_clock_interpolates_filters_jitter_and_relocks_after_seeks() {
