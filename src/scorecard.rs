@@ -8,7 +8,7 @@ pub use art::Cache;
 mod tests;
 
 use crate::{performance::Analysis, profile::Play};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use image::{
     ExtendedColorType, ImageEncoder,
     codecs::png::{CompressionType, FilterType, PngEncoder},
@@ -130,13 +130,14 @@ pub fn preview(card: &Card<'_>, full_size: bool) -> Result<Rendered> {
     if !has_background {
         pixels.fill(Color::from_rgba8(16, 17, 23, 255));
     }
-    let options = art::options();
-    ensure!(
-        options.fontdb.faces().next().is_some(),
-        "未找到可用的系统字体"
-    );
+    let options = usvg::Options::default();
+    let resolvers = art::resolvers().context("未找到可用的系统字体")?;
     {
-        let shade = usvg::Tree::from_str(&layout::atmosphere(card, has_background), &options)?;
+        let shade = usvg::Tree::from_str(
+            &layout::atmosphere(card, has_background),
+            &options,
+            &resolvers,
+        )?;
         let mut overlay = Pixmap::new(WIDTH / 4, HEIGHT / 4).context("无法创建渐变底图")?;
         resvg::render(&shade, Transform::identity(), &mut overlay.as_mut());
         let paint = PixmapPaint {
@@ -152,7 +153,7 @@ pub fn preview(card: &Card<'_>, full_size: bool) -> Result<Rendered> {
             None,
         );
     }
-    let tree = usvg::Tree::from_str(&svg, &options).context("无法绘制成绩卡文字")?;
+    let tree = usvg::Tree::from_str(&svg, &options, &resolvers).context("无法绘制成绩卡文字")?;
     resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
     drop(tree);
     art::avatar(

@@ -5,7 +5,7 @@ use resvg::{
     tiny_skia::Pixmap,
     usvg::{
         self,
-        fontdb::{Database, Family, ID, Query, Weight},
+        fontdb::{Database, Family, Query},
     },
 };
 use std::{
@@ -20,82 +20,86 @@ const MIB: u64 = 1024 * 1024;
 pub(super) const AVATAR: (u32, u32, u32) = (1492, 78, 34);
 
 struct Fonts {
-    db: Arc<Database>,
-    regular: Option<ID>,
-    bold: Option<ID>,
+    system: usvg::FontdbResolver,
+    regular: OnceLock<Option<usvg::FontKey>>,
+    bold: OnceLock<Option<usvg::FontKey>>,
 }
 
-pub(crate) fn options() -> usvg::Options<'static> {
-    // 缓存字体索引。地图背景、玩家头像、文字轮廓只在本次导出期间持有。
-    static FONTS: OnceLock<Fonts> = OnceLock::new();
-    let fonts = FONTS.get_or_init(|| {
-        let mut db = Database::new();
-        db.load_system_fonts();
-        let preferred = [
-            "Microsoft YaHei UI",
-            "Microsoft YaHei",
-            "Noto Sans CJK SC",
-            "Source Han Sans CN",
-            "Noto Sans SC",
-            "WenQuanYi Micro Hei",
-            "PingFang SC",
-            "Yu Gothic UI",
-            "Noto Sans CJK JP",
-            "Segoe UI",
-            "Inter",
-            "Noto Sans",
-            "DejaVu Sans",
-            "Liberation Sans",
-        ];
-        let name = preferred
-            .into_iter()
-            .find(|n| {
-                db.query(&Query {
-                    families: &[Family::Name(n)],
-                    ..Query::default()
-                })
-                .is_some()
-            })
-            .map(str::to_owned)
-            .or_else(|| {
-                db.faces()
-                    .find_map(|f| f.families.first().map(|v| v.0.clone()))
-            });
-        if let Some(name) = name {
-            db.set_sans_serif_family(name);
-        }
-        // 所有模板只使用这两种字重，预先解析字体，避免每个字段都扫描一次字体表。
-        let query = |weight| {
-            db.query(&Query {
-                families: &[Family::SansSerif],
-                weight: Weight(weight),
-                ..Query::default()
-            })
+impl usvg::FontResolver for Fonts {
+    fn select_font(&self, font: &usvg::Font) -> Option<usvg::FontKey> {
+        // 成绩卡和回放文字只用 sans-serif 的两种字重，避免逐字段遍历字体库。
+        let slot = if font.weight() >= 600 {
+            &self.bold
+        } else {
+            &self.regular
         };
-        Fonts {
-            regular: query(500),
-            bold: query(700),
-            db: Arc::new(db),
-        }
-    });
-    usvg::Options {
-        fontdb: fonts.db.clone(),
-        font_resolver: usvg::FontResolver {
-            select_font: Box::new(move |font, _| {
-                if font.weight() >= 600 {
-                    fonts.bold
-                } else {
-                    fonts.regular
-                }
-            }),
-            ..Default::default()
-        },
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..Default::default()
+        *slot.get_or_init(|| self.system.select_font(font))
     }
+
+    fn select_fallback(
+        &self,
+        c: char,
+        font: &usvg::Font,
+        used: &[usvg::FontKey],
+    ) -> Option<usvg::FontKey> {
+        self.system.select_fallback(c, font, used)
+    }
+    fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+        self.system.load(key)
+    }
+}
+
+pub(crate) fn resolvers() -> Option<usvg::Resolvers<'static>> {
+    static FONTS: OnceLock<Option<Fonts>> = OnceLock::new();
+    let fonts = FONTS
+        .get_or_init(|| {
+            let mut db = Database::new();
+            db.load_system_fonts();
+            let preferred = [
+                "Microsoft YaHei UI",
+                "Microsoft YaHei",
+                "Noto Sans CJK SC",
+                "Source Han Sans CN",
+                "Noto Sans SC",
+                "WenQuanYi Micro Hei",
+                "PingFang SC",
+                "Yu Gothic UI",
+                "Noto Sans CJK JP",
+                "Segoe UI",
+                "Inter",
+                "Noto Sans",
+                "DejaVu Sans",
+                "Liberation Sans",
+            ];
+            let name = preferred
+                .into_iter()
+                .find(|n| {
+                    db.query(&Query {
+                        families: &[Family::Name(n)],
+                        ..Query::default()
+                    })
+                    .is_some()
+                })
+                .map(str::to_owned)
+                .or_else(|| {
+                    db.faces()
+                        .find_map(|f| f.families.first().map(|v| v.0.clone()))
+                });
+            db.set_sans_serif_family(name?);
+            Some(Fonts {
+                system: usvg::FontdbResolver::new(move || db),
+                regular: OnceLock::new(),
+                bold: OnceLock::new(),
+            })
+        })
+        .as_ref()?;
+    Some(usvg::Resolvers {
+        font: fonts,
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+    })
 }
 
 // 缓存只随这一份成绩卡编辑会话存活。最多一张裁好的背景和一张头像，合计约 5.52 MiB。

@@ -145,7 +145,8 @@ fn svg(w: u32, h: u32, body: &str) -> Result<Pixmap> {
     let text = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="sans-serif" font-weight="700">{body}</svg>"#
     );
-    let tree = usvg::Tree::from_str(&text, &crate::scorecard::art::options())?;
+    let resolvers = crate::scorecard::art::resolvers().context("未找到可用的系统字体")?;
+    let tree = usvg::Tree::from_str(&text, &usvg::Options::default(), &resolvers)?;
     let mut out = Pixmap::new(w, h).context("无法绘制文字")?;
     resvg::render(&tree, Transform::identity(), &mut out.as_mut());
     Ok(out)

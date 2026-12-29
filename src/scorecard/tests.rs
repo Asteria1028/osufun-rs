@@ -98,7 +98,7 @@ fn texts_are_bounded_escaped_and_do_not_open_paths() -> Result<()> {
         assert!(svg.len() < 32_768);
         assert!(!svg.contains("<image") && !svg.contains('\0'));
         assert!(!svg.contains("file:///") || svg.contains("&lt;"));
-        usvg::Tree::from_str(&svg, &opts)?;
+        usvg::Tree::from_str(&svg, &opts, &usvg::Resolvers::default())?;
     }
     Ok(())
 }
@@ -129,11 +129,10 @@ fn every_layout_and_palette_preserves_content_and_identity_controls() -> Result<
 
 #[test]
 fn privacy_skips_the_player_and_avatar_and_writes_an_opaque_png() -> Result<()> {
-    let fonts = art::options().fontdb;
-    assert!(std::sync::Arc::ptr_eq(&fonts, &art::options().fontdb));
-    if fonts.faces().next().is_none() {
+    let Some(resolvers) = art::resolvers() else {
         return Ok(());
-    }
+    };
+    assert!(std::ptr::eq(resolvers.font, art::resolvers().unwrap().font));
     let (plays, a) = example();
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("avatar.png");
