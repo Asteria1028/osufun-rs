@@ -1,5 +1,8 @@
 use super::*;
-use crate::{lazer::cleanup::Filter, studio::Confirm};
+use crate::{
+    lazer::cleanup::{Filter, Protection},
+    studio::Confirm,
+};
 use gpui_kit::component::switch::Switch;
 use std::ops::Range;
 
@@ -108,6 +111,20 @@ fn protect(
                     cx.notify();
                 })),
         )
+}
+
+fn kept_by(rules: Protection) -> String {
+    let mut labels = Vec::with_capacity(3);
+    for (name, count) in [
+        ("本机成绩", rules.scored),
+        ("lazer 合集", rules.collected),
+        ("osu!fun 收藏", rules.favorite),
+    ] {
+        if count > 0 {
+            labels.push(format!("{name} {count} 套"));
+        }
+    }
+    labels.join("  ·  ")
 }
 
 impl Studio {
@@ -308,7 +325,11 @@ impl Studio {
                 )
             })
             .child(rule())
-            .child(caption(I::ShieldCheck, "自动保留"))
+            .child(
+                caption(I::ShieldCheck, "自动保留")
+                    .id("protection-title")
+                    .test_support(),
+            )
             .child(
                 col()
                     .gap(px(4.))
@@ -664,12 +685,32 @@ impl Studio {
                     .mx(px(20.))
                     .mb(px(13.))
                     .flex_shrink_0()
-                    .child(strong(format!("匹配 {} 套", c.rows.len()), 14., ACCENT))
-                    .child(text(
-                        format!("已保护 {} 套  ·  跳过 {} 套", c.protected, ignored),
-                        12.,
-                        MUTED,
-                    ))
+                    .child(strong(format!("可选 {} 套", c.rows.len()), 14., ACCENT))
+                    .when(c.protected.total > 0, |r| {
+                        let reasons = kept_by(c.protected);
+                        r.child(
+                            button("protected-sets")
+                                .h(px(24.))
+                                .px(px(6.))
+                                .gap(px(4.))
+                                .bg(rgb(CARD))
+                                .child(icon(I::ShieldCheck, 13., MINT))
+                                .child(text(format!("保留 {} 套", c.protected.total), 12., MINT))
+                                .tooltip(move |w, cx| {
+                                    Tooltip::new(format!("{reasons}\n点击查看自动保留规则"))
+                                        .build(w, cx)
+                                })
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    w.focus(&s.focus, cx);
+                                    s.cleanup.form.scroll_to_bottom();
+                                    cx.notify();
+                                }))
+                                .test_support(),
+                        )
+                    })
+                    .when(ignored > 0, |r| {
+                        r.child(text(format!("跳过 {ignored} 套"), 12., MUTED))
+                    })
                     .child(space())
                     .child(text(
                         if c.filter.size > 0 {
@@ -727,14 +768,56 @@ impl Studio {
             );
         } else if let Err(e) = c.filter.limit() {
             list = list.child(empty(I::SlidersHorizontal, "调整筛选条件", &e.to_string()).flex_1());
+        } else if c.rows.is_empty() && c.protected.total > 0 {
+            let overlap = c.protected.scored + c.protected.collected + c.protected.favorite
+                > c.protected.total;
+            list = list.child(
+                empty(
+                    I::ShieldCheck,
+                    &format!("符合条件的 {} 套谱面均已保留", c.protected.total),
+                    &kept_by(c.protected),
+                )
+                .flex_1()
+                .when(overlap, |el| {
+                    el.child(text("同一套谱面可能符合多项保留规则。", 12., FAINT))
+                })
+                .child(
+                    action("view-protection", I::ShieldCheck, "查看保留规则", false)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            w.focus(&s.focus, cx);
+                            s.cleanup.form.scroll_to_bottom();
+                            cx.notify();
+                        }))
+                        .test_support(),
+                ),
+            );
         } else if c.rows.is_empty() {
             list = list.child(
                 empty(
                     I::ShieldCheck,
                     "没有匹配的谱面集",
-                    "试试修改星级阈值，或放宽其他筛选条件。",
+                    if c.filter.query.is_empty() {
+                        "每个难度都需要满足星级条件。试试调整右侧筛选。"
+                    } else {
+                        "清空关键词后会保留右侧的筛选条件。"
+                    },
                 )
-                .flex_1(),
+                .flex_1()
+                .when(!c.filter.query.is_empty(), |el| {
+                    el.child(
+                        action("cleanup-clear-search", I::X, "清空搜索", false)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.cleanup
+                                    .search
+                                    .update(cx, |input, cx| input.set_value("", w, cx));
+                                s.cleanup.filter.query.clear();
+                                s.cleanup.refilter();
+                                w.focus(&s.focus, cx);
+                                cx.notify();
+                            }))
+                            .test_support(),
+                    )
+                }),
             );
         } else {
             let wide = width - pane >= 710.;

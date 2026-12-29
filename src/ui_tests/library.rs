@@ -117,6 +117,57 @@ fn queue_filters_follow_real_job_numbers_and_keep_global_actions_separate(cx: &m
 }
 
 #[gpui_kit::test]
+fn cleanup_explains_automatic_protection_and_clears_only_the_query(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
+        let content = cx.new(|cx| {
+            let mut s = offline_page(Tab::Cleanup, false, w, cx);
+            s.cleanup.snapshot = Some(std::sync::Arc::new(crate::lazer::cleanup::fixture()));
+            s.cleanup.filter.mode = Some(0);
+            s.cleanup.refilter();
+            s
+        });
+        view = Some(content.clone());
+        Root::new(content, w, cx)
+    });
+    let view = view.unwrap();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.press("ctrl-k", cx);
+        w.input("example 8", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(view.read(cx).cleanup.protected.scored, 1);
+        assert!(view.read(cx).cleanup.rows.is_empty());
+        w.click("view-protection", cx);
+        w.render_frame(cx);
+        w.render_frame(cx);
+        assert!(w.find("protection-title").visible());
+        assert!(view.read(cx).cleanup.filter.keep_scores);
+        w.click("delete-maps", cx);
+        assert!(view.read(cx).hub.confirmed.is_none());
+        w.press("ctrl-k", cx);
+        w.input("zzz", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("cleanup-clear-search", cx);
+        w.render_frame(cx);
+        let state = &view.read(cx).cleanup;
+        assert!(state.filter.query.is_empty());
+        assert_eq!(state.filter.mode, Some(0));
+        assert_eq!(state.rows, vec![0, 9]);
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn cleanup_preview_selection_and_cancel(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let tmp = tempfile::tempdir().unwrap();

@@ -91,6 +91,15 @@ impl Default for Filter {
 
 pub const SIZE_MIB: [u64; 5] = [0, 5, 10, 20, 50];
 
+/// 只统计通过当前筛选的谱面。一套可以同时命中多种保留规则，总数只加一次。
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Protection {
+    pub total: usize,
+    pub scored: usize,
+    pub collected: usize,
+    pub favorite: usize,
+}
+
 impl Filter {
     pub fn standard_count(&self) -> usize {
         usize::from(self.mode.is_some())
@@ -218,10 +227,12 @@ impl Filter {
         status && played && short && self.extra_matches(entry, now)
     }
 
-    pub fn protected(&self, entry: &Entry, favorites: &HashSet<u32>) -> bool {
-        (self.keep_scores && entry.scored)
-            || (self.keep_collections && entry.collected)
-            || (self.keep_favorites && favorites.contains(&entry.sid))
+    fn protection(&self, entry: &Entry, favorites: &HashSet<u32>) -> [bool; 3] {
+        [
+            self.keep_scores && entry.scored,
+            self.keep_collections && entry.collected,
+            self.keep_favorites && favorites.contains(&entry.sid),
+        ]
     }
 
     pub fn candidates(
@@ -229,14 +240,18 @@ impl Filter {
         scan: &Snapshot,
         favorites: &HashSet<u32>,
         now: i64,
-    ) -> Result<(Vec<usize>, usize)> {
+    ) -> Result<(Vec<usize>, Protection)> {
         let limit = self.limit()?;
-        let mut skipped = 0;
+        let mut skipped = Protection::default();
         let mut rows = Vec::new();
         for (index, entry) in scan.entries.iter().enumerate() {
             if self.matches(entry, limit, now) {
-                if self.protected(entry, favorites) {
-                    skipped += 1;
+                let [scored, collected, favorite] = self.protection(entry, favorites);
+                if scored || collected || favorite {
+                    skipped.total += 1;
+                    skipped.scored += usize::from(scored);
+                    skipped.collected += usize::from(collected);
+                    skipped.favorite += usize::from(favorite);
                 } else {
                     rows.push(index);
                 }
@@ -269,7 +284,8 @@ impl Plan {
         for &i in &self.selected {
             let e = self.scan.entries.get(i).context("列表已更新，请重新选择")?;
             ensure!(
-                self.filter.matches(e, limit, now) && !self.filter.protected(e, &self.favorites),
+                self.filter.matches(e, limit, now)
+                    && !self.filter.protection(e, &self.favorites).contains(&true),
                 "筛选条件或保护状态已改变，请重新确认"
             );
         }
@@ -342,7 +358,28 @@ mod tests {
         let sets = fixture();
         let favorites = HashSet::from([10]);
         let mut f = Filter::default();
-        assert_eq!(f.candidates(&sets, &favorites, 0).unwrap(), (vec![0, 1], 3));
+        assert_eq!(
+            f.candidates(&sets, &favorites, 0).unwrap(),
+            (
+                vec![0, 1],
+                Protection {
+                    total: 3,
+                    scored: 1,
+                    collected: 1,
+                    favorite: 1
+                }
+            )
+        );
+        let (_, overlap) = f.candidates(&sets, &HashSet::from([8, 9, 10]), 0).unwrap();
+        assert_eq!(
+            overlap,
+            Protection {
+                total: 3,
+                scored: 1,
+                collected: 1,
+                favorite: 3
+            }
+        );
         for invalid in ["", "0", "-4", "NaN", "inf", "5.0a"] {
             f.threshold = invalid.into();
             assert!(f.limit().is_err());

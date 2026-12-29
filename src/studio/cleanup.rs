@@ -13,7 +13,7 @@ pub struct Cleanup {
     pub rows: Vec<usize>,
     pub favorites: HashSet<u32>,
     pub selected: HashSet<usize>,
-    pub protected: usize,
+    pub protected: cleanup::Protection,
     pub list: UniformListScrollHandle,
     pub form: ScrollHandle,
     pub advanced: bool,
@@ -54,7 +54,7 @@ impl Cleanup {
             rows: vec![],
             favorites: HashSet::new(),
             selected: HashSet::new(),
-            protected: 0,
+            protected: Default::default(),
             list: UniformListScrollHandle::new(),
             form: ScrollHandle::new(),
             advanced: false,
@@ -76,7 +76,7 @@ impl Cleanup {
         self.selected = HashSet::new();
         self.favorites = HashSet::new();
         self.rows = Vec::new();
-        self.protected = 0;
+        self.protected = Default::default();
         self.list = UniformListScrollHandle::new();
         self.error = None;
     }

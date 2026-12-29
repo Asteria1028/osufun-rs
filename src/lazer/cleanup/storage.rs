@@ -544,7 +544,7 @@ mod tests {
             scan1.total,
             scan1.entries.len(),
             rows.len(),
-            skipped
+            skipped.total
         );
         assert!(rows.len() >= 3);
         let selected: HashSet<_> = rows.iter().copied().take(3).collect();
