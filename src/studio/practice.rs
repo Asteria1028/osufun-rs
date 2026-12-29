@@ -842,6 +842,10 @@ impl Studio {
     }
 
     pub fn fill_missing_batch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.bulk.scan.is_some() {
+            self.message("正在按日期扫描，结束后可将缺图填入 ID 列表", cx);
+            return;
+        }
         let sids = std::mem::take(&mut self.practice.missing);
         if sids.is_empty() {
             return;
@@ -858,10 +862,12 @@ impl Studio {
                 .join("\n"),
         );
         self.batch.update(cx, |b, cx| b.set_value(text, w, cx));
-        w.focus(&self.focus, cx);
+        self.bulk.manual = true;
+        self.settings_scroll = ScrollHandle::new();
+        self.reset_queue_filter(w, cx);
         self.navigate(Tab::Downloads, cx);
         self.message(
-            format!("已将 {} 套缺图添加到输入框，请检查后开始下载", sids.len()),
+            format!("已填入 {} 套缺图，请核对后加入队列", sids.len()),
             cx,
         );
     }

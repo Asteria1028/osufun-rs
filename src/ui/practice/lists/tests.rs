@@ -115,6 +115,24 @@ fn practice_lists_choose_a_target_before_writing_and_confirm_favorites(cx: &mut 
         assert_eq!(l.active().unwrap().missing, 1);
         assert!(l.entry(2).unwrap().set_only && l.entry(3).unwrap().set_only);
         assert!(w.find("practice-list-missing").visible());
+        w.click("practice-list-missing", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(view.read(cx).practice.missing, [999]);
+        view.read(cx)
+            .batch
+            .clone()
+            .update(cx, |input, cx| input.set_value("222", w, cx));
+        w.click("practice-confirm-missing", cx);
+        w.render_frame(cx);
+        let s = view.read(cx);
+        assert!(s.tab == Tab::Downloads && s.bulk.manual);
+        assert!(w.find("batch-add").visible());
+        assert_eq!(s.batch.read(cx).value().as_ref(), "222\n999");
+        assert!(s.library.jobs.is_empty());
         w.remove_window();
     })
     .unwrap();

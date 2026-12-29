@@ -156,10 +156,11 @@ impl Studio {
                                 action(
                                     "practice-confirm-missing",
                                     I::Download,
-                                    "填入下载队列",
+                                    "填入 ID 列表",
                                     true,
                                 )
-                                .on_click(cx.listener(|s, _, w, cx| s.fill_missing_batch(w, cx))),
+                                .on_click(cx.listener(|s, _, w, cx| s.fill_missing_batch(w, cx)))
+                                .test_support(),
                             )
                             .child(
                                 button("practice-dismiss-missing")
