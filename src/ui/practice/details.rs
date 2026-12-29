@@ -85,7 +85,7 @@ impl Studio {
         if e.score_key > 0 {
             body = self.score_breakdown(body, e, short, cx);
         }
-        body = self.map_actions(body, e, short, cx);
+        body = self.map_fields(body, e, short);
         let handle = &self.practice.details;
         let scroll = self.scroll_frame(
             "practice-detail-scroll",
@@ -107,6 +107,8 @@ impl Studio {
             .overflow_hidden()
             .child(self.practice_banner(e, short))
             .child(scroll.flex_1().min_h_0())
+            // 筛选表单、对照成绩和 PP 收益都会改变可用高度，只让数据区滚动。
+            .when(e.map.key > 0, |p| p.child(self.map_actions(e, short, cx)))
             .when(e.replay && e.map.key > 0, |p| {
                 p.child(self.replay_actions(e, width, cx))
             })
@@ -353,9 +355,8 @@ impl Studio {
         body
     }
 
-    fn map_actions(&self, mut body: Div, e: &Entry, short: bool, cx: &mut Context<Self>) -> Div {
+    fn map_fields(&self, mut body: Div, e: &Entry, short: bool) -> Div {
         let m = &e.map;
-        let action_height = px(if short { 30. } else { 34. });
         if m.key != 0 {
             let mut attributes = row().gap(px(4.));
             for (name, value) in [("CS", m.cs), ("AR", m.ar), ("OD", m.od), ("HP", m.hp)] {
@@ -381,86 +382,92 @@ impl Studio {
         } else {
             body = body.child(text("本机缺少这场游玩的原版谱面。", 12., GOLD));
         }
-        if m.key > 0 {
-            let key = m.key;
-            let actions =
-                row()
-                    .gap(px(6.))
-                    .child(
-                        button("practice-add-list")
-                            .h(action_height)
-                            .flex_1()
-                            .gap(px(4.))
-                            .bg(rgb(CARD))
-                            .child(icon(I::ListPlus, 15., ACCENT))
-                            .child(text("加入清单", 12., INK))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                s.add_to_practice_list(vec![key], w, cx)
-                            }))
-                            .test_support(),
-                    )
-                    .child(
-                        button("practice-similar")
-                            .h(action_height)
-                            .flex_1()
-                            .gap(px(4.))
-                            .bg(rgb(CARD))
-                            .child(icon(I::Layers, 15., BLUE))
-                            .child(text("相似谱面", 12., INK))
-                            .on_click(cx.listener(|s, _, w, cx| s.practice_similar(w, cx)))
-                            .test_support(),
-                    );
-            if e.mode == 0 {
-                let skills = button("practice-skills")
-                    .h(action_height)
-                    .gap(px(4.))
-                    .bg(rgb(SOFT))
-                    .child(icon(I::ChartSpline, 15., ACCENT))
-                    .child(strong(
-                        if short {
-                            "分析推荐"
-                        } else {
-                            "谱面分析与推荐"
-                        },
-                        12.,
-                        ACCENT,
-                    ))
-                    .tooltip(|w, cx| {
-                        Tooltip::new("分析谱面中的跳跃和连打，推荐相近的练习谱面").build(w, cx)
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| s.analyze_practice(key, cx)))
-                    .test_support();
-                body = if short {
-                    body.child(actions.child(skills.flex_1()))
-                } else {
-                    body.child(actions).child(skills)
-                };
-            } else {
-                body = body.child(actions);
-            }
-            if e.score_key == 0 {
-                body = body
-                    .child(
-                        row()
-                            .child(stat("游玩次数", e.attempts.to_string(), MINT))
-                            .child(stat(
-                                "最高得分",
-                                if e.attempts == 0 {
-                                    "—".into()
-                                } else {
-                                    number(e.points)
-                                },
-                                INK,
-                            )),
-                    )
-                    .when(!e.date.is_empty(), |b| {
-                        b.child(text(format!("最近游玩  {}", e.date), 12., MUTED))
-                    });
-            }
+        if m.key > 0 && e.score_key == 0 {
+            body = body
+                .child(
+                    row()
+                        .child(stat("游玩次数", e.attempts.to_string(), MINT))
+                        .child(stat(
+                            "最高得分",
+                            if e.attempts == 0 {
+                                "—".into()
+                            } else {
+                                number(e.points)
+                            },
+                            INK,
+                        )),
+                )
+                .when(!e.date.is_empty(), |b| {
+                    b.child(text(format!("最近游玩  {}", e.date), 12., MUTED))
+                });
         }
         body
     }
 
+    fn map_actions(&self, e: &Entry, short: bool, cx: &mut Context<Self>) -> Div {
+        let action_height = px(if short { 30. } else { 34. });
+        let body = col()
+            .gap(px(8.))
+            .px(px(10.))
+            .pt(px(6.))
+            .pb(px(if e.replay { 0. } else { 10. }))
+            .flex_shrink_0();
+        let key = e.map.key;
+        let actions = row()
+            .gap(px(6.))
+            .child(
+                button("practice-add-list")
+                    .h(action_height)
+                    .flex_1()
+                    .gap(px(4.))
+                    .bg(rgb(CARD))
+                    .child(icon(I::ListPlus, 15., ACCENT))
+                    .child(text("加入清单", 12., INK))
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.add_to_practice_list(vec![key], w, cx)),
+                    )
+                    .test_support(),
+            )
+            .child(
+                button("practice-similar")
+                    .h(action_height)
+                    .flex_1()
+                    .gap(px(4.))
+                    .bg(rgb(CARD))
+                    .child(icon(I::Layers, 15., BLUE))
+                    .child(text("相似谱面", 12., INK))
+                    .on_click(cx.listener(|s, _, w, cx| s.practice_similar(w, cx)))
+                    .test_support(),
+            );
+        if e.mode == 0 {
+            let skills = button("practice-skills")
+                .h(action_height)
+                .gap(px(4.))
+                .bg(rgb(SOFT))
+                .child(icon(I::ChartSpline, 15., ACCENT))
+                .child(strong(
+                    if short {
+                        "分析推荐"
+                    } else {
+                        "谱面分析与推荐"
+                    },
+                    12.,
+                    ACCENT,
+                ))
+                .tooltip(|w, cx| {
+                    Tooltip::new("分析谱面中的跳跃和连打，推荐相近的练习谱面").build(w, cx)
+                })
+                .on_click(cx.listener(move |s, _, _, cx| s.analyze_practice(key, cx)))
+                .test_support();
+            if short {
+                body.child(actions.child(skills.flex_1()))
+            } else {
+                body.child(actions).child(skills)
+            }
+        } else {
+            body.child(actions)
+        }
+    }
     fn replay_actions(&self, e: &Entry, width: f32, cx: &mut Context<Self>) -> Div {
         let saved = e
             .clip_key

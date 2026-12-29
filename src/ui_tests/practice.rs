@@ -84,7 +84,7 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
                 );
             }
             let skills = w.find("practice-skills").bounds();
-            assert!(skills.bottom() <= w.find("practice-detail").bounds().bottom());
+            assert!(skills.top() >= w.find("practice-detail").bounds().bottom());
             assert!(skills.bottom() < w.find("practice-replay").bounds().top());
             w.click(("practice-item", 1usize), cx);
             assert_eq!(
@@ -128,7 +128,8 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
                 assert!(
                     b.left() >= detail.left()
                         && b.right() <= detail.right()
-                        && b.bottom() <= detail.bottom()
+                        && b.top() >= detail.bottom()
+                        && b.bottom() < w.find("practice-replay").bounds().top()
                         && b.size.width >= px(72.),
                     "{id} {width}×{height} {b:?} {detail:?}"
                 );
@@ -170,6 +171,17 @@ fn practice_history_filters_and_close_release_the_database(cx: &mut TestAppConte
             assert!(last.right() <= px(width), "{last:?}");
             w.click(("practice-choice", Menu::Range as usize), cx);
             assert!(w.find("practice-apply").visible());
+            w.render_frame(cx);
+            let details = w.find("practice-detail").bounds();
+            for id in ["practice-add-list", "practice-similar", "practice-skills"] {
+                let action = w.find(id).bounds();
+                assert!(
+                    action.top() >= details.bottom()
+                        && action.bottom() < px(height)
+                        && action.size.height >= px(29.),
+                    "{id} {action:?}, {details:?}"
+                );
+            }
             w.click("practice-apply", cx);
             w.click(("practice-page", Page::Growth as usize), cx);
         })
