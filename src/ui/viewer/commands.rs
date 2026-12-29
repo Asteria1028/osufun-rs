@@ -1,5 +1,6 @@
 //! 仅在打开面板时构造键帽。键盘和鼠标均调用同一组播放器命令。
 use super::*;
+use crate::preferences::PlaybackDisplay;
 use crate::studio::{EventTarget, PlaybackCommand as Command};
 
 fn label(command: Command, view: &Playback) -> &'static str {
@@ -84,8 +85,10 @@ impl Studio {
                         .test_support()
                 }))
         };
+        let display = view.frames.settings;
+        let tint = if display.monitor { MINT } else { MUTED };
         let content = panel()
-            .w(px(if replay { 550. } else { 336. }))
+            .w(px(if replay { 550. } else { 396. }))
             .p(px(19.))
             .gap(px(16.))
             .shadow_lg()
@@ -111,6 +114,59 @@ impl Studio {
                     .gap(px(18.))
                     .child(group("播放与画面", &Command::BASIC))
                     .when(replay, |r| r.child(group("定位与循环", &Command::REPLAY))),
+            )
+            .child(rule())
+            .child(
+                col()
+                    .gap(px(8.))
+                    .child(
+                        row()
+                            .child(strong("帧率上限", 13., INK))
+                            .child(space())
+                            .child(
+                                button("viewer-fps-toggle")
+                                    .h(px(28.))
+                                    .px(px(9.))
+                                    .bg(rgb(CARD))
+                                    .child(icon(I::Gauge, 15., tint))
+                                    .child(strong("性能监视器 · F2", 12., tint))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        cx.stop_propagation();
+                                        s.change_playback_display(|p| p.monitor = !p.monitor, cx);
+                                    }))
+                                    .test_support(),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .rounded(px(9.))
+                            .bg(rgb(BG))
+                            .p(px(3.))
+                            .gap(px(2.))
+                            .children(PlaybackDisplay::LABELS.iter().enumerate().map(
+                                |(i, &name)| {
+                                    let active = display.index() == i;
+                                    button(("viewer-limit", i))
+                                        .h(px(30.))
+                                        .flex_1()
+                                        .min_w(px(if i == 0 { 72. } else { 34. }))
+                                        .child(motion::selection(active, SOFT))
+                                        .child(strong(
+                                            name,
+                                            12.,
+                                            if active { ACCENT } else { MUTED },
+                                        ))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            cx.stop_propagation();
+                                            s.change_playback_display(
+                                                |p| p.limit = PlaybackDisplay::RATES[i],
+                                                cx,
+                                            );
+                                        }))
+                                        .test_support()
+                                },
+                            )),
+                    ),
             )
             .id("viewer-command-panel")
             .occlude()

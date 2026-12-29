@@ -134,6 +134,25 @@ impl Default for ReplayOptions {
     }
 }
 
+/// 预览和回放共享实时显示偏好，独立于导出帧率和回放速度。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PlaybackDisplay {
+    pub monitor: bool,
+    pub limit: u16,
+}
+
+impl PlaybackDisplay {
+    pub const RATES: [u16; 7] = [0, 60, 120, 144, 160, 240, 320];
+    pub const LABELS: [&'static str; 7] = ["跟随屏幕", "60", "120", "144", "160", "240", "320"];
+    pub fn index(self) -> usize {
+        Self::RATES
+            .iter()
+            .position(|v| *v == self.limit)
+            .unwrap_or(0)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -144,6 +163,7 @@ pub struct Preferences {
     pub animations: bool,
     pub scroll: Scrolling,
     pub replay: ReplayOptions,
+    pub playback_display: PlaybackDisplay,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) movie_layout: Option<Box<crate::preview::export::layout::Layout>>,
     pub network: crate::network::Settings,
@@ -186,6 +206,7 @@ impl Default for Preferences {
             animations: true,
             scroll: Scrolling::default(),
             replay: Default::default(),
+            playback_display: Default::default(),
             movie_layout: None,
             network: Default::default(),
             tray: false,
@@ -237,6 +258,7 @@ impl Preferences {
         }
     }
     pub fn validate(&mut self) {
+        self.playback_display.limit = PlaybackDisplay::RATES[self.playback_display.index()];
         self.scroll.validate();
         self.network.validate();
         self.sample_volume = self.sample_volume.min(100);

@@ -622,7 +622,7 @@ impl Player {
         }
     }
 
-    pub(super) fn playback_rate(&self) -> f32 {
+    pub(crate) fn playback_rate(&self) -> f32 {
         self.replay.as_ref().map_or_else(
             || self.mods.speed(),
             |r| r.data.rate_at(self.position()) * self.watch_rate,
@@ -634,6 +634,7 @@ impl Player {
             return;
         }
         self.tick();
+        self.clock_epoch = self.clock_epoch.wrapping_add(1);
         self.watch_rate = speed;
         self.sync_audio(None);
     }

@@ -35,6 +35,9 @@ impl Playback {
         } else {
             self.input_stage(t, ms, short, activity, cx)
         };
+        let info = info.relative().when(self.frames.settings.monitor, |e| {
+            e.child(self.frame_monitor())
+        });
         if self.expanded() {
             return self.wide_replay(info, t, ms, cx);
         }

@@ -2,6 +2,7 @@ use super::*;
 mod adjustment;
 mod commands;
 mod layout;
+mod monitor;
 mod replay;
 mod timeline;
 use crate::studio::{Playback, PreviewState};
@@ -23,10 +24,8 @@ impl Render for Playback {
         let p = &mut self.player;
         if window.is_visible() {
             p.tick();
-            if p.playing {
-                window.request_animation_frame();
-            }
         }
+        self.frames.render(p, window, cx);
         if p.replay.is_some() {
             return self.replay_view(window, cx);
         }
@@ -115,6 +114,9 @@ impl Render for Playback {
                             }),
                     ),
             )
+            .when(self.frames.settings.monitor, |e| {
+                e.child(self.frame_monitor())
+            })
             .on_click(cx.listener(|s, _, w, cx| {
                 w.focus(&s.focus, cx);
                 s.player.toggle_play();

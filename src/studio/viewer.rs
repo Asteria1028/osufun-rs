@@ -3,6 +3,7 @@
 
 mod clips;
 mod command;
+mod frames;
 pub(crate) use command::{EventTarget, PlaybackCommand};
 pub(crate) mod comparison;
 pub(crate) mod movie;
@@ -41,6 +42,7 @@ enum ViewerLayout {
 /// 只弱引用父窗口，以免形成 Studio → Playback → Studio 的所有权环。
 pub(crate) struct Playback {
     pub player: Player,
+    pub(crate) frames: frames::FrameClock,
     /// 只属于当前播放会话。切换布局时保留复盘筛选、对照录像与 A/B 区间。
     layout: ViewerLayout,
     pub(crate) review: review::Review,
@@ -314,6 +316,7 @@ impl Studio {
         let focus = self.focus.clone();
         self.preview.state = PreviewState::Ready(cx.new(|_| Playback {
             player,
+            frames: frames::FrameClock::new(self.library.settings.playback_display),
             layout: ViewerLayout::Normal,
             clips,
             review: review::Review::default(),

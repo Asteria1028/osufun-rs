@@ -645,6 +645,8 @@ pub struct Player {
     // 只在查询画面时收窄为 f32。高刷新率下每帧把数毫秒加到长谱的
     // 大时间戳会持续积累误差，连续快进再回退也可能偏离原帧。
     time_ms: f64,
+    /// 跳转、循环和手动变速都会中断可比较的连续计时区间。
+    pub(crate) clock_epoch: u64,
     last: Instant,
     audio: Option<Audio>,
     // 暂停打开的回放只保留素材。第一次真正播放才申请设备、建立解码线程。
@@ -678,6 +680,7 @@ impl Player {
             resume_on_show: hidden,
             dance: false,
             time_ms,
+            clock_epoch: 0,
             last: Instant::now(),
             audio: None,
             audio_pending,
@@ -780,6 +783,7 @@ impl Player {
             return;
         }
         self.time_ms = ms.clamp(0., f64::from(self.media.chart.duration));
+        self.clock_epoch = self.clock_epoch.wrapping_add(1);
         if let (Some(a), Some(b)) = (self.loop_start, self.loop_end)
             && !(a..=b).contains(&self.position())
         {
@@ -812,6 +816,10 @@ impl Player {
             return;
         }
         let changed_speed = self.mods.speed() != mods.speed();
+        if changed_speed {
+            self.tick();
+            self.clock_epoch = self.clock_epoch.wrapping_add(1);
+        }
         self.mods = mods;
         if changed_speed {
             self.sync_audio(None);

@@ -1,5 +1,6 @@
 //! 通用外观、滚动偏好和快捷键。
 use super::*;
+use crate::preferences::PlaybackDisplay;
 
 impl Studio {
     pub(super) fn general_page(&self, cx: &mut Context<Self>) -> Div {
@@ -47,6 +48,32 @@ impl Studio {
                     )),
             )
             .child(self.scroll_settings(cx))
+            .child(
+                block(I::Gauge, "谱面预览与回放")
+                    .child(setting(
+                        "帧率上限",
+                        "播放时按 F1 调整，不影响观看倍速",
+                        choices(
+                            "playback-limit",
+                            &PlaybackDisplay::LABELS,
+                            p.playback_display.index(),
+                            cx,
+                            |s, i, _, _| {
+                                s.library.settings.playback_display.limit =
+                                    PlaybackDisplay::RATES[i]
+                            },
+                        ),
+                    ))
+                    .child(rule())
+                    .child(toggle(
+                        "frame-monitor",
+                        "性能监视器",
+                        "播放时按 F2 查看帧率、帧间隔和谱面速度",
+                        p.playback_display.monitor,
+                        cx,
+                        |s, v, _| s.library.settings.playback_display.monitor = v,
+                    )),
+            )
             .child(
                 block(I::Power, "启动与退出")
                     .child(

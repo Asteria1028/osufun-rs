@@ -177,6 +177,9 @@ impl Playback {
             .when(self.review.active_aim() && !self.options_open, |e| {
                 e.when_some(self.aim_overlay(track, position), |e, layer| e.child(layer))
             })
+            .when(self.frames.settings.monitor, |e| {
+                e.child(self.frame_monitor())
+            })
             .on_click(cx.listener(|s, _, w, cx| {
                 w.focus(&s.focus, cx);
                 s.player.toggle_play();

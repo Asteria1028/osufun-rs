@@ -220,6 +220,12 @@ impl Studio {
             }
             return true;
         }
+        if key == "f2" && !mods.shift {
+            if !ev.is_held {
+                self.change_playback_display(|p| p.monitor = !p.monitor, cx);
+            }
+            return true;
+        }
         if !self.focus.is_focused(w) {
             return false;
         }

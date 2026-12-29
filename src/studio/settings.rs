@@ -606,6 +606,7 @@ impl Studio {
             Section::General => {
                 prefs.animations = true;
                 prefs.scroll = defaults.scroll;
+                prefs.playback_display = defaults.playback_display;
                 prefs.start = 0;
                 prefs.palette = 0;
                 prefs.accent = 0;

@@ -320,17 +320,28 @@ impl Studio {
         .detach();
 
         let mut images = Images::new(&api, &tx);
+        // GPUI 在移屏和刷新率变化后更新平台显示信息。平常渲染无需逐帧枚举显示器。
+        cx.observe_window_display(window, |s, _, cx| {
+            if let Some(view) = s.preview.playback() {
+                view.update(cx, |v, cx| {
+                    v.frames.display_changed();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         images.hidden = !window.is_visible();
         cx.observe_window_visibility(window, |s, visibility, _, cx| {
             s.images.hidden = !visibility.is_visible();
-            if s.preview.is_replay()
-                && let Some(view) = s.preview.playback()
-            {
+            if let Some(view) = s.preview.playback() {
                 view.update(cx, |v, cx| {
-                    v.player.replay_visibility(!s.images.hidden);
-                    v.scrub = None;
-                    v.review.dragging = false;
-                    v.review.hover = None;
+                    v.frames.suspend();
+                    if v.player.replay.is_some() {
+                        v.player.replay_visibility(!s.images.hidden);
+                        v.scrub = None;
+                        v.review.dragging = false;
+                        v.review.hover = None;
+                    }
                     cx.notify();
                 });
             }
