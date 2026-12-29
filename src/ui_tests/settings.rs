@@ -39,8 +39,15 @@ fn settings_and_onboarding(cx: &mut TestAppContext) {
             window.render_frame(cx);
             let directory = window.find("data-path");
             assert!(directory.visible() && directory.bounds().bottom() < px(height));
+            let edit = window.find("edit-path").bounds();
+            let auto = window.find("auto-dir").bounds();
+            assert!(
+                edit.size.width >= px(86.) && edit.right() < auto.left(),
+                "edit={edit:?}, auto={auto:?}"
+            );
             window.click("edit-path", cx);
             window.render_frame(cx);
+            assert!(window.try_find("edit-path").is_none());
             assert!(window.find("cancel-dir").visible());
             window.press("escape", cx);
             window.render_frame(cx);

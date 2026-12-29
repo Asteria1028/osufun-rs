@@ -19,36 +19,39 @@ impl Studio {
                     .gap(px(7.))
                     .child(caption(I::Database, "游戏曲库"))
                     .child(space())
-                    .child(
-                        button("edit-path")
-                            .px(px(7.))
-                            .child(icon(I::Pencil, 13., MUTED))
-                            .child("输入路径")
-                            .size(px(25.))
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                if s.bulk.scan.is_some() {
-                                    return;
-                                }
-                                let initial = s
-                                    .library
-                                    .data_dir
-                                    .as_ref()
-                                    .or(s.bulk.path.as_ref())
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_default();
-                                s.bulk.editing_directory = true;
-                                s.bulk.directory_input.update(cx, |input, cx| {
-                                    input.set_value(initial, w, cx);
-                                    input.focus(w, cx);
-                                });
-                                cx.notify();
-                            }))
-                            .test_support(),
-                    )
+                    .when(!self.bulk.editing_directory, |r| {
+                        r.child(
+                            button("edit-path")
+                                .min_w(px(88.))
+                                .px(px(7.))
+                                .child(icon(I::Pencil, 13., MUTED))
+                                .child("输入路径")
+                                .h(px(28.))
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    if s.bulk.scan.is_some() {
+                                        return;
+                                    }
+                                    let initial = s
+                                        .library
+                                        .data_dir
+                                        .as_ref()
+                                        .or(s.bulk.path.as_ref())
+                                        .map(|p| p.display().to_string())
+                                        .unwrap_or_default();
+                                    s.bulk.editing_directory = true;
+                                    s.bulk.directory_input.update(cx, |input, cx| {
+                                        input.set_value(initial, w, cx);
+                                        input.focus(w, cx);
+                                    });
+                                    cx.notify();
+                                }))
+                                .test_support(),
+                        )
+                    })
                     .child(
                         button("auto-dir")
                             .px(px(7.))
-                            .h(px(24.))
+                            .h(px(28.))
                             .text_color(rgb(if auto { MINT } else { ACCENT }))
                             .child(if auto { "自动检测" } else { "恢复自动" })
                             .on_click(cx.listener(|s, _, _, cx| {
@@ -59,7 +62,8 @@ impl Studio {
                                     s.save(cx);
                                     s.refresh_index(cx);
                                 }
-                            })),
+                            }))
+                            .test_support(),
                     )
                     .child(
                         tool("reindex", I::RefreshCw, "重新读取曲库")
@@ -112,24 +116,30 @@ impl Studio {
                         .test_support(),
                 )
             })
-            .when(
-                self.bulk.count().is_none() || self.bulk.editing_directory,
-                |c| {
-                    c.child(text(
-                        "选择同时包含 client.realm 和 files 的 osu!lazer 数据目录。",
-                        12.,
-                        MUTED,
-                    ))
-                },
-            )
-            .child(text(
-                self.bulk.library_status(),
-                12.,
-                if self.bulk.count().is_some() {
-                    MINT
-                } else {
-                    GOLD
-                },
-            ))
+            .child(if self.bulk.editing_directory {
+                text(
+                    "选择同时包含 client.realm 和 files 的 osu!lazer 数据目录。",
+                    12.,
+                    MUTED,
+                )
+            } else if self.bulk.count().is_some() || self.bulk.indexing() {
+                text(
+                    self.bulk.library_status(),
+                    12.,
+                    if self.bulk.indexing() { MUTED } else { MINT },
+                )
+            } else {
+                row()
+                    .gap(px(6.))
+                    .child(
+                        text(
+                            "无法读取曲库，请确认目录中包含 client.realm 和 files。",
+                            12.,
+                            GOLD,
+                        )
+                        .min_w_0(),
+                    )
+                    .child(info_tip("library-error", self.bulk.library_status()))
+            })
     }
 }
