@@ -150,6 +150,20 @@ impl Playback {
                 Tooltip::new(details).build(w, cx)
             })
             .test_support();
+        // 按键动效跟随录像时间。单独的弹簧动画会在连打时每次垂直同步都要求整局重绘，
+        // 也会在暂停或逐帧查看时继续移动。
+        let depth = |left: bool| {
+            if !motion::enabled() {
+                return 0.;
+            }
+            data.presses()[..sample.press_count()]
+                .iter()
+                .rev()
+                .take(16)
+                .take_while(|p| position - p.ms < 140.)
+                .find(|p| p.left == left)
+                .map_or(0., |p| 2. * (1. - (position - p.ms) / 140.).powi(2))
+        };
         let left = keycap(
             "replay-left-total",
             "左键",
@@ -157,6 +171,7 @@ impl Playback {
             sample.key_counts.0,
             ROSE,
             short,
+            depth(true),
         );
         let right = keycap(
             "replay-right-total",
@@ -165,6 +180,7 @@ impl Playback {
             sample.key_counts.1,
             BLUE,
             short,
+            depth(false),
         );
         let keys = col()
             .gap(px(if short { 5. } else { 9. }))
@@ -232,41 +248,37 @@ fn keycap(
     count: usize,
     tint: u32,
     short: bool,
+    depth: f32,
 ) -> impl IntoElement {
     let c = rgb(tint);
-    motion::spring(
-        label,
-        row()
-            .h(px(if short { 37. } else { 49. }))
-            .min_w_0()
-            .flex_1()
-            .justify_center()
-            .gap(px(6.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(c.opacity(if held { 1. } else { 0.35 }))
-            .bg(c.opacity(if held { 1. } else { 0.08 }))
-            .child(
-                div()
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(rgb(if held { BG } else { tint })),
+    row()
+        .top(px(depth))
+        .h(px(if short { 37. } else { 49. }))
+        .min_w_0()
+        .flex_1()
+        .justify_center()
+        .gap(px(6.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(c.opacity(if held { 1. } else { 0.35 }))
+        .bg(c.opacity(if held { 1. } else { 0.08 }))
+        .child(
+            div()
+                .size(px(6.))
+                .rounded_full()
+                .bg(rgb(if held { BG } else { tint })),
+        )
+        .child(strong(label, 13., if held { BG } else { tint }).flex_shrink_0())
+        .child(
+            strong(
+                count.to_string(),
+                if count > 99_999 { 13. } else { 16. },
+                if held { BG } else { INK },
             )
-            .child(strong(label, 13., if held { BG } else { tint }).flex_shrink_0())
-            .child(
-                strong(
-                    count.to_string(),
-                    if count > 99_999 { 13. } else { 16. },
-                    if held { BG } else { INK },
-                )
-                .id(id)
-                .flex_shrink_0()
-                .test_support(),
-            ),
-        if held { 1. } else { 0. },
-        None,
-        |el, t| el.top(px(2. * t)),
-    )
+            .id(id)
+            .flex_shrink_0()
+            .test_support(),
+        )
 }
 
 const INTERVALS: usize = 32;
