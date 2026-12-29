@@ -166,14 +166,20 @@ impl Studio {
             .test_support()
             .relative()
             .flex_shrink_0()
-            .rounded(px(15.))
             .overflow_hidden()
             .h(px(h))
-            .bg(linear_gradient(
-                118.,
-                linear_color_stop(rgb(SOFT), 0.),
-                linear_color_stop(rgb(0x393351), 1.),
-            ))
+            // Fast 会把圆角裁切应用到所有子层。仅底图使用圆角，避免渐变边缘重复抗锯齿。
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(15.))
+                    .bg(linear_gradient(
+                        118.,
+                        linear_color_stop(rgb(SOFT), 0.),
+                        linear_color_stop(rgb(0x393351), 1.),
+                    )),
+            )
             .map(|el| match image {
                 Some(image) => el.child(fade(
                     ("score-art", sid as usize),
