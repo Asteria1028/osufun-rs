@@ -1,10 +1,13 @@
 //! 在音频线程独立执行原局变速。UI 卡顿时也按原始谱面和实际时间的映射取样。
-//! 观看倍速由外层 Sink 控制，因此不会重复应用 DT/HT 或动态变速。
+//! 观看倍速由外层音频播放器 控制，因此不会重复应用 DT/HT 或动态变速。
 use super::{
     Mix, Sounds,
     stretch::{Pcm, Stereo, Stretch, lerp},
 };
-use crate::{preview::sounds::HZ, replay::Replay};
+use crate::{
+    preview::sounds::{CHANNELS, HZ, SAMPLE_RATE},
+    replay::Replay,
+};
 use rodio::Source;
 use std::{sync::Arc, time::Duration};
 
@@ -124,11 +127,11 @@ impl Source for Original {
     fn current_span_len(&self) -> Option<usize> {
         None
     }
-    fn channels(&self) -> u16 {
-        2
+    fn channels(&self) -> rodio::ChannelCount {
+        CHANNELS
     }
-    fn sample_rate(&self) -> u32 {
-        HZ
+    fn sample_rate(&self) -> rodio::SampleRate {
+        SAMPLE_RATE
     }
     fn total_duration(&self) -> Option<Duration> {
         let duration = self.data.real_time(self.data.last_ms.into()) - self.real_start;

@@ -5,7 +5,7 @@ mod log;
 
 use crate::{api::Api, lazer::music::Track};
 use anyhow::{Context, Result, ensure};
-use rodio::{OutputStreamBuilder, Sink, Source};
+use rodio::{DeviceSinkBuilder, Player as AudioPlayer, Source};
 use std::{
     collections::VecDeque,
     fs::File,
@@ -120,8 +120,9 @@ impl Clip {
         Ok(clip)
     }
     fn samples(&self, d: Duration) -> u64 {
-        (d.as_secs_f64() * f64::from(self.source.sample_rate()) * f64::from(self.source.channels()))
-            as u64
+        (d.as_secs_f64()
+            * f64::from(self.source.sample_rate().get())
+            * f64::from(self.source.channels().get())) as u64
     }
 }
 impl Iterator for Clip {
@@ -140,10 +141,10 @@ impl Source for Clip {
                 .min(self.remaining as usize),
         )
     }
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> rodio::ChannelCount {
         self.source.channels()
     }
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> rodio::SampleRate {
         self.source.sample_rate()
     }
     fn total_duration(&self) -> Option<Duration> {
@@ -375,9 +376,9 @@ impl Job {
         }
         #[cfg(test)]
         ensure!(self.allow_device, Stage::Output);
-        let mut output = OutputStreamBuilder::open_default_stream().context(Stage::Output)?;
+        let mut output = DeviceSinkBuilder::open_default_sink().context(Stage::Output)?;
         output.log_on_drop(false);
-        let sink = Sink::connect_new(output.mixer());
+        let sink = AudioPlayer::connect_new(output.mixer());
         let level = Arc::new(AtomicU32::new(0));
         let duration = source.total_duration();
         let set_volume = |value| {
@@ -486,10 +487,10 @@ impl Source for Meter {
     fn current_span_len(&self) -> Option<usize> {
         self.source.current_span_len()
     }
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> rodio::ChannelCount {
         self.source.channels()
     }
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> rodio::SampleRate {
         self.source.sample_rate()
     }
     fn total_duration(&self) -> Option<Duration> {
@@ -507,8 +508,8 @@ mod tests {
     #[test]
     fn local_clip_stays_within_the_preview_window_when_seeking() {
         let source = rodio::buffer::SamplesBuffer::new(
-            1,
-            1000,
+            rodio::ChannelCount::MIN,
+            rodio::SampleRate::new(1000).unwrap(),
             (0..60000).map(|v| v as f32).collect::<Vec<_>>(),
         );
         let mut clip = Clip::new(Box::new(source), 10000).unwrap();

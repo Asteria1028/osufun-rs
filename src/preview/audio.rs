@@ -12,7 +12,7 @@ use super::{
 };
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
-use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
+use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player as AudioPlayer, Source};
 use std::{
     sync::{
         Arc,
@@ -180,7 +180,11 @@ impl Drop for SourceClock {
     }
 }
 
-fn prepare(stream: &OutputStream, tracks: &Tracks, seek: &Arc<Seek>) -> Result<Option<Sink>> {
+fn prepare(
+    stream: &MixerDeviceSink,
+    tracks: &Tracks,
+    seek: &Arc<Seek>,
+) -> Result<Option<AudioPlayer>> {
     if seek.cancelled.load(Ordering::Relaxed) {
         return Ok(None);
     }
@@ -196,7 +200,7 @@ fn prepare(stream: &OutputStream, tracks: &Tracks, seek: &Arc<Seek>) -> Result<O
             return Ok(None);
         }
         let mix = original::Original::new(replay.clone(), bank.clone(), seek.ms, music);
-        let sink = Sink::connect_new(stream.mixer());
+        let sink = AudioPlayer::connect_new(stream.mixer());
         sink.pause();
         let clock = SourceClock(seek.clone());
         clock.report(offset);
@@ -216,7 +220,7 @@ fn prepare(stream: &OutputStream, tracks: &Tracks, seek: &Arc<Seek>) -> Result<O
             .try_seek(Duration::from_secs_f32(seek.ms / 1000.))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
     }
-    let sink = Sink::connect_new(stream.mixer());
+    let sink = AudioPlayer::connect_new(stream.mixer());
     sink.pause();
     let clock = SourceClock(seek.clone());
     clock.report(source.get_pos());
@@ -230,9 +234,9 @@ fn play(data: Tracks, rx: Receiver<Target>) -> Result<()> {
     if rx.is_closed() {
         return Ok(());
     }
-    let mut stream = OutputStreamBuilder::open_default_stream()?;
+    let mut stream = DeviceSinkBuilder::open_default_sink()?;
     stream.log_on_drop(false);
-    let mut current: Option<(Arc<Seek>, Sink)> = None;
+    let mut current: Option<(Arc<Seek>, AudioPlayer)> = None;
     while let Ok(target) = rx.recv_blocking() {
         if rx.is_closed() {
             break;

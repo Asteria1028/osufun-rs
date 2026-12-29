@@ -201,7 +201,10 @@ mod tests {
 
     fn samples(path: &Path) -> Result<Vec<f32>> {
         let source = crate::music::decoder::file(fs::File::open(path)?)?;
-        assert_eq!((source.channels(), source.sample_rate()), (2, HZ));
+        assert_eq!(
+            (source.channels().get(), source.sample_rate().get()),
+            (2, HZ)
+        );
         Ok(source.collect())
     }
 

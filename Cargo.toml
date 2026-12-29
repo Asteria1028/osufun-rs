@@ -27,7 +27,7 @@ md-5 = "0.11"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls", "form", "query", "gzip", "socks", "system-proxy"] }
 resvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
-rodio = "0.21.1"
+rodio = { version = "0.23", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav", "dither"] }
 rosu-map = "0.2.2"
 rosu-mods = { version = "0.4", features = ["serde"] }
 rosu-pp = { package = "rosu-pp-gemini", version = "=5.0.4" }

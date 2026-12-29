@@ -34,8 +34,8 @@ where
     let Ok(mut source) = open() else {
         return Ok(None);
     };
-    if !(8_000..=192_000).contains(&source.sample_rate())
-        || !(1..=8).contains(&source.channels())
+    if !(8_000..=192_000).contains(&source.sample_rate().get())
+        || !(1..=8).contains(&source.channels().get())
         || source.total_duration().is_some_and(|end| end <= start)
     {
         return Ok(None);
@@ -110,11 +110,11 @@ mod tests {
         fn current_span_len(&self) -> Option<usize> {
             Some(2304)
         }
-        fn channels(&self) -> u16 {
-            2
+        fn channels(&self) -> rodio::ChannelCount {
+            crate::preview::sounds::CHANNELS
         }
-        fn sample_rate(&self) -> u32 {
-            48000
+        fn sample_rate(&self) -> rodio::SampleRate {
+            rodio::SampleRate::new(48_000).unwrap()
         }
         fn total_duration(&self) -> Option<Duration> {
             None

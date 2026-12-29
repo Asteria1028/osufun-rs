@@ -1,6 +1,6 @@
 //! 回放中只对需要固定音高的本机音乐使用波形相似重叠相加（WSOLA）。
 //! 每段的搜索中心都来自谱面时钟，匹配得到的偏移不会传递给下一段或打击音。
-use super::super::sounds::HZ;
+use super::super::sounds::{CHANNELS, HZ, SAMPLE_RATE};
 use rodio::conversions::SampleRateConverter;
 
 pub(super) type Stereo = [f32; 2];
@@ -28,8 +28,15 @@ impl Stretch {
         let input = if pitch == 1. {
             input
         } else {
-            Box::new(SampleRateConverter::new(input, (HZ as f32 * pitch) as u32, HZ, 2).fuse())
-                as Pcm
+            Box::new(
+                SampleRateConverter::new(
+                    input,
+                    rodio::SampleRate::new((HZ as f32 * pitch) as u32).unwrap_or(SAMPLE_RATE),
+                    SAMPLE_RATE,
+                    CHANNELS,
+                )
+                .fuse(),
+            ) as Pcm
         };
         Self {
             input,

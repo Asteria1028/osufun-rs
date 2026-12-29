@@ -25,14 +25,16 @@ use std::{
     time::Duration,
 };
 
-pub(super) const HZ: u32 = 44100;
+pub(super) const SAMPLE_RATE: rodio::SampleRate = rodio::SampleRate::new(44_100).unwrap();
+pub(super) const CHANNELS: rodio::ChannelCount = rodio::ChannelCount::new(2).unwrap();
+pub(super) const HZ: u32 = SAMPLE_RATE.get();
 // 解码器逐包报告 span。固定格式的本机音轨应在所有包之间保留重采样相位，
 // 否则 48 kHz → 44.1 kHz 每包分别舍入会在长曲里逐渐偏离打击音。
 pub(super) fn stereo(source: impl Source<Item = f32>) -> impl Iterator<Item = f32> {
     let channels = source.channels();
     let rate = source.sample_rate();
-    let frames = SampleRateConverter::new(source, rate, HZ, channels);
-    ChannelCountConverter::new(frames, channels, 2).fuse()
+    let frames = SampleRateConverter::new(source, rate, SAMPLE_RATE, channels);
+    ChannelCountConverter::new(frames, channels, CHANNELS).fuse()
 }
 fn mono(source: impl Source<Item = f32>) -> impl Iterator<Item = f32> {
     let mut pcm = stereo(source);
@@ -392,8 +394,8 @@ impl Bank<'_, '_> {
         let pcm = data
             .and_then(|bytes| {
                 let source = crate::music::decoder::bytes(super::AudioData(bytes), None).ok()?;
-                if !(8000..=192000).contains(&source.sample_rate())
-                    || !(1..=8).contains(&source.channels())
+                if !(8000..=192000).contains(&source.sample_rate().get())
+                    || !(1..=8).contains(&source.channels().get())
                 {
                     return None;
                 }
@@ -597,11 +599,11 @@ impl Source for Mix {
     fn current_span_len(&self) -> Option<usize> {
         None
     }
-    fn channels(&self) -> u16 {
-        2
+    fn channels(&self) -> rodio::ChannelCount {
+        CHANNELS
     }
-    fn sample_rate(&self) -> u32 {
-        HZ
+    fn sample_rate(&self) -> rodio::SampleRate {
+        SAMPLE_RATE
     }
     fn total_duration(&self) -> Option<Duration> {
         None
@@ -629,11 +631,11 @@ mod tests {
             fn current_span_len(&self) -> Option<usize> {
                 Some(1152 * 2)
             }
-            fn channels(&self) -> u16 {
-                2
+            fn channels(&self) -> rodio::ChannelCount {
+                CHANNELS
             }
-            fn sample_rate(&self) -> u32 {
-                48000
+            fn sample_rate(&self) -> rodio::SampleRate {
+                rodio::SampleRate::new(48_000).unwrap()
             }
             fn total_duration(&self) -> Option<Duration> {
                 None
