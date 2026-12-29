@@ -2,7 +2,7 @@
 
 osu!fun 是一款面向 osu!lazer 玩家的第三方桌面工具。开打前可以试听、带 Mods 预览谱面，打完后可以用本机成绩复盘 PP。想听歌时，右上角一键切换到音乐模式。
 
-**[下载正式版](https://github.com/Asteria1028/osufun-rs/releases/latest)**　·　[v0.12.2 更新内容](https://github.com/Asteria1028/osufun-rs/blob/main/docs/releases/v0.12.2.md)　·　[玩家指南](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
+**[下载正式版](https://github.com/Asteria1028/osufun-rs/releases/latest)**　·　[v0.13.0 更新内容](https://github.com/Asteria1028/osufun-rs/blob/main/docs/releases/v0.13.0.md)　·　[玩家指南](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
 
 | 平台 | 下载格式 | 运行环境 |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ Linux 版已在 Ubuntu 22.04 和 Debian 12 上验证，支持将谱面自动导�
 | **手速与稳定度** | **同步歌词** |
 | ![双键交替测试的手速和稳定度曲线][tapping] | ![本地 LRC 歌词随播放进度滚动和高亮][lyrics] |
 
-<sub>点击截图可查看原图。界面来自 Windows 和 Linux 实际运行窗口。成绩、回放和按键使用演示数据，歌单使用公开记录，歌词为自写文本。部分功能仅在当前源码中提供。</sub>
+<sub>点击截图可查看原图。界面来自 Windows 和 Linux 实际运行窗口。成绩、回放和按键使用演示数据，歌单使用公开记录，歌词为自写文本。</sub>
 
 osu!fun 使用 Rust 和 GPUI Kit 开发。运行 `cargo run --locked` 可从源码启动，Windows 和 Linux 发行包由 [GitHub Actions](https://github.com/Asteria1028/osufun-rs/blob/main/.github/workflows/release.yml) 构建。
 

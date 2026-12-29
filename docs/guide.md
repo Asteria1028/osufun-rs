@@ -1,6 +1,6 @@
 # osu!fun 玩家指南
 
-[返回项目首页](../README.md)　·　[简明使用说明](../osuFun-0.12.2-使用说明.txt)　·　[下载最新版本](https://github.com/Asteria1028/osufun-rs/releases/latest)
+[返回项目首页](../README.md)　·　[简明使用说明](../osuFun-0.13.0-使用说明.txt)　·　[下载最新版本](https://github.com/Asteria1028/osufun-rs/releases/latest)
 
 ## 安装与更新
 
@@ -148,7 +148,7 @@ Linux 发布包面向 x86_64，要求 glibc 2.35 及以上、OpenSSL 3 和支持
 | SS | 使用该谱面和 Mods 的满分判定及最大连击。FC、SS 均为假设值，不会写入账号 |
 | 未通过 | 标准模式按已判定物件数使用官方分段难度，其他模式按已完成部分估算。FC 参考已有命中分布推算整图 |
 
-v0.12.2 已适配 [osu!lazer 2026.1223.1](https://github.com/ppy/osu/releases/tag/2026.1223.1-lazer) 的官方 PP 接口。客户端更新后，可在「设置中心 → osu!lazer」点击「测试计算」。只要接口和运行环境仍然兼容，osu!fun 就会直接使用更新后的规则集。同一局成绩的 PP 可能随官方算法调整而变化。
+当前版本已适配 [osu!lazer 2026.1223.1](https://github.com/ppy/osu/releases/tag/2026.1223.1-lazer) 的官方 PP 接口。客户端更新后，可在「设置中心 → osu!lazer」点击「测试计算」。只要接口和运行环境仍然兼容，osu!fun 就会直接使用更新后的规则集。同一局成绩的 PP 可能随官方算法调整而变化。
 
 「设置中心 → 账号与数据」的计算方式只影响个人数据和谱面预览。建议保留「自动」。只想用游戏组件时选「仅用游戏」，如果游戏组件不可用，将无法获得这部分结果。选择「仅用内置」可直接使用估算值。
 
