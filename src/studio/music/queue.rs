@@ -16,6 +16,12 @@ pub(super) const MAX_AUTO_FAILURES: usize = 5;
 
 impl Queue {
     pub(super) fn begin(&mut self, rows: &[usize], index: usize) {
+        // 顺序和单曲循环点选同一列表时只移动游标。队列文件不保存游标，
+        // 因此也无需复制整份曲目标识、生成新版本或重写队列文件。
+        if self.order != Order::Shuffle && self.rows == rows {
+            self.cursor = rows.iter().position(|&i| i == index).unwrap_or(0);
+            return;
+        }
         self.original = rows.to_vec();
         self.reorder(index);
     }
@@ -195,6 +201,31 @@ impl Queue {
 mod tests {
     use super::*;
     use crate::lazer::music::Track;
+
+    #[test]
+    fn selecting_again_only_moves_the_cursor_unless_the_queue_changes() {
+        let rows = (0..50_000).collect::<Vec<_>>();
+        let mut q = Queue::default();
+        q.begin(&rows, 7);
+        assert!(q.dirty);
+        q.begin(&rows, 42);
+        assert!(q.dirty, "尚未保存的编辑必须保留");
+        q.dirty = false;
+        for order in [Order::Loop, Order::One] {
+            q.order = order;
+            q.begin(&rows, 49_999);
+            assert!(!q.dirty);
+            assert_eq!(q.cursor, 49_999);
+        }
+        q.begin(&rows[..30], 8);
+        assert!(q.dirty);
+        assert_eq!(q.rows, rows[..30]);
+        q.dirty = false;
+        q.order = Order::Shuffle;
+        q.begin(&rows[..30], 8);
+        assert!(q.dirty);
+        assert_eq!(q.rows[q.cursor], 8);
+    }
 
     fn library(ids: impl Iterator<Item = u32>) -> Collection {
         Collection::new(
