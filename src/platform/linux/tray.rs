@@ -25,7 +25,7 @@ impl ksni::Tray for Tray {
             data,
         }]
     }
-    fn activate(&mut self, _: i32, _: i32) {
+    fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
         let _ = self.0.try_send(false);
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
