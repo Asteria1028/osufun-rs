@@ -414,7 +414,7 @@ impl Reader<'_> {
             Self::Library(paths) => Ok(paths.keys().cloned().collect()),
         }
     }
-    fn charts(&self) -> Result<Vec<String>> {
+    pub(crate) fn charts(&self) -> Result<Vec<String>> {
         match self {
             Self::Archive(zip) => chart_names(zip),
             Self::Library(paths) => {

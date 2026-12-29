@@ -225,9 +225,40 @@ impl Storyboard {
         judgements: &Judgements,
         cancel: &AtomicBool,
     ) -> Result<Self> {
+        Self::parse_script(
+            map_bytes,
+            map,
+            reader,
+            Triggers::new(map, judgements, replay.health()),
+            cancel,
+        )
+    }
+
+    pub(crate) fn for_music(
+        map_bytes: &[u8],
+        map: &Beatmap,
+        reader: &mut Reader<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        // 播放器只还原时间轴，保持通过图层，不虚构击打、判定和血量事件。
+        Self::parse_script(
+            map_bytes,
+            map,
+            reader,
+            Triggers::new(map, &Judgements::default(), &[]),
+            cancel,
+        )
+    }
+
+    fn parse_script(
+        map_bytes: &[u8],
+        map: &Beatmap,
+        reader: &mut Reader<'_>,
+        mut triggers: Triggers<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
         let mut doc = Document::default();
-        let mut triggers = Triggers::new(map, judgements, replay.health());
         let mut names = reader.names()?;
         names.sort_unstable();
         // 同层中主难度的精灵先画，外置脚本追加在其后。变量也按相同次序解析。

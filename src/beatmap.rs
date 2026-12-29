@@ -118,7 +118,7 @@ impl BufRead for Source<'_> {
     }
 }
 
-struct Checked<D>(Result<D>);
+struct Checked<D, const GAMEPLAY: bool = true>(Result<D>);
 struct State<D: DecodeBeatmap> {
     inner: Result<D::State>,
     budget: Budget,
@@ -132,15 +132,16 @@ impl<D: DecodeBeatmap> DecodeState for State<D> {
         }
     }
 }
-impl<D: DecodeBeatmap> From<State<D>> for Checked<D> {
+impl<D: DecodeBeatmap, const GAMEPLAY: bool> From<State<D>> for Checked<D, GAMEPLAY> {
     fn from(s: State<D>) -> Self {
         Self(s.inner.map(Into::into))
     }
 }
 
 macro_rules! delegate {
-    ($($section:ident),+ $(,)?) => {
+    ($include:expr; $($section:ident),+ $(,)?) => {
         $(fn $section(s:&mut Self::State, line:&str)->Result<(),Self::Error> {
+            if !$include { return Ok(()); }
             match &mut s.inner {
                 Ok(decode) => D::$section(decode,line),
                 Err(_) => Ok(()),
@@ -149,16 +150,15 @@ macro_rules! delegate {
     };
 }
 
-impl<D: DecodeBeatmap> DecodeBeatmap for Checked<D> {
+impl<D: DecodeBeatmap, const GAMEPLAY: bool> DecodeBeatmap for Checked<D, GAMEPLAY> {
     type State = State<D>;
     type Error = D::Error;
     fn should_skip_line(line: &str) -> bool {
         D::should_skip_line(line)
     }
-    delegate!(
-        parse_general,
+    delegate!(true; parse_general, parse_metadata);
+    delegate!(GAMEPLAY;
         parse_difficulty,
-        parse_metadata,
         parse_editor,
         parse_colors,
         parse_events,
@@ -176,6 +176,9 @@ impl<D: DecodeBeatmap> DecodeBeatmap for Checked<D> {
         Ok(())
     }
     fn parse_hit_objects(s: &mut Self::State, line: &str) -> Result<(), Self::Error> {
+        if !GAMEPLAY {
+            return Ok(());
+        }
         if let Ok(inner) = &mut s.inner {
             // DecodeBeatmap 把单行解析错误当作可跳过的数据。预算错误须保存在
             // 最终结果中，否则会误将半张谱面当作完整谱面用于计分。
@@ -189,8 +192,21 @@ impl<D: DecodeBeatmap> DecodeBeatmap for Checked<D> {
 }
 
 pub(crate) fn decode<D: DecodeBeatmap>(bytes: &[u8], cancel: &AtomicBool) -> Result<D> {
+    decode_sections::<D, true>(bytes, cancel)
+}
+
+/// 音乐模式只读取基本信息、元数据和节拍。不构造物件和滑条曲线。
+/// 故事板解析器直接读原始事件行，即使开了故事板也不必再完整解码谱面。
+pub(crate) fn music_metadata(bytes: &[u8], cancel: &AtomicBool) -> Result<rosu_map::Beatmap> {
+    decode_sections::<rosu_map::Beatmap, false>(bytes, cancel)
+}
+
+fn decode_sections<D: DecodeBeatmap, const GAMEPLAY: bool>(
+    bytes: &[u8],
+    cancel: &AtomicBool,
+) -> Result<D> {
     ensure!(bytes.len() <= 16 * 1024 * 1024, "谱面文件超过 16 MiB");
-    Checked::<D>::decode(Source { bytes, cancel })?.0
+    Checked::<D, GAMEPLAY>::decode(Source { bytes, cancel })?.0
 }
 
 #[cfg(test)]
@@ -210,6 +226,24 @@ mod tests {
             .chain(raw.encode_utf16())
             .flat_map(u16::to_le_bytes)
             .collect()
+    }
+
+    #[test]
+    fn music_metadata_reads_timing_and_script_identity_without_constructing_objects() {
+        let raw = format!("{HEADER}64,192,10,1,0\n128,192,20,2,0,L|132:160,2,100\n");
+        let cancel = AtomicBool::new(false);
+        for bytes in [raw.as_bytes().to_vec(), utf16(&raw)] {
+            let music = music_metadata(&bytes, &cancel).unwrap();
+            let game = decode::<Beatmap>(&bytes, &cancel).unwrap();
+            assert_eq!(music.format_version, game.format_version);
+            assert_eq!(music.title, game.title);
+            assert_eq!(
+                music.control_points.timing_points,
+                game.control_points.timing_points
+            );
+            assert_eq!(game.hit_objects.len(), 2);
+            assert!(music.hit_objects.is_empty());
+        }
     }
 
     #[test]

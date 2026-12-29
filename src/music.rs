@@ -1,6 +1,7 @@
 //! 试听和本地歌曲的音频引擎。工作线程持有输出设备，界面通过 [`Handle`] 发送 [`Control`]，
 //! 通过 [`Signal`] 接收进度和播放结果。谱面预览有独立的播放器，见 [`crate::preview::Player`]。
 pub(crate) mod decoder;
+pub(crate) mod effects;
 pub(crate) mod stretch;
 mod log;
 
