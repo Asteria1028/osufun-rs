@@ -684,6 +684,7 @@ impl Studio {
     /// 标题栏和搜索快捷键共用同一处路由，避免键盘焦点落到隐藏的输入框。
     pub(crate) fn search_field(&self) -> &Entity<InputState> {
         match self.tab {
+            Tab::Favorites => &self.favorite_search,
             Tab::Cleanup => &self.cleanup.search,
             Tab::Practice => &self.practice.search,
             Tab::Music => &self.music.search,

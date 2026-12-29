@@ -1,6 +1,8 @@
 //! 发现页的查询状态。[`Discovery`] 只处理数据，[`Studio`] 把它接到 GPUI 和后台请求上。
 
 use super::*;
+mod favorites;
+pub(super) use favorites::FavoriteFilter;
 mod selection;
 pub(super) use selection::Selection;
 use std::{collections::HashSet, ops::Range};
@@ -84,11 +86,11 @@ impl Discovery {
 }
 
 impl Studio {
-    pub fn maps(&self) -> &[Set] {
+    pub(crate) fn maps(&self) -> favorites::MapRows<'_> {
         if self.tab == Tab::Favorites {
-            &self.library.favorites
+            self.favorite_filter.view(&self.library.favorites)
         } else {
-            &self.feed.items
+            favorites::MapRows::all(&self.feed.items)
         }
     }
     pub fn inspector(&self) -> &Inspector {
@@ -164,7 +166,17 @@ impl Studio {
         self.selection.invalidate();
         let fav = &mut self.library.favorites;
         if let Some(i) = fav.iter().position(|m| m.sid == map.sid) {
+            let slot = if self.tab == Tab::Favorites && self.favorite_filter.view(fav).filtered() {
+                self.favorite_filter
+                    .view(fav)
+                    .iter()
+                    .position(|m| m.sid == map.sid)
+                    .unwrap_or(0)
+            } else {
+                i
+            };
             fav.remove(i);
+            self.favorite_filter.rebuild(fav);
             self.favorite_ids.remove(&map.sid);
             if self.tab == Tab::Favorites {
                 self.selection.edit().remove(&map.sid);
@@ -174,7 +186,10 @@ impl Studio {
                     .selected
                     .as_ref()
                     .is_some_and(|m| m.sid == map.sid)
-                    && let Some(next) = fav.get(i).or_else(|| fav.last()).cloned()
+                    && let Some(next) = self
+                        .maps()
+                        .get(slot.min(self.maps().len().saturating_sub(1)))
+                        .cloned()
                 {
                     self.select(next, cx);
                 } else {
@@ -185,6 +200,7 @@ impl Studio {
         } else {
             self.favorite_ids.insert(map.sid);
             fav.insert(0, map);
+            self.favorite_filter.rebuild(fav);
             self.message("已加入本地收藏", cx);
         }
         self.save(cx);

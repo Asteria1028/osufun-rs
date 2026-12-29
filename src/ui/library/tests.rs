@@ -54,6 +54,85 @@ fn card_actions_recheck_the_list_and_identity_before_copying(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn favorites_search_and_multi_select_stay_in_the_local_list(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(930.), px(600.)), |w, cx| {
+        let mut lib = Library {
+            favorites: (1..=200)
+                .map(|sid| {
+                    let mut m = Set::from_id(sid);
+                    m.title = if sid % 2 == 0 { "Even" } else { "Odd" }.into();
+                    m.creator = "Mapper".into();
+                    m
+                })
+                .collect(),
+            ..Default::default()
+        };
+        lib.settings.animations = false;
+        lib.catalog.ignore_config = true;
+        let app = cx.new(|cx| {
+            let mut s = Studio::from_library(w, cx, Ok(lib), false);
+            s.library.settings.onboarded = true;
+            s.images.isolate_cover_cache();
+            s.tab = Tab::Favorites;
+            s.query.text = "preserve discovery".into();
+            s
+        });
+        view = Some(app.clone());
+        Root::new(app, w, cx)
+    });
+    let view = view.unwrap();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("multi", cx);
+        w.click(("map", 1usize), cx);
+        w.press("ctrl-k", cx);
+        w.input("eVeN map", cx);
+        assert_eq!(
+            view.read(cx).search_field().read(cx).value().as_ref(),
+            "eVeN map"
+        );
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let s = view.read(cx);
+        assert!(s.tab == Tab::Favorites);
+        assert_eq!(s.maps().len(), 100);
+        assert_eq!(s.maps().get(0).unwrap().sid, 2);
+        assert_eq!(s.selected_in_list(), 0);
+        assert!(w.try_find(("map", 1usize)).is_none());
+        w.click("select-range", cx);
+        assert_eq!(view.read(cx).selected_in_list(), crate::api::PAGE_SIZE);
+        w.click("select-all", cx);
+        assert_eq!(view.read(cx).selection.len(), 101);
+        w.click("clear-elsewhere", cx);
+        assert_eq!(view.read(cx).selection.len(), 100);
+        assert!(!view.read(cx).selection.contains_key(&1));
+        w.click("clear-favorites", cx);
+        w.render_frame(cx);
+        assert_eq!(view.read(cx).maps().len(), 200);
+        w.press("ctrl-k", cx);
+        w.input("no such map", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("reset-favorites").visible());
+        w.click("reset-favorites", cx);
+        w.render_frame(cx);
+        assert_eq!(view.read(cx).maps().len(), 200);
+        assert_eq!(view.read(cx).query.text, "preserve discovery");
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn favorite_grid_virtualizes_selects_from_visible_row_and_clears(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let mut view = None;

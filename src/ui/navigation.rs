@@ -167,8 +167,12 @@ impl Studio {
         if self.profile_search_visible() {
             return self.profile_search(width, cx);
         }
-        let submitted_search = !matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice)
-            && !self.query.text.is_empty();
+        let scope = match self.tab {
+            Tab::Favorites => Some("收藏"),
+            Tab::Cleanup | Tab::Music | Tab::Practice => Some("本机"),
+            _ => None,
+        };
+        let submitted_search = scope.is_none() && !self.query.text.is_empty();
         let ratio = if self.visible_playback().is_some() && width < 1080. {
             0.305
         } else {
@@ -185,18 +189,15 @@ impl Studio {
             .px(px(12.))
             .gap(px(6.))
             .child(icon(I::Search, 16., MUTED))
-            .when(
-                matches!(self.tab, Tab::Cleanup | Tab::Music | Tab::Practice),
-                |r| {
-                    r.child(
-                        strong("本机", 11., ACCENT)
-                            .bg(rgb(SOFT))
-                            .rounded(px(5.))
-                            .px(px(5.))
-                            .py(px(2.)),
-                    )
-                },
-            )
+            .when_some(scope, |r, scope| {
+                r.child(
+                    strong(scope, 11., ACCENT)
+                        .bg(rgb(SOFT))
+                        .rounded(px(5.))
+                        .px(px(5.))
+                        .py(px(2.)),
+                )
+            })
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(self.search_field())

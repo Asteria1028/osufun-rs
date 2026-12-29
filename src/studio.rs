@@ -10,6 +10,7 @@ mod dashboard;
 mod discovery;
 mod downloads;
 mod images;
+mod map_search;
 mod music;
 mod persistence;
 pub(crate) mod planner;
@@ -121,6 +122,8 @@ pub struct Studio {
     pub tab: Tab,
     pub hub: Hub,
     pub search: Entity<InputState>,
+    favorite_search: Entity<InputState>,
+    favorite_filter: discovery::FavoriteFilter,
     pub batch: Entity<TextareaState>,
     pub bulk: Bulk,
     pub dashboard: Dashboard,
@@ -226,6 +229,12 @@ impl Studio {
         theme.danger_foreground = rgb(0xffffff).into();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索歌曲、谱师或谱面集 ID"));
+        let favorite_search = map_search::search_box(
+            window,
+            cx,
+            "搜索收藏中的歌曲、谱师或 ID",
+            Studio::filter_favorites,
+        );
         let batch = cx.new(|cx| {
             TextareaState::new(window, cx).rows(5).placeholder(
                 "输入谱面集 ID 或链接，例如\n873811\nhttps://osu.ppy.sh/beatmapsets/1073074",
@@ -357,6 +366,8 @@ impl Studio {
             practice: practice::Practice::new(window, cx),
             music: music::Music::new(window, &library.settings, cx),
             search,
+            favorite_search,
+            favorite_filter: Default::default(),
             batch,
             focus,
             favorite_ids: library.favorites.iter().map(|m| m.sid).collect(),

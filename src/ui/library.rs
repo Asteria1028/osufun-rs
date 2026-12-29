@@ -234,6 +234,19 @@ impl Studio {
         let discover = self.tab == Tab::Discover;
         let count = self.maps().len();
         if count == 0 {
+            if self.maps().filtered() {
+                return empty(
+                    I::Search,
+                    "收藏中没有匹配的谱面",
+                    "可以换个关键词，或查看全部收藏。",
+                )
+                .flex_1()
+                .child(
+                    action("reset-favorites", I::RotateCcw, "查看全部收藏", false)
+                        .on_click(cx.listener(|s, _, w, cx| s.clear_favorite_search(w, cx)))
+                        .test_support(),
+                );
+            }
             if !discover {
                 return empty(
                     I::Heart,
@@ -301,7 +314,8 @@ impl Studio {
                 let result = visible
                     .clone()
                     .map(|ix| {
-                        let chunk = &maps[ix * cols..((ix + 1) * cols).min(maps.len())];
+                        let chunk = maps.iter().skip(ix * cols).take(cols);
+                        let filled = chunk.len();
                         row()
                             .w_full()
                             .h(px(row_height))
@@ -309,7 +323,7 @@ impl Studio {
                             .pb(px(16.))
                             .items_stretch()
                             .gap(px(16.))
-                            .children(chunk.iter().enumerate().map(|(column, m)| {
+                            .children(chunk.enumerate().map(|(column, m)| {
                                 let card = s.card(ix * cols + column, m, height, cx).test_support();
                                 motion::enter(
                                     ("grid-item", m.sid as usize),
@@ -318,7 +332,7 @@ impl Studio {
                                     column as u64 * 23,
                                 )
                             }))
-                            .children((chunk.len()..cols).map(|_| {
+                            .children((filled..cols).map(|_| {
                                 div().flex_1().border_2().border_color(transparent_black())
                             }))
                     })
@@ -328,7 +342,7 @@ impl Studio {
                     for row in (visible.end..(visible.end + 2).min(rows))
                         .chain((visible.start.saturating_sub(2)..visible.start).rev())
                     {
-                        for m in &maps[row * cols..((row + 1) * cols).min(maps.len())] {
+                        for m in maps.iter().skip(row * cols).take(cols) {
                             s.images.prefetch(m.sid);
                         }
                     }
@@ -384,7 +398,7 @@ impl Studio {
     ) -> Div {
         let empty = self.maps().is_empty();
         let show_pane = !empty || self.inspector().selected.is_some();
-        let filters = self.tab != Tab::Favorites || !empty;
+        let filters = self.tab != Tab::Favorites || !empty || self.maps().filtered();
         row()
             .flex_1()
             .min_w_0()

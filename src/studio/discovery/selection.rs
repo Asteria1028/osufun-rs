@@ -70,7 +70,7 @@ impl Studio {
         } else {
             &self.feed.ids
         };
-        let count = if self.selection.len() <= self.maps().len() {
+        let count = if !self.maps().filtered() && self.selection.len() <= self.maps().len() {
             self.selection
                 .maps
                 .keys()
@@ -92,7 +92,12 @@ impl Studio {
         } else {
             &self.feed.ids
         };
-        self.selection.edit().retain(|id, _| ids.contains(id));
+        if self.maps().filtered() {
+            let visible: HashSet<_> = self.maps().iter().map(|m| m.sid).collect();
+            self.selection.edit().retain(|id, _| visible.contains(id));
+        } else {
+            self.selection.edit().retain(|id, _| ids.contains(id));
+        }
         if self.tab == Tab::Favorites && self.library.favorites.is_empty() {
             self.selecting = false;
         }
@@ -121,12 +126,12 @@ impl Studio {
 
     pub fn toggle_loaded(&mut self, all: bool, cx: &mut Context<Self>) {
         let maps = if self.tab == Tab::Favorites {
-            &self.library.favorites
+            self.favorite_filter.view(&self.library.favorites)
         } else {
-            &self.feed.items
+            favorites::MapRows::all(&self.feed.items)
         };
         let selected = self.selection.edit();
-        for map in maps {
+        for map in maps.iter() {
             if all {
                 selected.remove(&map.sid);
             } else {
@@ -142,8 +147,8 @@ impl Studio {
             let first = self.favorites_grid.first_item();
             let selected = self.selection.edit();
             for map in self
-                .library
-                .favorites
+                .favorite_filter
+                .view(&self.library.favorites)
                 .iter()
                 .skip(first)
                 .take(api::PAGE_SIZE)

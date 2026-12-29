@@ -22,11 +22,22 @@ impl Studio {
             .gap(px(if narrow { 4. } else { 6. }))
             .px(px(if narrow { 14. } else { 22. }));
         if self.tab == Tab::Favorites {
-            bar = bar.child(strong("我的收藏", 20., INK)).child(text(
-                format!("  {} 张谱面", self.library.favorites.len()),
-                13.,
-                MUTED,
-            ));
+            let maps = self.maps();
+            let label = if maps.filtered() {
+                format!("{} / {} 张", maps.len(), self.library.favorites.len())
+            } else {
+                format!("{} 张谱面", maps.len())
+            };
+            bar = bar
+                .child(strong("我的收藏", 20., INK))
+                .child(text(label, 13., MUTED))
+                .when(maps.filtered(), |b| {
+                    b.child(
+                        tool("clear-favorites", I::X, "清空收藏搜索")
+                            .on_click(cx.listener(|s, _, w, cx| s.clear_favorite_search(w, cx)))
+                            .test_support(),
+                    )
+                });
         } else {
             if searching {
                 bar = bar.child(strong("搜索结果", 17., INK)).child(
@@ -165,6 +176,7 @@ impl Studio {
         let range_busy = self.feed.selecting_range.is_some();
         let all_label = match (favorites, all) {
             (true, true) => "取消全选",
+            (true, false) if maps.filtered() => "全选结果",
             (true, false) => "全选收藏",
             (false, true) => "取消已加载",
             (false, false) => "全选已加载",
