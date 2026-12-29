@@ -108,7 +108,7 @@ impl Sounds {
         } = timeline;
         let mut bank = Bank {
             files: reader
-                .names()
+                .names()?
                 .into_iter()
                 .filter(|n| n.len() <= 1024)
                 .map(|n| (normalized(&n), n))

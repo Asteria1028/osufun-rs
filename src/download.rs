@@ -585,7 +585,7 @@ fn mini_backgrounds(
     let mut charts = Vec::new();
     for (i, name) in zip.file_names().enumerate() {
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
-        if name
+        if name?
             .rsplit_once('.')
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("osu"))
         {
@@ -631,7 +631,7 @@ fn filter_archive(
         if entry.is_dir() || entry.enclosed_name().is_none() {
             continue;
         }
-        let name = entry.name().replace('\\', "/").to_lowercase();
+        let name = entry.name()?.replace('\\', "/").to_lowercase();
         let ext = name.rsplit('.').next().unwrap_or_default();
         let keep = if kind == Package::Mini {
             matches!(ext, "osu" | "mp3" | "ogg" | "wav" | "flac" | "m4a" | "aac")
@@ -656,7 +656,7 @@ fn validate(file: &File, sid: u32, cancel: &AtomicBool) -> Result<Receipt> {
         ZipArchive::new(ArchiveInput { file, cancel }).context("服务器未返回有效的 .osz 文件")?;
     let i = zip
         .file_names()
-        .position(|s| s.to_ascii_lowercase().ends_with(".osu"))
+        .position(|s| s.is_ok_and(|s| s.to_ascii_lowercase().ends_with(".osu")))
         .context("压缩包中缺少 .osu 文件")?;
     let buf = read_chart(zip.by_index(i)?, CHART_FILE_LIMIT, cancel)?;
     let meta: Metadata = rosu_map::from_bytes(&buf)?;
@@ -881,8 +881,11 @@ mod tests {
         );
         let archive = ZipArchive::new(filtered.as_file()).unwrap();
         assert_eq!(
-            archive.file_names().collect::<HashSet<_>>(),
-            HashSet::from(["sample.osu", "music.mp3", "BG.JPG"])
+            archive
+                .file_names()
+                .map(|s| s.unwrap().into_owned())
+                .collect::<HashSet<_>>(),
+            HashSet::from(["sample.osu", "music.mp3", "BG.JPG"].map(str::to_owned))
         );
     }
 

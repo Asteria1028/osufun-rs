@@ -58,7 +58,7 @@ impl<'a> Files<'a> {
                 files.count()?;
                 let item = archive.by_index_raw(index)?;
                 if item.is_file() {
-                    files.insert(item.name(), Entry::Packed(index));
+                    files.insert(&item.name()?, Entry::Packed(index));
                 }
             }
             files.archive = Some(archive);

@@ -377,11 +377,13 @@ impl Resources {
         match self {
             Self::Archive(path) => {
                 let zip = ZipArchive::new(File::open(path)?)?;
-                ensure!(
-                    zip.len() <= 32768
-                        && zip.file_names().map(str::len).sum::<usize>() <= 8 * 1024 * 1024,
-                    "压缩包文件目录过大"
-                );
+                ensure!(zip.len() <= 32768, "压缩包文件目录过大");
+                let mut bytes_left = 8 * 1024 * 1024_usize;
+                for name in zip.file_names() {
+                    bytes_left = bytes_left
+                        .checked_sub(name?.len())
+                        .context("压缩包文件目录过大")?;
+                }
                 Ok(Reader::Archive(zip))
             }
             Self::Library(paths) => Ok(Reader::Library(paths)),
@@ -404,10 +406,10 @@ impl Resources {
     }
 }
 impl Reader<'_> {
-    pub(crate) fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Result<Vec<String>> {
         match self {
-            Self::Archive(zip) => zip.file_names().map(str::to_owned).collect(),
-            Self::Library(paths) => paths.keys().cloned().collect(),
+            Self::Archive(zip) => zip.file_names().map(|s| Ok(s?.into_owned())).collect(),
+            Self::Library(paths) => Ok(paths.keys().cloned().collect()),
         }
     }
     fn charts(&self) -> Result<Vec<String>> {
@@ -477,7 +479,7 @@ fn read_entry(
         .index_for_name(name)
         .or_else(|| {
             zip.file_names()
-                .position(|s| s.replace('\\', "/").eq_ignore_ascii_case(&key))
+                .position(|s| s.is_ok_and(|s| s.replace('\\', "/").eq_ignore_ascii_case(&key)))
         })
         .context("压缩包内找不到资源")?;
     let mut file = zip.by_index(idx)?;
@@ -493,13 +495,17 @@ fn read_entry(
 }
 
 fn chart_names(zip: &ZipArchive<File>) -> Result<Vec<String>> {
-    let names: Vec<_> = zip
-        .file_names()
-        .filter(|n| n.to_ascii_lowercase().ends_with(".osu"))
-        .take(513)
-        .map(String::from)
-        .collect();
-    ensure!(names.len() <= 512, "压缩包内谱面过多");
+    let mut names = Vec::new();
+    for name in zip.file_names() {
+        let name = name?;
+        if name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("osu"))
+        {
+            ensure!(names.len() < 512, "压缩包内谱面过多");
+            names.push(name.into_owned());
+        }
+    }
     Ok(names)
 }
 

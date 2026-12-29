@@ -228,7 +228,7 @@ impl Storyboard {
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
         let mut doc = Document::default();
         let mut triggers = Triggers::new(map, judgements, replay.health());
-        let mut names = reader.names();
+        let mut names = reader.names()?;
         names.sort_unstable();
         // 同层中主难度的精灵先画，外置脚本追加在其后。变量也按相同次序解析。
         doc.parse(map_bytes, map.format_version, &mut triggers, cancel)?;
@@ -333,7 +333,7 @@ impl Storyboard {
             issues: self.script.issues,
             ..Default::default()
         };
-        let mut names = reader.names();
+        let mut names = reader.names()?;
         names.sort_unstable();
         for name in names {
             if name.len() <= 1024 {

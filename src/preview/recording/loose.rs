@@ -294,7 +294,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let (source, _, _) = open(&path, &hash(), &cancel)?;
         let mut reader = source.open()?;
-        assert_eq!(reader.names().len(), 4);
+        assert_eq!(reader.names()?.len(), 4);
         for name in [
             "../other.wav",
             "linked.wav",
