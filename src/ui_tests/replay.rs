@@ -496,21 +496,51 @@ fn expanded_replay_keeps_one_session_and_restores_the_active_panel(cx: &mut Test
             w.hover("replay-timeline", cx);
             w.render_frame(cx);
             assert!(w.find("timeline-time").visible());
+            w.click("replay-tools", cx);
+            w.render_frame(cx);
+            let tools = w.find("replay-tools-panel").bounds();
+            assert!(tools.bottom() <= field.bottom() && tools.right() <= field.right());
+            assert!(tools.top() >= field.top() && tools.left() >= field.left());
+            w.click(("replay-speed", 0usize), cx);
+            w.render_frame(cx);
+            assert_eq!(player.read(cx).player.watch_rate, 0.25);
+            w.click(("replay-speed", 2usize), cx);
+            w.render_frame(cx);
             w.click("viewer-keys", cx);
             w.render_frame(cx);
             for command in crate::studio::PlaybackCommand::REPLAY {
                 assert!(w.find(("viewer-command", command as usize)).visible());
             }
             w.press("escape", cx);
-            assert!(player.read(cx).expanded && !view.read(cx).preview.keys_open);
+            w.render_frame(cx);
+            assert!(player.read(cx).tools_open() && !view.read(cx).preview.keys_open);
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(player.read(cx).expanded() && w.try_find("replay-tools-panel").is_none());
+            w.click("replay-tools", cx);
+            w.render_frame(cx);
+            w.click("replay-tools-backdrop", cx);
+            w.render_frame(cx);
+            assert!(!player.read(cx).tools_open() && !player.read(cx).player.playing);
         })
         .unwrap();
     }
-    cx.simulate_keystrokes(handle.into(), "escape");
     cx.update_window(handle.into(), |_, w, cx| {
+        w.click("replay-tools", cx);
+        w.render_frame(cx);
+        w.click("replay-loop-clear", cx);
+        w.render_frame(cx);
+        let p = &player.read(cx).player;
+        assert_eq!((p.loop_start, p.loop_end), (None, None));
+        assert_eq!(p.position(), 1400.);
+        w.click("replay-loop-a", cx);
+        w.render_frame(cx);
+        assert_eq!(player.read(cx).player.loop_start, Some(1400.));
+        w.press("f", cx);
         w.render_frame(cx);
         assert!(w.find("replay-stats-back").visible());
-        assert!(player.read(cx).options_open && !player.read(cx).expanded);
+        assert!(w.try_find("replay-tools-panel").is_none());
+        assert!(player.read(cx).options_open && !player.read(cx).expanded());
         w.click("replay-back", cx);
         w.render_frame(cx);
         assert!(w.try_find("viewer-expand").is_none());

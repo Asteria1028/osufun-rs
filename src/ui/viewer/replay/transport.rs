@@ -207,7 +207,7 @@ impl Playback {
         row()
             .flex_shrink_0()
             .h(px(if short { 68. } else { 78. }))
-            .gap(px(10.))
+            .gap(px(if self.expanded() { 7. } else { 10. }))
             .px(px(if short { 13. } else { 20. }))
             .border_t_1()
             .border_color(rgb(LINE))
@@ -267,7 +267,7 @@ impl Playback {
             )
             .child(timeline(self, position, cx).test_support())
             .child(text(timer((p.media.chart.duration / 1000.) as u32), 13., MUTED).flex_shrink_0())
-            .when(self.expanded, |r| {
+            .when(self.expanded(), |r| {
                 r.when_some(
                     p.replay
                         .as_ref()
@@ -280,15 +280,13 @@ impl Playback {
                         )
                     },
                 )
-                .when(p.watch_rate != 1., |r| {
-                    r.child(strong(format!("{}×", p.watch_rate), 12., MINT))
-                })
+                .child(self.tools_button(cx))
             })
-            .when(!self.expanded && self.clips.is_some(), |r| {
+            .when(!self.expanded() && self.clips.is_some(), |r| {
                 r.child(self.clips_button(cx))
             })
             .when(
-                !self.expanded && p.replay.as_ref().is_some_and(|r| r.lanes.is_none()),
+                !self.expanded() && p.replay.as_ref().is_some_and(|r| r.lanes.is_none()),
                 |r| {
                     r.child(
                         button("movie-open")

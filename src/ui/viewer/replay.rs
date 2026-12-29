@@ -11,6 +11,7 @@ mod options;
 mod stage;
 mod statistics;
 mod transport;
+mod wide;
 use crate::{
     preview::recording::{ReplayTrack, aim::Filter, judgement::Part},
     replay::{Replay, Sample},
@@ -51,7 +52,7 @@ impl Playback {
         let viewport = content_size(window);
         let short = f32::from(viewport.height) < 725.;
         let comparing = self.comparison.is_some() && !self.options_open;
-        if comparing && !self.clips_open() && !self.expanded {
+        if comparing && !self.clips_open() && !self.expanded() {
             self.sync_segment();
         }
         if let Some(track) = self.player.replay.as_ref()
@@ -59,7 +60,7 @@ impl Playback {
         {
             return self.input_view(track, viewport, short, cx);
         }
-        let analyzing = self.review.open && !self.options_open && !self.expanded;
+        let analyzing = self.review.open && !self.options_open && !self.expanded();
         let pane = if analyzing {
             self.review.update_trace(&self.player);
             (f32::from(viewport.width) * 0.27).clamp(306., 382.)
@@ -76,13 +77,9 @@ impl Playback {
         // 只改变当前帧的采样时间，实际播放时钟在拖动过程中继续前进。
         let position = self.scrub.unwrap_or(p.position());
         let sample = track.data.sample(position);
-        if self.expanded {
-            return col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(self.replay_stage(track, sample, window, cx).test_support())
-                .child(self.replay_controls(true, position, cx));
+        if self.expanded() {
+            let stage = self.replay_stage(track, sample, window, cx).test_support();
+            return self.wide_replay(stage, track, position, cx);
         }
         col()
             .flex_1()

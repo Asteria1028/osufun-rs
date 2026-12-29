@@ -107,7 +107,7 @@ impl Playback {
                     .right(px(14.))
                     .gap(px(9.))
                     .when(
-                        !self.expanded && (!p.playing || self.scrub.is_some() || !p.has_audio()),
+                        !self.expanded() && (!p.playing || self.scrub.is_some() || !p.has_audio()),
                         |r| {
                             r.child(
                                 row()
@@ -125,7 +125,7 @@ impl Playback {
                             )
                         },
                     )
-                    .when_some(track.end_marker().filter(|_| !self.expanded), |r, end| {
+                    .when_some(track.end_marker().filter(|_| !self.expanded()), |r, end| {
                         let label = if track.data.health().is_empty() {
                             "计分约至"
                         } else {
@@ -169,7 +169,7 @@ impl Playback {
                     }),
             )
             .when(
-                !self.expanded
+                !self.expanded()
                     && (!self.review.open || self.options_open)
                     && self.comparison.is_none(),
                 |e| e.child(self.mistake_controls(track, position, cx)),

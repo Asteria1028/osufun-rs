@@ -56,7 +56,7 @@ fn preview_expands_in_place_and_respects_custom_keys(cx: &mut TestAppContext) {
         let small = w.find("preview-field").bounds();
         w.click("viewer-expand", cx);
         w.render_frame(cx);
-        assert!(player.read(cx).expanded);
+        assert!(player.read(cx).expanded());
         assert!(w.try_find("preview-download").is_none());
         let wide = w.find("preview-field").bounds();
         assert!(
@@ -65,7 +65,7 @@ fn preview_expands_in_place_and_respects_custom_keys(cx: &mut TestAppContext) {
         assert!(w.find("viewer-title").visible() && w.find("play").visible());
         w.press("escape", cx);
         w.render_frame(cx);
-        assert!(!player.read(cx).expanded);
+        assert!(!player.read(cx).expanded());
         assert_eq!(player.read(cx).player.position(), 1500.);
         assert_eq!(w.find("preview-field").bounds(), small);
         w.press("f", cx);
@@ -73,14 +73,14 @@ fn preview_expands_in_place_and_respects_custom_keys(cx: &mut TestAppContext) {
         w.render_frame(cx);
         w.press("ctrl-k", cx);
         w.render_frame(cx);
-        assert!(!player.read(cx).expanded && view.read(cx).preview.is_open());
+        assert!(!player.read(cx).expanded() && view.read(cx).preview.is_open());
         view.update(cx, |s, cx| {
             s.library.settings.shortcuts[crate::preferences::NAV_KEYS + 2] = "f".into();
             w.focus(&s.focus, cx);
             cx.notify();
         });
         w.press("f", cx);
-        assert!(!player.read(cx).expanded);
+        assert!(!player.read(cx).expanded());
         assert_eq!(player.read(cx).player.position(), 6500.);
         w.remove_window();
     })
@@ -114,12 +114,12 @@ fn playback_commands_follow_user_bindings_and_close_only_the_top_layer(cx: &mut 
         assert!(w.find(("viewer-keycap", Cmd::Forward as usize)).visible());
         w.click(("viewer-command", Cmd::Layout as usize), cx);
         w.render_frame(cx);
-        assert!(!view.read(cx).preview.keys_open && child.read(cx).expanded);
+        assert!(!view.read(cx).preview.keys_open && child.read(cx).expanded());
         w.click("viewer-keys", cx);
         w.render_frame(cx);
         w.press("escape", cx);
         w.render_frame(cx);
-        assert!(w.try_find("viewer-commands").is_none() && child.read(cx).expanded);
+        assert!(w.try_find("viewer-commands").is_none() && child.read(cx).expanded());
         assert!(!child.read(cx).player.playing);
         w.press("f1", cx);
         w.render_frame(cx);
@@ -127,7 +127,7 @@ fn playback_commands_follow_user_bindings_and_close_only_the_top_layer(cx: &mut 
         w.render_frame(cx);
         assert!(!view.read(cx).preview.keys_open);
         w.press("escape", cx);
-        assert!(!child.read(cx).expanded);
+        assert!(!child.read(cx).expanded());
         w.render_frame(cx);
         w.press("ctrl-k", cx);
         w.press("f", cx);

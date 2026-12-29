@@ -18,7 +18,7 @@ impl Playback {
     ) -> Div {
         let ms = self.scrub.unwrap_or(self.player.position());
         let width = f32::from(viewport.width);
-        let activity = !self.expanded
+        let activity = !self.expanded()
             && viewport.height >= px(840.)
             && !self.clips_open()
             && self.comparison.is_none()
@@ -35,13 +35,8 @@ impl Playback {
         } else {
             self.input_stage(t, ms, short, activity, cx)
         };
-        if self.expanded {
-            return col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(info)
-                .child(self.replay_controls(true, ms, cx));
+        if self.expanded() {
+            return self.wide_replay(info, t, ms, cx);
         }
         let header = self.input_header(t, short, cx);
         let side = if self.clips_open() {

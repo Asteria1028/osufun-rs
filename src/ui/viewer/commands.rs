@@ -10,7 +10,7 @@ fn label(command: Command, view: &Playback) -> &'static str {
         Forward => "前进 5 秒",
         Mute => "切换静音",
         Restart => "从头播放",
-        Layout if view.expanded => "还原布局",
+        Layout if view.expanded() => "还原布局",
         Layout => "大画面",
         PreviousFrame => "上一帧",
         NextFrame => "下一帧",

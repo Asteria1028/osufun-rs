@@ -242,7 +242,7 @@ impl Studio {
             })
         };
         let player = self.visible_playback();
-        if let Some(view) = player.map(|p| p.read(cx)).filter(|p| p.expanded) {
+        if let Some(view) = player.map(|p| p.read(cx)).filter(|p| p.expanded()) {
             return titlebar
                 .h(px(50.))
                 .pl(px(16.))

@@ -30,11 +30,19 @@ pub(super) enum PreviewEvent {
     Ready(u64, anyhow::Result<Media>),
 }
 
+/// 倍速浮层只属于大画面。还原后再次放大时，不会意外恢复上一次的浮层。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewerLayout {
+    Normal,
+    Expanded,
+    ExpandedTools,
+}
+
 /// 只弱引用父窗口，以免形成 Studio → Playback → Studio 的所有权环。
 pub(crate) struct Playback {
     pub player: Player,
     /// 只属于当前播放会话。切换布局时保留复盘筛选、对照录像与 A/B 区间。
-    pub(crate) expanded: bool,
+    layout: ViewerLayout,
     pub(crate) review: review::Review,
     pub(crate) clips: Option<Box<clips::ClipPanel>>,
     pub(crate) comparison: Option<Box<comparison::Session>>,
@@ -47,6 +55,25 @@ pub(crate) struct Playback {
     pub(crate) scrub: Option<f32>,
     pub owner: WeakEntity<Studio>,
     pub focus: FocusHandle,
+}
+
+impl Playback {
+    pub(crate) fn expanded(&self) -> bool {
+        self.layout != ViewerLayout::Normal
+    }
+
+    pub(crate) fn tools_open(&self) -> bool {
+        self.layout == ViewerLayout::ExpandedTools
+    }
+
+    pub(crate) fn toggle_tools(&mut self, cx: &mut Context<Self>) {
+        self.layout = match self.layout {
+            ViewerLayout::Expanded if self.player.replay.is_some() => ViewerLayout::ExpandedTools,
+            ViewerLayout::ExpandedTools => ViewerLayout::Expanded,
+            _ => return,
+        };
+        cx.notify();
+    }
 }
 
 impl Drop for Playback {
@@ -211,7 +238,7 @@ impl Studio {
 
     pub(crate) fn expanded_playback(&self, cx: &App) -> bool {
         self.visible_playback()
-            .is_some_and(|view| view.read(cx).expanded)
+            .is_some_and(|view| view.read(cx).expanded())
     }
 
     pub fn close_preview(&mut self, cx: &mut App) {
@@ -287,7 +314,7 @@ impl Studio {
         let focus = self.focus.clone();
         self.preview.state = PreviewState::Ready(cx.new(|_| Playback {
             player,
-            expanded: false,
+            layout: ViewerLayout::Normal,
             clips,
             review: review::Review::default(),
             comparison: None,

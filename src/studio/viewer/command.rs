@@ -1,5 +1,5 @@
 //! 键盘和播放器的操作面板共用同一组命令。设置里的播放键优先于固定键位。
-use super::{Playback, Studio};
+use super::{Playback, Studio, ViewerLayout};
 use crate::preferences::{NAV_KEYS, Preferences};
 use gpui_kit::{Context, Focusable, KeyDownEvent, Window};
 
@@ -129,7 +129,11 @@ impl Playback {
             }
             Layout => {
                 // 还原时继续使用原先的筛选和视野，仅清除旧布局里的指针状态。
-                self.expanded = !self.expanded;
+                self.layout = if self.expanded() {
+                    ViewerLayout::Normal
+                } else {
+                    ViewerLayout::Expanded
+                };
                 self.review.hover = None;
                 cx.notify();
                 return;
@@ -178,6 +182,8 @@ impl Studio {
         }
         if self.preview.keys_open {
             self.toggle_player_keys(w, cx);
+        } else if let Some(view) = self.visible_playback().filter(|v| v.read(cx).tools_open()) {
+            view.update(cx, |v, cx| v.toggle_tools(cx));
         } else if self.expanded_playback(cx) {
             self.player_command(PlaybackCommand::Layout, w, cx);
         } else if let Some(view) = self.preview.playback().filter(|v| v.read(cx).clips_open()) {

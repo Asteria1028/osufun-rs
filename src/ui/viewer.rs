@@ -290,7 +290,7 @@ impl Studio {
     }
 
     pub(super) fn viewer(&self, pane: f32, cx: &mut Context<Self>) -> Div {
-        if let Some(view) = self.visible_playback().filter(|v| v.read(cx).expanded) {
+        if let Some(view) = self.visible_playback().filter(|v| v.read(cx).expanded()) {
             return col().flex_1().min_w_0().min_h_0().child(view.clone());
         }
         if self.preview.is_replay() {
