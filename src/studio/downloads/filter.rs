@@ -158,6 +158,17 @@ impl QueueFilter {
 }
 
 impl Studio {
+    /// 从谱面进入历史时按精确 ID 定位，避免被上次保留的搜索或失败筛选挡住。
+    pub(crate) fn show_map_jobs(&mut self, sid: u32, w: &mut Window, cx: &mut Context<Self>) {
+        let query = format!("#{sid}");
+        self.downloads.filter.select(QueueScope::All);
+        self.filter_downloads(&query, cx);
+        self.queue_search
+            .update(cx, |input, cx| input.set_value(query, w, cx));
+        w.focus(&self.focus, cx);
+        self.navigate(super::Tab::Downloads, cx);
+    }
+
     pub(in crate::studio) fn filter_downloads(&mut self, text: &str, cx: &mut Context<Self>) {
         self.downloads.filter.search(text);
         self.downloads.scroll = Default::default();

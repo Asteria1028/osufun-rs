@@ -173,13 +173,13 @@ impl Studio {
                             .size(px(27.))
                             .text_color(rgb(if done { MINT } else { MUTED }))
                             .on_click(cx.listener(
-                                move |s, _, _, cx| {
+                                move |s, _, w, cx| {
                                     cx.stop_propagation();
                                     let Some(map) = target.resolve(s) else {
                                         return;
                                     };
                                     if done {
-                                        s.navigate(Tab::Downloads, cx);
+                                        s.show_map_jobs(sid, w, cx);
                                     } else {
                                         s.enqueue(vec![map.clone()], cx);
                                     }

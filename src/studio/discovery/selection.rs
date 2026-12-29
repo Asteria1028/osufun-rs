@@ -104,7 +104,7 @@ impl Studio {
         cx.notify();
     }
 
-    pub fn enqueue_selection(&mut self, cx: &mut Context<Self>) {
+    pub fn enqueue_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.feed.selecting_range.is_some() {
             self.message("正在加载后续谱面", cx);
             return;
@@ -120,6 +120,7 @@ impl Studio {
         }
         let selection = std::mem::take(&mut self.selection);
         self.selecting = false;
+        self.reset_queue_filter(w, cx);
         self.enqueue_batch(selection.maps.into_values().collect(), cx);
         self.navigate(Tab::Downloads, cx);
     }

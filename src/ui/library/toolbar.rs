@@ -257,7 +257,7 @@ impl Studio {
                     self.selection.is_empty() || self.feed.selecting_range.is_some(),
                     |b| b.opacity(0.5),
                 )
-                .on_click(cx.listener(|s, _, _, cx| s.enqueue_selection(cx)))
+                .on_click(cx.listener(|s, _, w, cx| s.enqueue_selection(w, cx)))
                 .test_support(),
             )
     }

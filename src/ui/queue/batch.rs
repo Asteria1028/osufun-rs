@@ -68,6 +68,7 @@ impl Studio {
                                     .unwrap_or_else(|| Set::from_id(id))
                             })
                             .collect();
+                        s.reset_queue_filter(w, cx);
                         s.enqueue_batch(maps, cx);
                         if invalid == 0 {
                             s.batch.update(cx, |b, cx| b.set_value("", w, cx));

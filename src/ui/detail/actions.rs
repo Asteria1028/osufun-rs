@@ -69,7 +69,7 @@ impl Studio {
             return;
         };
         if self.map_download(sid).opens_queue() {
-            self.navigate(Tab::Downloads, cx);
+            self.show_map_jobs(sid, w, cx);
         } else {
             self.enqueue(vec![map.clone()], cx);
         }

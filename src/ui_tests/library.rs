@@ -111,6 +111,12 @@ fn queue_filters_follow_real_job_numbers_and_keep_global_actions_separate(cx: &m
         assert!(w.find(("queue-job", 29usize)).visible());
         assert!(w.find("clear-jobs").visible());
         assert!(app.read(cx).search_field().read(cx).value().is_empty());
+        w.click(("queue-scope", QueueScope::Done as usize), cx);
+        app.update(cx, |s, cx| s.show_map_jobs(1, w, cx));
+        w.render_frame(cx);
+        assert_eq!(app.read(cx).downloads.filter.len(), 1);
+        assert!(w.find(("queue-job", 0usize)).visible());
+        assert_eq!(app.read(cx).search_field().read(cx).value().as_ref(), "#1");
         w.remove_window();
     })
     .unwrap();
