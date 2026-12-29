@@ -47,6 +47,76 @@ fn both_search_clear_buttons_immediately_restore_the_selected_feed(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn queue_filters_follow_real_job_numbers_and_keep_global_actions_separate(cx: &mut TestAppContext) {
+    use crate::{api::Set, download::Status, studio::QueueScope};
+    cx.update(gpui_kit::init);
+    let mut app = None;
+    let handle = cx.open_window(size(px(888.), px(558.)), |w, cx| {
+        let content = cx.new(|cx| {
+            let mut s = offline_page(Tab::Downloads, false, w, cx);
+            s.library.enqueue(
+                (1..=30).map(|sid| {
+                    let mut m = Set::from_id(sid);
+                    m.title = if sid % 2 == 0 { "Sky" } else { "Moon" }.into();
+                    m
+                }),
+                false,
+            );
+            for (i, j) in s.library.jobs.iter_mut().enumerate() {
+                j.status = if i % 3 == 0 {
+                    Status::Failed("offline".into())
+                } else {
+                    Status::Canceled
+                };
+            }
+            s
+        });
+        app = Some(content.clone());
+        Root::new(content, w, cx)
+    });
+    let app = app.unwrap();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("clear-jobs").visible());
+        let label = w.find(("error", 29usize)).bounds();
+        let job = w.find(("queue-job", 29usize)).bounds();
+        assert!(label.size.width > px(170.) && label.bottom() < job.bottom());
+        let last = w
+            .find(("queue-scope", QueueScope::Canceled as usize))
+            .bounds();
+        assert!(last.right() < px(530.));
+        w.click(("queue-scope", QueueScope::Failed as usize), cx);
+        w.render_frame(cx);
+        assert!(w.find(("queue-job", 27usize)).visible());
+        assert!(w.try_find(("queue-job", 29usize)).is_none());
+        assert!(w.try_find("clear-jobs").is_none() && w.try_find("import-all").is_none());
+        w.press("ctrl-k", cx);
+        w.input("Moon", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let s = app.read(cx);
+        assert!(s.tab == Tab::Downloads);
+        assert_eq!(s.downloads.filter.len(), 5);
+        assert_eq!(s.downloads.filter.retry_count(), 5);
+        assert!(w.find(("queue-job", 24usize)).visible());
+        w.click(("queue-scope", QueueScope::Done as usize), cx);
+        w.render_frame(cx);
+        assert!(w.try_find("retry-all").is_none());
+        w.click("show-all-jobs", cx);
+        w.render_frame(cx);
+        assert!(w.find(("queue-job", 29usize)).visible());
+        assert!(w.find("clear-jobs").visible());
+        assert!(app.read(cx).search_field().read(cx).value().is_empty());
+        w.remove_window();
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn cleanup_preview_selection_and_cancel(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let tmp = tempfile::tempdir().unwrap();

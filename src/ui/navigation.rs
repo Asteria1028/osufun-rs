@@ -169,6 +169,7 @@ impl Studio {
         }
         let scope = match self.tab {
             Tab::Favorites => Some("收藏"),
+            Tab::Downloads => Some("队列"),
             Tab::Cleanup | Tab::Music | Tab::Practice => Some("本机"),
             _ => None,
         };

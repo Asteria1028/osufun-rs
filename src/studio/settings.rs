@@ -685,6 +685,7 @@ impl Studio {
     pub(crate) fn search_field(&self) -> &Entity<InputState> {
         match self.tab {
             Tab::Favorites => &self.favorite_search,
+            Tab::Downloads => &self.queue_search,
             Tab::Cleanup => &self.cleanup.search,
             Tab::Practice => &self.practice.search,
             Tab::Music => &self.music.search,

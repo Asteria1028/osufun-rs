@@ -1,5 +1,6 @@
 //! 只构造可见的下载任务。摘要和侧栏共用下载队列的统计。
 mod batch;
+mod filters;
 mod sources;
 
 use super::*;
@@ -13,7 +14,7 @@ fn mb(n: u64) -> String {
 }
 
 impl Studio {
-    fn job_row(&self, index: usize, cx: &mut Context<Self>) -> Div {
+    fn job_row(&self, index: usize, narrow: bool, cx: &mut Context<Self>) -> Div {
         let job = &self.library.jobs[index];
         let (state, hex) = match &job.status {
             Status::Queued => ("等待中".to_string(), FAINT),
@@ -61,11 +62,26 @@ impl Studio {
             0.
         };
         let hint = state.clone();
+        let status = text(state, 12., hex)
+            .min_w_0()
+            .line_height(px(17.))
+            .truncate()
+            .id(("error", index))
+            .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+            .test_support();
+        let package = text(format!("#{sid}  ·  {}", job.kind.title()), 12., MUTED)
+            .line_height(px(17.))
+            .flex_shrink_0();
+        let info = if narrow {
+            col().w_full().child(package).child(status)
+        } else {
+            row().gap(px(9.)).child(package).child(status)
+        };
         item = item.child(
             col()
                 .flex_1()
                 .min_w_0()
-                .gap(px(5.))
+                .gap(px(if narrow { 3. } else { 5. }))
                 .child(
                     strong(job.map.title.clone(), 15., INK)
                         .truncate()
@@ -83,18 +99,7 @@ impl Studio {
                             s.refresh(cx);
                         })),
                 )
-                .child(
-                    row()
-                        .gap(px(9.))
-                        .child(text(format!("#{sid}  ·  {}", job.kind.title()), 12., MUTED))
-                        .child(
-                            text(state, 12., hex)
-                                .flex_1()
-                                .truncate()
-                                .id(("error", index))
-                                .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
-                        ),
-                )
+                .child(info)
                 .when(job.active(), |el| {
                     el.child(
                         div()
@@ -146,66 +151,58 @@ impl Studio {
                 )),
             );
         }
-        div()
-            .h(px(96.))
-            .px(px(23.))
-            .child(motion::enter(("job", index), item, 5., 0))
+        div().h(px(96.)).px(px(23.)).child(motion::enter(
+            ("job", index),
+            item.id(("queue-job", index)).test_support(),
+            5.,
+            0,
+        ))
     }
 
-    pub(super) fn queue(&self, pane: f32, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn queue(&mut self, pane: f32, width: f32, cx: &mut Context<Self>) -> Div {
         let jobs = &self.library.jobs;
+        self.downloads.filter.update(jobs);
+        let filter = &self.downloads.filter;
+        let filtered = filter.active();
+        let retry = filter.retry_count();
+        let count = filter.len();
         let crate::download::QueueStats {
-            done,
-            skipped,
-            retry,
-            active,
-            can_import,
-            ..
+            active, can_import, ..
         } = jobs.stats();
         let mut list = col().flex_1().min_w_0().child(
             row()
-                .h(px(82.))
+                .h(px(if jobs.is_empty() { 82. } else { 66. }))
                 .px(px(24.))
                 .gap(px(10.))
                 .flex_shrink_0()
                 .child(
                     row()
-                        .min_w_0()
                         .flex_1()
-                        .gap(px(10.))
-                        .when(width - pane < 650., |r| {
-                            r.flex_col().items_start().gap(px(2.))
-                        })
-                        .child(
-                            row()
-                                .gap(px(9.))
-                                .child(icon(I::Download, 21., ACCENT))
-                                .child(strong("下载队列", 21., INK))
-                                .flex_shrink_0(),
-                        )
-                        .when(!jobs.is_empty(), |r| {
-                            r.child(
-                                text(
-                                    if skipped > 0 {
-                                        format!("已完成 {done} · 已跳过 {skipped}")
-                                    } else {
-                                        format!("{done} / {} 已完成", jobs.len())
-                                    },
-                                    13.,
-                                    MUTED,
-                                )
-                                .min_w_0()
-                                .truncate(),
-                            )
-                        }),
+                        .min_w_0()
+                        .gap(px(9.))
+                        .child(icon(I::Download, 21., ACCENT))
+                        .child(strong("下载队列", 21., INK).flex_shrink_0()),
                 )
-                .when(retry, |bar| {
+                .when(retry > 0, |bar| {
                     bar.child(
-                        action("retry-all", I::RotateCw, "全部重试", false).on_click(cx.listener(
-                            |s, _, _, cx| {
-                                s.queue_action(QueueAction::RetryAll, cx);
+                        action(
+                            "retry-all",
+                            I::RotateCw,
+                            if filtered {
+                                "重试所列"
+                            } else {
+                                "全部重试"
                             },
-                        )),
+                            false,
+                        )
+                        .tooltip(move |w, cx| {
+                            Tooltip::new(format!("重试当前列表中 {retry} 个失败或已取消的下载"))
+                                .build(w, cx)
+                        })
+                        .on_click(
+                            cx.listener(|s, _, _, cx| s.queue_action(QueueAction::RetryAll, cx)),
+                        )
+                        .test_support(),
                     )
                 })
                 .when(active > 0 || self.downloads.paused(), |bar| {
@@ -240,7 +237,16 @@ impl Studio {
                         })),
                 ),
         );
-        if jobs.is_empty() {
+        if !jobs.is_empty() {
+            list = list.child(self.queue_tabs(width - pane, cx));
+        }
+        if filtered && count == 0 {
+            list = list.child(
+                empty(I::Search, "没有匹配的任务", "试试其他关键词或任务状态。")
+                    .flex_1()
+                    .child(self.show_all_jobs(cx)),
+            );
+        } else if jobs.is_empty() {
             list = list.child(
                 empty(
                     I::Download,
@@ -268,10 +274,12 @@ impl Studio {
                         &self.downloads.scroll,
                         uniform_list(
                             "jobs",
-                            jobs.len(),
-                            cx.processor(|s, range: Range<usize>, _, cx| {
+                            count,
+                            cx.processor(move |s, range: Range<usize>, _, cx| {
                                 range
-                                    .map(|i| s.job_row(s.library.jobs.len() - 1 - i, cx))
+                                    .filter_map(|row| s.downloads.filter.index(row))
+                                    .filter(|&i| i < s.library.jobs.len())
+                                    .map(|i| s.job_row(i, width - pane < 625., cx))
                                     .collect()
                             }),
                         )
@@ -279,37 +287,44 @@ impl Studio {
                         .size_full(),
                     ),
                 )
-                .child(
-                    row()
-                        .gap(px(10.))
-                        .h(px(68.))
-                        .flex_shrink_0()
-                        .px(px(22.))
-                        .bg(rgb(PANEL))
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .child(
-                            button("clear-jobs")
-                                .px(px(10.))
-                                .text_color(rgb(MUTED))
-                                .child("清除已结束记录")
-                                .tooltip(|w, cx| Tooltip::new("保留本地 .osz 文件").build(w, cx))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.queue_action(QueueAction::ClearFinished, cx);
-                                })),
-                        )
-                        .child(space())
-                        .child(
-                            action("import-all", I::ExternalLink, "批量导入 osu!lazer", true)
-                                .h(px(38.))
-                                .when(!can_import, |b| b.opacity(0.45))
-                                .when(can_import, |b| {
-                                    b.on_click(cx.listener(|s, _, _, cx| {
-                                        s.send_to_lazer(ImportRequest::All, cx);
-                                    }))
-                                }),
-                        ),
-                );
+                .when(filtered, |list| list.child(self.queue_filter_footer(cx)))
+                .when(!filtered, |list| {
+                    list.child(
+                        row()
+                            .gap(px(10.))
+                            .h(px(68.))
+                            .flex_shrink_0()
+                            .px(px(22.))
+                            .bg(rgb(PANEL))
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .child(
+                                button("clear-jobs")
+                                    .test_support()
+                                    .px(px(10.))
+                                    .text_color(rgb(MUTED))
+                                    .child("清除已结束记录")
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new("保留本地 .osz 文件").build(w, cx)
+                                    })
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.queue_action(QueueAction::ClearFinished, cx);
+                                    })),
+                            )
+                            .child(space())
+                            .child(
+                                action("import-all", I::ExternalLink, "批量导入 osu!lazer", true)
+                                    .test_support()
+                                    .h(px(38.))
+                                    .when(!can_import, |b| b.opacity(0.45))
+                                    .when(can_import, |b| {
+                                        b.on_click(cx.listener(|s, _, _, cx| {
+                                            s.send_to_lazer(ImportRequest::All, cx);
+                                        }))
+                                    }),
+                            ),
+                    )
+                });
         }
         row()
             .flex_1()

@@ -70,9 +70,28 @@ pub(crate) struct Jobs {
     rows: Vec<Job>,
     #[serde(skip)]
     stats: OnceLock<QueueStats>,
+    // 只供当前会话判断列表索引是否失效。字节进度既不改状态，也不改曲名。
+    #[serde(skip)]
+    revision: u64,
+    #[serde(skip)]
+    catalog_revision: u64,
 }
 
 impl Jobs {
+    pub(crate) fn revisions(&self) -> (u64, u64) {
+        (self.catalog_revision, self.revision)
+    }
+
+    fn changed(&mut self) {
+        self.stats.take();
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn catalog_changed(&mut self) {
+        self.changed();
+        self.catalog_revision = self.revision;
+    }
+
     pub(crate) fn stats(&self) -> QueueStats {
         *self.stats.get_or_init(|| QueueStats::summarize(&self.rows))
     }
@@ -88,7 +107,7 @@ impl Deref for Jobs {
 
 impl DerefMut for Jobs {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.stats.take();
+        self.changed();
         &mut self.rows
     }
 }
@@ -121,7 +140,7 @@ impl Library {
             .collect();
     }
     pub fn clear_inactive(&mut self) {
-        self.jobs.stats.take();
+        self.jobs.catalog_changed();
         self.jobs.rows.retain(|j| j.active() || j.importing());
         self.jobs.rows.shrink_to_fit();
         self.reindex_jobs();
@@ -196,10 +215,12 @@ impl Library {
                 self.jobs[i] = job;
             } else {
                 self.job_slots.insert((job.map.sid, self.jobs.len()));
-                self.jobs.stats.take();
                 self.jobs.rows.push(job);
             }
             added += 1;
+        }
+        if added != 0 {
+            self.jobs.catalog_changed();
         }
         added
     }

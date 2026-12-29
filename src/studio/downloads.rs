@@ -2,6 +2,7 @@
 //! 可持久化的任务仍保存在 Library 中，暂停、滚动和导入线程只属于本次运行。
 
 use super::{Event, Studio, Tab};
+mod filter;
 use crate::{
     api::Set,
     download::{
@@ -11,6 +12,7 @@ use crate::{
     lazer::{Index, Location},
 };
 use async_channel::{Receiver, Sender};
+pub(crate) use filter::QueueScope;
 use gpui_kit::{Context, UniformListScrollHandle};
 use std::{
     sync::{
@@ -37,6 +39,7 @@ pub(crate) enum QueueAction {
 
 pub(crate) struct Downloads {
     pub scroll: UniformListScrollHandle,
+    pub(crate) filter: filter::QueueFilter,
     paused: bool,
     tx: Sender<Event>,
     imports: Sender<ImportBatch>,
@@ -55,6 +58,7 @@ impl Downloads {
         });
         Self {
             scroll: UniformListScrollHandle::new(),
+            filter: Default::default(),
             paused: false,
             tx,
             imports,
@@ -96,12 +100,13 @@ impl Downloads {
                 job.reset();
             }
             QueueAction::RetryAll => {
-                for job in &mut library.jobs {
-                    if matches!(job.status, Status::Failed(_) | Status::Canceled) {
-                        job.reset();
-                    }
+                if !self.filter.retry_listed(&mut library.jobs) {
+                    return false;
                 }
-                self.paused = false;
+                // 重试筛选结果时，保留手动暂停，避免同时启动列表外的等待任务。
+                if !self.filter.active() {
+                    self.paused = false;
+                }
             }
             QueueAction::ClearFinished => library.clear_inactive(),
             QueueAction::TogglePause => {
@@ -295,6 +300,55 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_search_reuses_matches_and_retries_only_visible_tasks() {
+        let mut lib = Library::default();
+        lib.enqueue(
+            (1..=8000).map(|id| {
+                let mut row = Set::from_id(id);
+                row.artist = if id % 2 == 0 { "Skyline" } else { "Summer" }.into();
+                row
+            }),
+            false,
+        );
+        let mut queue = filter::QueueFilter::default();
+        lib.jobs[7].status = Status::Canceled;
+        for i in [0, 1, 5, 7999] {
+            lib.jobs[i].status = Status::Failed("offline".to_string());
+        }
+        lib.jobs[3].status = Status::Running;
+        let token = lib.jobs[3].cancel.clone();
+        queue.search("skyline");
+        queue.select(QueueScope::Failed);
+        queue.update(&lib.jobs);
+        assert_eq!(queue.count(QueueScope::All), 4000);
+        assert_eq!(queue.len(), 3);
+        assert_eq!(queue.index(0), Some(7999));
+        assert_eq!(queue.index(2), Some(1));
+        let versions = lib.jobs.revisions();
+        for n in 1..=300 {
+            assert!(lib.update_progress(4, &token, n, 500));
+            queue.update(&lib.jobs);
+            assert_eq!(lib.jobs.revisions(), versions);
+        }
+        assert!(queue.retry_listed(&mut lib.jobs));
+        queue.update(&lib.jobs);
+        assert_eq!(queue.len(), 0);
+        assert_eq!(queue.retry_count(), 0);
+        assert_eq!(lib.jobs[7].status, Status::Canceled);
+        assert!(matches!(lib.jobs[0].status, Status::Failed(_)));
+        assert_eq!(lib.jobs[7999].status, Status::Queued);
+        let mut replacement = Set::from_id(8);
+        replacement.artist = "Summer".into();
+        lib.enqueue([replacement], false);
+        queue.update(&lib.jobs);
+        assert_eq!(queue.count(QueueScope::All), 3999);
+        lib.clear_inactive();
+        queue.select(QueueScope::Active);
+        queue.update(&lib.jobs);
+        assert_eq!(queue.index(0), Some(7998));
+    }
 
     #[test]
     fn queue_actions_preserve_running_jobs_and_reset_only_retryable_jobs() {

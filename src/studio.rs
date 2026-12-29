@@ -22,6 +22,7 @@ mod viewer;
 mod work;
 
 pub(crate) use downloads::QueueAction;
+pub(crate) use downloads::QueueScope;
 pub(crate) use images::{Images, SizeClass};
 pub(crate) use music::{Music, MusicPanel, Order};
 pub(crate) use viewer::movie;
@@ -123,6 +124,7 @@ pub struct Studio {
     pub hub: Hub,
     pub search: Entity<InputState>,
     favorite_search: Entity<InputState>,
+    queue_search: Entity<InputState>,
     favorite_filter: discovery::FavoriteFilter,
     pub batch: Entity<TextareaState>,
     pub bulk: Bulk,
@@ -234,6 +236,12 @@ impl Studio {
             cx,
             "搜索收藏中的歌曲、谱师或 ID",
             Studio::filter_favorites,
+        );
+        let queue_search = map_search::search_box(
+            window,
+            cx,
+            "搜索下载记录中的歌曲或 ID",
+            Studio::filter_downloads,
         );
         let batch = cx.new(|cx| {
             TextareaState::new(window, cx).rows(5).placeholder(
@@ -367,6 +375,7 @@ impl Studio {
             music: music::Music::new(window, &library.settings, cx),
             search,
             favorite_search,
+            queue_search,
             favorite_filter: Default::default(),
             batch,
             focus,
