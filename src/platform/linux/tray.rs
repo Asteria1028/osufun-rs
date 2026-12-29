@@ -34,7 +34,7 @@ impl ksni::Tray for Tray {
             .map(|(label, quit)| {
                 StandardItem {
                     label: label.into(),
-                    activate: Box::new(move |tray: &mut Self| {
+                    activate: Box::new(move |tray: &mut Self, _| {
                         let _ = tray.0.try_send(quit);
                     }),
                     ..Default::default()
