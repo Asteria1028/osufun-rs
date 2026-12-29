@@ -69,12 +69,6 @@ fn practice_loads_selected_native_comparison_paused_and_releases_both(cx: &mut T
         if index == 1 {
             cx.simulate_window_visibility_change(handle.into(), WindowVisibility::Hidden);
         }
-        let start = Instant::now();
-        while !cx.update(|cx| view.read(cx).preview.is_open()) {
-            cx.run_until_parked();
-            assert!(start.elapsed() < Duration::from_secs(5), "未打开练习回放");
-            std::thread::sleep(Duration::from_millis(5));
-        }
         wait_for_load(cx, &view);
         cx.run_until_parked();
         if index == 1 {

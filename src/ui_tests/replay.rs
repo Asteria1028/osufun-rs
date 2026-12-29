@@ -41,7 +41,14 @@ fn wait_for_load(cx: &mut TestAppContext, view: &Entity<Studio>) {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
-        if cx.update(|cx| !matches!(view.read(cx).preview.state(), PreviewState::Loading(_))) {
+        // 练习室先异步查询两局的文件，期间播放器仍是 Closed。
+        // 每次调度后先检查最终状态，避免已完成的任务在繁忙机器上被误报为超时。
+        if cx.update(|cx| {
+            matches!(
+                view.read(cx).preview.state(),
+                PreviewState::Ready(_) | PreviewState::Failed(_)
+            )
+        }) {
             break;
         }
         assert!(start.elapsed() < Duration::from_secs(8), "回放任务超时");
