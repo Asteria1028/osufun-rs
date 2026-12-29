@@ -752,6 +752,7 @@ fn exercise_profile_replay(rounds: usize, compare: bool) -> Result<()> {
                 let skin = track.skin.as_ref().map(Arc::downgrade);
                 let story = track.storyboard.as_ref().map(Arc::downgrade);
                 let video = track.video.as_ref().map(Arc::downgrade);
+                let timeline = std::rc::Rc::downgrade(&playback.read(cx).timeline_bounds);
                 // 实战手速会切到击打组，先回到目标曲线所在的分组，再操作可见按钮。
                 use crate::preview::recording::analysis::Metric;
                 let first = Metric::visible(track.data.is_variable())[0];
@@ -770,6 +771,23 @@ fn exercise_profile_replay(rounds: usize, compare: bool) -> Result<()> {
                     });
                     w.render_frame(cx);
                 }
+                // 让时间提示、浮层与快捷操作真正进一次绘制树，再检查关闭后能否释放。
+                w.click("viewer-expand", cx);
+                w.render_frame(cx);
+                w.hover("replay-timeline", cx);
+                w.render_frame(cx);
+                assert!(w.find("timeline-time").visible());
+                for id in [
+                    "replay-tools",
+                    "viewer-keys",
+                    "viewer-keys-close",
+                    "viewer-expand",
+                ] {
+                    w.click(id, cx);
+                    w.render_frame(cx);
+                }
+                assert!(w.find("review-plot").visible());
+                assert_eq!(view.read(cx).preview.playback(), Some(&playback));
                 w.click("replay-settings", cx);
                 w.render_frame(cx);
                 assert!(w.find("skin-active").visible());
@@ -779,6 +797,7 @@ fn exercise_profile_replay(rounds: usize, compare: bool) -> Result<()> {
                 w.render_frame(cx);
                 move || {
                     chart.strong_count() == 0
+                        && timeline.strong_count() == 0
                         && points.strong_count() == 0
                         && replay.strong_count() == 0
                         && tempos.strong_count() == 0
