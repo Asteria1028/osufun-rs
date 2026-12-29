@@ -6,6 +6,9 @@ description = "Browse beatmaps, play local music and review scores for osu!lazer
 repository = "https://github.com/Asteria1028/osufun-rs"
 
 [features]
+default = ["gpui-kit/gpui-pre", "gpui-kit/web-threads"]
+# 使用 --no-default-features --features gpui-fast 单独编译 Fast 后端。
+gpui-fast = ["gpui-kit/gpui-fast"]
 ui-tests = ["gpui-kit/test-support"]
 
 [dependencies]
@@ -15,7 +18,7 @@ base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "7"
 fastrand = "2"
-gpui-kit = "1"
+gpui-kit = { version = "1.2", default-features = false, features = ["component", "assets", "x11"] }
 html-escape = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 kugou_sdk = { version = "0.2.9", default-features = false }
