@@ -85,7 +85,7 @@ impl Studio {
         }
         let available = width - 68.;
         let translation_size = if spacious {
-            (width / 36.).clamp(16., 22.)
+            (width / 36.).clamp(16., 22.).floor()
         } else if width < 480. || height < 410. {
             14.
         } else {
@@ -167,23 +167,24 @@ impl Studio {
             } else {
                 0.
             };
+            // GPUI 会按精确字号缓存字形。逐帧插值字号会让同一句歌词留下大量
+            // 不可复用的字形。用整数选定排版字号，滚动、明暗和强调条仍连续过渡。
             let size = desired
                 .min((available * 1.85 / lyric_width_em(&line.original).max(1.)).max(14.))
-                .min((step - 3. - reserved) / 2.56);
+                .min((step - 3. - reserved) / 2.56)
+                .floor()
+                .max(1.);
             let y = height / 2. - step / 2. + (i as f32 - middle as f32) * step;
             let mut tip = line.original.clone();
-            let mut phrase = col().flex_1().min_w_0().gap(px(2.)).child(motion::spring(
-                ("lyric-size", i),
+            let mut phrase = col().flex_1().min_w_0().gap(px(2.)).child(
                 strong(line.original.clone(), size, light)
+                    .line_height(px(size * 1.28))
                     .line_clamp(2)
                     .text_ellipsis()
                     .when(focused, |s| s.font_weight(FontWeight::BOLD))
                     .id(("lyric-original", i))
                     .test_support(),
-                size,
-                None,
-                |s, v| s.text_size(px(v)).line_height(px(v * 1.28)),
-            ));
+            );
             if let Some(translation) = translation {
                 tip.push('\n');
                 tip.push_str(translation);

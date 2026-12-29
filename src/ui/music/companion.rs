@@ -450,6 +450,8 @@ fn lyric_line(
     color: u32,
     primary: bool,
 ) -> impl IntoElement {
+    // 窗口缩放和不同长度的歌词共用有限的字号，避免为每个小数尺寸缓存字形。
+    let size = size.floor().max(1.);
     let value = SharedString::from(value.to_owned());
     let line = || {
         div()

@@ -18,6 +18,51 @@ fn assert_round_hover(window: &gpui_kit::Window, id: &'static str) {
 }
 
 #[gpui_kit::test]
+fn immersive_lyrics_keep_text_metrics_stable_during_line_animation(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    cx.update(gpui_kit::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(2560.), px(1440.)), |w, cx| {
+        let app = cx.new(|cx| {
+            let mut s = offline_page(Tab::Music, true, w, cx);
+            s.music.immersive = true;
+            s.music.current = Some(0);
+            s.music.ready = true;
+            s.music.words.sheet = Some(
+                crate::lyrics::Sheet::parse("[00:00]第一行\n[00:03]第二行\n[00:06]第三行")
+                    .unwrap()
+                    .into(),
+            );
+            s
+        });
+        view = Some(app.clone());
+        Root::new(app, w, cx)
+    });
+    let heights = |cx: &mut TestAppContext| {
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            [0usize, 1].map(|i| w.find(("lyric-original", i)).bounds().size.height)
+        })
+        .unwrap()
+    };
+    let [active, idle] = heights(cx);
+    assert!(active > idle);
+    cx.update(|cx| {
+        view.unwrap().update(cx, |s, cx| {
+            s.music.position = Duration::from_secs(3);
+            cx.notify();
+        });
+    });
+    // 换行时可以移动、淡入，但不应每帧排出新字号并把字形留在图集里。
+    for _ in 0..16 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        assert_eq!(heights(cx), [idle, active]);
+    }
+    cx.update_window(handle.into(), |_, w, _| w.remove_window())
+        .unwrap();
+}
+
+#[gpui_kit::test]
 fn player_layout_search_and_samples(cx: &mut TestAppContext) {
     use crate::{
         api::Set,
