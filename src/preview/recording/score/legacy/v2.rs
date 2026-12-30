@@ -1,7 +1,6 @@
 //! 旧版标准模式 ScoreV2。计分组成见
 //! [osu! 论坛的计分说明](https://osu.ppy.sh/community/forums/topics/1887515)。
-//! 参考 danser-go 对连击分、滑条与准确率精度的记录。
-//! [danser-go 的 ScoreV2 实现](https://github.com/Wieku/danser-go/blob/master/app/rulesets/osu/scorev2.go)。
+//! 计分以两项独立的统计量表示，满分通过等差数列直接计算，无需生成模拟击打。
 use super::super::{MAX_EVENTS, judgement};
 use super::{AtomicBool, Beatmap, Event, Grade, Ordering, Part, Result, ScoreTimeline, ensure};
 use rosu_map::section::hit_objects::{CurveBuffers, HitObjectKind};
@@ -58,10 +57,12 @@ impl Maximum {
     }
 }
 
+/// 普通分与「分值 × 连击数」分开累计。两项均为整数，整个加权比值只做一次除法。
 #[derive(Default)]
 struct Play {
     combo: u32,
-    weighted: u64,
+    base: u32,
+    moment: u64,
     hits: u32,
     raw: u32,
     bonus: u32,
@@ -70,27 +71,29 @@ struct Play {
 impl Play {
     fn apply(&mut self, e: &Event) {
         let points = super::value(e);
-        if e.result == Grade::Miss || e.result == Grade::Drop && e.part != Part::Tail {
-            self.combo = 0;
-        } else if points > 0 && e.part != Part::Slider {
-            self.combo += 1;
-        }
-        self.weighted += u64::from(points) * u64::from(10 + self.combo);
-        if matches!(e.part, Part::Circle | Part::Slider | Part::Spinner) {
-            self.raw += points;
+        let main = matches!(e.part, Part::Circle | Part::Slider | Part::Spinner);
+        if main {
             self.hits += 1;
+            self.raw += points;
         }
+        self.combo = match (e.result, e.part) {
+            (Grade::Miss, _) => 0,
+            (Grade::Drop, Part::Tail) => self.combo,
+            (Grade::Drop, _) => 0,
+            (_, Part::Slider) => self.combo,
+            _ => self.combo + 1,
+        };
+        self.base += points;
+        self.moment += u64::from(points) * u64::from(self.combo);
     }
 
     fn score(&self, max: &Maximum, multiplier: f64) -> u32 {
-        let combo = self.weighted as f64 / max.weighted as f64 * 700_000.;
-        // 准确率的微小误差经十次方放大后可能跨过半分，最后再统一取整。
-        let accuracy = if self.hits == 0 {
-            0.
-        } else {
-            let acc = f64::from(self.raw) / f64::from(300 * self.hits);
-            acc.powi(10) * (f64::from(self.hits) / f64::from(max.objects)) * 300_000.
-        };
+        let earned = 10 * u64::from(self.base) + self.moment;
+        let combo = earned as f64 / max.weighted as f64 * 700_000.;
+        // 无主判定时完成度为零。使用双精度直到合并奖励和倍率，避免临界值偏离一分。
+        let completed = f64::from(self.hits) / f64::from(max.objects);
+        let fraction = f64::from(self.raw) / f64::from(300 * self.hits.max(1));
+        let accuracy = fraction.powi(10) * completed * 300_000.;
         ((combo + accuracy + f64::from(self.bonus)) * multiplier).round_ties_even() as u32
     }
 }
@@ -148,6 +151,27 @@ mod tests {
             offset_ms: None,
             node: 0,
         }
+    }
+
+    #[test]
+    fn weighted_parts_agree_with_a_full_combo_including_the_tail() {
+        let mut play = Play::default();
+        for (part, grade) in [
+            (Part::Circle, Grade::Great),
+            (Part::Head, Grade::Hit),
+            (Part::Repeat(1), Grade::Hit),
+            (Part::Tail, Grade::Hit),
+            (Part::Slider, Grade::Great),
+        ] {
+            play.apply(&event(part, grade));
+        }
+        let max = Maximum {
+            weighted: series(0, 1, 300) + series(1, 3, 30) + 14 * 300,
+            objects: 2,
+        };
+        assert_eq!(play.score(&max, 1.), 1_000_000);
+        play.apply(&event(Part::Slider, Grade::Miss));
+        assert_eq!(play.combo, 0);
     }
 
     #[test]

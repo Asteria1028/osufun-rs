@@ -1,87 +1,76 @@
 //! stable 的滑条按录像采样推进。路径分段取整、提前点头与节点时刻统一在这里处理。
 //! [滑条结构](https://github.com/ppy/osu/wiki/Anatomy-of-a-slider)、
 //! [osu! PR #24762](https://github.com/ppy/osu/pull/24762)。
-//! 旧版折线时钟另对照 danser-go 的 calculateFollowPointsStable。
-//! [旧版滑条路径](https://github.com/Wieku/danser-go/blob/master/app/beatmap/objects/slider.go)。
+//! 节点时刻依据 [SliderEventGenerator](https://github.com/ppy/osu/blob/2026.1223.1/osu.Game/Rulesets/Objects/SliderEventGenerator.cs)。
+//! 实际到期顺序由录帧和连续跟随区间确定，缺帧时不补造按键。
 use super::{
-    Budget, Frame, Input, NodeTime, Part, Result, Schedule, TAIL_LENIENCY, TrackingFrames,
-    TrackingKeys, first_tracking,
+    Budget, Event, Frame, Grade, Input, NodeTime, Part, Result, Schedule, TAIL_LENIENCY,
+    TrackingFrames, TrackingKeys, first_tracking,
 };
 use rosu_map::util::Pos;
 
-/// stable 以本帧已经到期的节点数决定分值。尾判提前 36 ms，可能与
-/// 末刻度同时到期，甚至比它更早。保留两个真实节点，只改变刻度的分值。
-/// 参考 [滑条判定顺序](https://github.com/Wieku/danser-go/blob/master/app/rulesets/osu/slider.go#L315-L354)。
-pub(super) fn mark_end_value(
-    nodes: &mut [super::Event],
-    tail: f32,
-    replay: &crate::replay::Replay,
-) {
-    let max_gap = 2. * Frame::sample_interval(replay.clock_rate) + 1.;
-    if nodes
-        .last()
-        .is_none_or(|e| e.part != Part::Tick || e.ms + max_gap < tail)
-    {
+/// 尾判和末刻度可能落入同一个采样窗口。只改变这批刻度的计分权重，
+/// 仍保留它们各自的命中时间、音效和连击。缺帧时只接受门槛之后的刻度。
+pub(super) fn mark_end_value(nodes: &mut [Event], tail: f32, replay: &crate::replay::Replay) {
+    let Some(last) = nodes.last().filter(|e| e.part == Part::Tick) else {
+        return;
+    };
+    let gap = 2. * Frame::sample_interval(replay.clock_rate) + 1.;
+    if last.ms + gap < tail {
         return;
     }
     let frames = replay.frames();
-    let idx = frames.partition_point(|f| f.ms < tail);
-    let Some(frame) = frames.get(idx) else {
-        return;
-    };
-    let previous = idx
-        .checked_sub(1)
-        .and_then(|i| frames.get(i))
-        .map_or(f32::NEG_INFINITY, |f| f.ms);
-    for tick in nodes.iter_mut().rev() {
-        if tick.part != Part::Tick || tick.ms <= previous {
-            break;
-        }
-        // 遇到大段缺帧时，时间更早的节点可能在空档中已经结算。
-        if tick.result == super::Grade::Hit && (tick.ms >= tail || frame.ms - previous <= max_gap) {
-            tick.legacy_end_value = true;
-        }
+    let (past, future) = frames.split_at(frames.partition_point(|f| f.ms < tail));
+    let Some(judge) = future.first() else { return };
+    let prev = past.last().map_or(f32::NEG_INFINITY, |f| f.ms);
+    let contiguous = judge.ms - prev <= gap;
+    let due = nodes
+        .iter_mut()
+        .rev()
+        .take_while(|e| e.part == Part::Tick && e.ms > prev);
+    for tick in due.filter(|e| e.result == Grade::Hit && (contiguous || e.ms >= tail)) {
+        tick.legacy_end_value = true;
     }
 }
 
 impl Schedule<'_> {
-    /// 折线端点的时间先向下取整，再在相邻两点间插值。以每次折返的真实
-    /// 起点定位，不把每次的小数误差累加到下一段。不展开「段数 × 折返数」。
+    /// 将折返视为原始曲线的反向视图。沿时间递增方向二分，单个区间只计算
+    /// 两个端点的取整时间。即使折返数很大，也无需构造展开后的轨迹表。
     pub(super) fn legacy_position(&self, ms: f64) -> Option<Pos> {
         let curve = self.legacy.as_ref()?;
-        if self.span_ms < 1. || self.length <= 0. {
-            return None;
-        }
         let path = curve.path();
-        let n = path.len().min(curve.lengths().len());
-        if n < 2 {
+        let lengths = curve.lengths();
+        let len = path.len().min(lengths.len());
+        if len < 2 || self.span_ms < 1. || self.length <= 0. {
             return None;
         }
-        let lengths = &curve.lengths()[..n];
-        let span = (((ms - self.start).max(0.) / self.span_ms).floor() as i32).min(self.spans - 1);
-        let backwards = span % 2 == 1;
-        let origin = self.start + f64::from(span) * self.span_ms;
-        let time = |d: f64| {
-            let traveled = if backwards { self.length - d } else { d };
-            (origin + traveled / self.velocity).floor()
+        let span = ((ms - self.start) / self.span_ms)
+            .floor()
+            .clamp(0., f64::from(self.spans - 1));
+        let reverse = (span as i32) % 2 != 0;
+        let origin = self.start + span * self.span_ms;
+        let vertex = |i: usize| if reverse { len - 1 - i } else { i };
+        let at = |i: usize| {
+            let d = lengths[vertex(i)];
+            let offset = if reverse { self.length - d } else { d };
+            (origin + offset / self.velocity).floor()
         };
-        let segment = if backwards {
-            lengths.partition_point(|&d| time(d) >= ms)
-        } else {
-            lengths.partition_point(|&d| time(d) < ms)
+        let (mut lo, mut hi) = (0, len - 1);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if at(mid) < ms {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
-        .clamp(1, n - 1);
-        let (a, b) = if backwards {
-            (segment, segment - 1)
-        } else {
-            (segment - 1, segment)
-        };
-        let (start, end) = (time(lengths[a]), time(lengths[b]));
-        if end <= start {
-            return Some(path[b]);
+        let (begin, finish) = (at(lo), at(hi));
+        if finish <= begin {
+            return Some(path[vertex(hi)]);
         }
-        let progress = ((ms - start) / (end - start)).clamp(0., 1.) as f32;
-        Some(path[a] + (path[b] - path[a]) * progress)
+        let t = ((ms - begin) / (finish - begin)).clamp(0., 1.) as f32;
+        let from = path[vertex(lo)];
+        Some(from + (path[vertex(hi)] - from) * t)
     }
 }
 
