@@ -20,8 +20,8 @@ struct Clip {
     mask: Mask,
 }
 
-fn viewport(pixels: &Pixmap, wide: bool) -> (Bounds<Pixels>, f32, [u32; 4]) {
-    let (w, h) = (pixels.width() as f32, pixels.height() as f32);
+fn viewport([width_px, height_px]: [u32; 2], wide: bool) -> (Bounds<Pixels>, f32, [u32; 4]) {
+    let (w, h) = (width_px as f32, height_px as f32);
     let scale = (w / 640.).min(h / 480.);
     let width = ((if wide { 480. * 16. / 9. } else { 640. }) * scale).min(w);
     let height = (480. * scale).min(h);
@@ -31,12 +31,7 @@ fn viewport(pixels: &Pixmap, wide: bool) -> (Bounds<Pixels>, f32, [u32; 4]) {
     (
         bounds,
         scale,
-        [
-            pixels.width(),
-            pixels.height(),
-            x.round() as u32,
-            y.round() as u32,
-        ],
+        [width_px, height_px, x.round() as u32, y.round() as u32],
     )
 }
 
@@ -158,7 +153,38 @@ pub(crate) struct Layer {
     active: Vec<usize>,
 }
 
+/// 不依赖具体图形 API。批绘制端可通过裁剪矩形代替整张像素遮罩。
+pub(crate) trait Sprites {
+    fn size(&self) -> [u32; 2];
+    fn clip(&mut self, area: [u32; 4]);
+    fn sprite(&mut self, id: usize, image: &Pixmap, area: [f32; 4], style: SpriteStyle);
+}
+
+enum Target<'a> {
+    Pixels(&'a mut Pixmap),
+    Batch(&'a mut dyn Sprites),
+}
+
+impl Target<'_> {
+    fn size(&self) -> [u32; 2] {
+        match self {
+            Self::Pixels(p) => [p.width(), p.height()],
+            Self::Batch(b) => b.size(),
+        }
+    }
+}
+
 impl Layer {
+    pub(crate) fn enqueue(
+        &mut self,
+        batch: &mut dyn Sprites,
+        story: &Storyboard,
+        ms: f32,
+        front: bool,
+    ) {
+        self.draw(&mut Target::Batch(batch), story, ms, front);
+    }
+
     pub(crate) fn paint(
         &mut self,
         pixels: &mut Pixmap,
@@ -172,16 +198,30 @@ impl Layer {
             pixels.fill(Color::from_rgba8(10, 11, 20, 255));
             return;
         }
+        self.draw(&mut Target::Pixels(pixels), story, ms, front);
+        // 背景、视频、后景全部合成后再暗化，保留加色顺序。前景不参与暗化。
+        if shade > 0 {
+            darken(pixels, shade);
+        }
+    }
+
+    fn draw(&mut self, target: &mut Target<'_>, story: &Storyboard, ms: f32, front: bool) {
         let scene = &story.scenes[usize::from(front)];
         if ms.is_finite() && !scene.sprites.is_empty() {
             scene.active_into(ms, &mut self.active);
             if !self.active.is_empty() {
-                let (bounds, scale, dims) = viewport(pixels, story.script.widescreen);
+                let size = target.size();
+                let (bounds, scale, dims) = viewport(size, story.script.widescreen);
+                if let Target::Batch(batch) = target {
+                    let [w, h, x, y] = dims;
+                    batch.clip([x, y, w - 2 * x, h - 2 * y]);
+                }
                 if self.clip.as_ref().is_some_and(|old| old.dims != dims) {
                     self.clip = None;
                 }
-                let needs_mask = dims[2] > 0 || dims[3] > 0;
-                let area = pixels.width() as usize * pixels.height() as usize;
+                let needs_mask =
+                    matches!(target, Target::Pixels(_)) && (dims[2] > 0 || dims[3] > 0);
+                let area = size[0] as usize * size[1] as usize;
                 let limit = if needs_mask {
                     MAX_BYTES.saturating_sub(area)
                 } else {
@@ -224,22 +264,17 @@ impl Layer {
                         continue;
                     };
                     self.textures
-                        .draw(pixels, texture, rect, style, clip, &mut budget);
+                        .draw(target, texture, rect, style, clip, &mut budget);
                     draws += 1;
                 }
             }
-        }
-        // 输入底图尚未调暗。背景、视频、下层故事板全部合成后只做一次纯色叠加，
-        // 保留饱和加色的正确顺序。覆盖层位于物件上方，不参与背景暗化。
-        if shade > 0 {
-            darken(pixels, shade);
         }
     }
 }
 
 /// 全屏遮罩无裁剪和抗锯齿。按 tiny-skia 的低精度 SourceOver 取整，
 /// 连续处理预乘 RGBA，避免每帧把整幅视频再走一遍通用画笔流水线。
-fn darken(pixels: &mut Pixmap, shade: u8) {
+pub(crate) fn darken(pixels: &mut Pixmap, shade: u8) {
     let alpha = (u16::from(shade) * 255 + 50) / 100;
     let tint = [10, 11, 20, 255].map(|v: u16| ((v * alpha + 127) / 255) as u8);
     for rgba in pixels.data_mut().as_chunks_mut::<4>().0 {
@@ -252,7 +287,7 @@ fn darken(pixels: &mut Pixmap, shade: u8) {
 impl Textures {
     fn draw(
         &mut self,
-        pixels: &mut Pixmap,
+        target: &mut Target<'_>,
         texture: &Texture,
         rect: Bounds<Pixels>,
         style: SpriteStyle,
@@ -274,11 +309,22 @@ impl Textures {
         let area = |center: f32, r: f32, max: u32| {
             ((center + r).ceil().min(max as f32) - (center - r).floor().max(0.)).max(0.) as usize
         };
-        let cost = area(cx, rx, pixels.width()).saturating_mul(area(cy, ry, pixels.height()));
+        let [width, height] = target.size();
+        let cost = area(cx, rx, width).saturating_mul(area(cy, ry, height));
         if cost == 0 || cost > budget.pixels {
             return;
         }
         budget.pixels -= cost;
+        let pixels = match target {
+            Target::Pixels(dst) => dst,
+            Target::Batch(batch) => {
+                // 只上传一次预乘原色图，逐帧变化的色调和透明度作为绘制参数传递。
+                if let Some(bitmap) = self.get(texture, WHITE, budget) {
+                    batch.sprite(texture.image.id.0, bitmap, [cx, cy, w, h], style);
+                }
+                return;
+            }
+        };
         // 只有跨过故事板边界的精灵才需要逐像素读取遮罩。
         let mask = clip.and_then(|clip| {
             let [width, height, x, y] = clip.dims;

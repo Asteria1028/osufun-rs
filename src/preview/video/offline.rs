@@ -2,7 +2,10 @@
 //! 两次导出互不共享解码器，单次导出的顺序读始终复用同一个 FFmpeg 进程。
 mod scale;
 
-use super::{FPS, Local, Resources, Video, ffmpeg::Decoder};
+use super::{
+    Local, Resources, Video,
+    ffmpeg::{Decoder, Profile},
+};
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
 use resvg::tiny_skia::{
@@ -33,11 +36,19 @@ struct Frame {
     image: Pixmap,
 }
 
+pub(crate) struct RawFrame<'a> {
+    pub slot: u32,
+    pub image: &'a RgbaImage,
+    pub offset: (f32, f32),
+}
+
 pub(crate) struct Offline {
     input: Input,
+    profile: Profile,
     start: f32,
     offset: (f32, f32),
     frame: Option<Frame>,
+    raw: Option<(u32, RgbaImage)>,
     scaler: scale::Scaler,
 }
 
@@ -51,6 +62,7 @@ pub(crate) fn open(video: &Video, ffmpeg: &Path, cancel: &AtomicBool) -> Result<
     let spec = &video.spec;
     // 片段可能在视频开始前就已结束，第一次确实需要视频时再解压。
     Ok(Offline {
+        profile: Profile::default(),
         input: Input::Pending {
             source: video.source.clone(),
             name: spec.name.clone(),
@@ -59,11 +71,34 @@ pub(crate) fn open(video: &Video, ffmpeg: &Path, cancel: &AtomicBool) -> Result<
         start: spec.ms,
         offset: (spec.x, spec.y),
         frame: None,
+        raw: None,
         scaler: scale::Scaler::default(),
     })
 }
 
 impl Offline {
+    pub(crate) fn hd(mut self, height: u32, fps: u32) -> Self {
+        self.profile = Profile::hd(height, fps);
+        self
+    }
+
+    /// 编辑器只保留最后的预览帧和已解压的本机源。进程在工作线程上结束，
+    /// 视频结尾或解码失败时丢弃会话，之后往回拖仍能重新取帧。
+    pub(crate) fn suspend(mut self) -> Option<Self> {
+        match &mut self.input {
+            Input::Running { decoder, .. } => decoder.suspend(),
+            Input::Closed => return None,
+            Input::Pending { .. } => {}
+        }
+        Some(self)
+    }
+
+    fn slot(&self, ms: f32) -> Option<u32> {
+        let elapsed = ms - self.start;
+        (elapsed.is_finite() && elapsed >= 0. && !matches!(self.input, Input::Closed))
+            .then(|| (elapsed * self.profile.fps as f32 / 1000.).floor() as u32)
+    }
+
     fn read(&mut self, slot: u32, cancel: &AtomicBool) -> Result<Option<RgbaImage>> {
         if let Input::Pending {
             source,
@@ -79,7 +114,8 @@ impl Offline {
                 .to_ascii_lowercase();
             let file = Local::open(source, name, &ext, cancel)?;
             check(cancel)?;
-            let decoder = Decoder::with_program(file.path(), &ext, program.clone())?;
+            let decoder = Decoder::with_program(file.path(), &ext, program.clone())?
+                .with_profile(self.profile);
             self.input = Input::Running {
                 decoder,
                 _file: file,
@@ -92,6 +128,42 @@ impl Offline {
         decoder.frame(slot, cancel)
     }
 
+    fn source(&mut self, slot: u32, cancel: &AtomicBool) -> Result<Option<RgbaImage>> {
+        match self.read(slot, cancel) {
+            Ok(Some(image)) => {
+                check(cancel)?;
+                Ok(Some(image))
+            }
+            result => {
+                self.input = Input::Closed;
+                self.frame = None;
+                self.raw = None;
+                self.scaler = scale::Scaler::default();
+                check(cancel)?;
+                if result.is_err() {
+                    eprintln!("导出时无法读取视频，已回退至静态背景");
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// 保留解码器的 BGRA 布局，由显卡按目标尺寸缩放。一个源帧可能对应多个输出帧。
+    pub(crate) fn raw(&mut self, ms: f32, cancel: &AtomicBool) -> Result<Option<RawFrame<'_>>> {
+        check(cancel)?;
+        let Some(slot) = self.slot(ms) else {
+            return Ok(None);
+        };
+        if self.raw.as_ref().is_none_or(|(last, _)| *last != slot) {
+            self.raw = self.source(slot, cancel)?.map(|image| (slot, image));
+        }
+        Ok(self.raw.as_ref().map(|(n, image)| RawFrame {
+            slot: *n,
+            image,
+            offset: self.offset,
+        }))
+    }
+
     /// 只有用不透明视频覆盖整张画布时才返回 true。否则由调用方写入静态底图。
     pub(crate) fn blit(
         &mut self,
@@ -101,12 +173,9 @@ impl Offline {
         cancel: &AtomicBool,
     ) -> Result<bool> {
         check(cancel)?;
-        let elapsed = ms - self.start;
-        if !elapsed.is_finite() || elapsed < 0. || dim >= 100 || matches!(self.input, Input::Closed)
-        {
+        let Some(slot) = self.slot(ms).filter(|_| dim < 100) else {
             return Ok(false);
-        }
-        let slot = (elapsed * FPS as f32 / 1000.).floor() as u32;
+        };
         let (w, h) = (pixels.width(), pixels.height());
         if self
             .frame
@@ -120,9 +189,8 @@ impl Offline {
             .as_ref()
             .is_none_or(|f| f.slot != slot || f.dim != dim)
         {
-            match self.read(slot, cancel) {
-                Ok(Some(raw)) => {
-                    check(cancel)?;
+            match self.source(slot, cancel)? {
+                Some(raw) => {
                     // 60/120 fps 输出常连续使用同一张 24 fps 视频帧。只留一次缩放结果，
                     // 后续帧复用这块内存，4K 最高额外占用约 32 MiB。
                     let image = match self.frame.take() {
@@ -133,16 +201,7 @@ impl Offline {
                     paint(&mut frame.image, raw, self.offset, dim, &mut self.scaler);
                     self.frame = Some(frame);
                 }
-                result => {
-                    self.input = Input::Closed;
-                    self.frame = None;
-                    self.scaler = scale::Scaler::default();
-                    check(cancel)?;
-                    if result.is_err() {
-                        eprintln!("导出时无法读取视频，已回退至静态背景");
-                    }
-                    return Ok(false);
-                }
+                None => return Ok(false),
             }
         }
         check(cancel)?;

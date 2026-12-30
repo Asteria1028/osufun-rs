@@ -1,6 +1,6 @@
 //! Linux 的视频解码后端，也是 Windows 系统解码器不支持某种格式时的后备。
 //! 只将本地常规文件交给指定封装格式的解码器，不允许读取播放列表和网络协议。
-use super::{FPS, MAX_PIXELS};
+use super::FPS;
 use anyhow::{Context, Result, bail, ensure};
 use image::RgbaImage;
 use std::{
@@ -20,6 +20,34 @@ pub(super) struct Decoder {
     path: PathBuf,
     format: &'static str,
     stream: Option<Stream>,
+    profile: Profile,
+}
+
+/// 实时播放器和编辑器预览固定使用小帧。仅最终导出可请求更高清的源视频。
+#[derive(Clone, Copy)]
+pub(super) struct Profile {
+    width: u32,
+    height: u32,
+    pub fps: u32,
+}
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            width: 960,
+            height: 540,
+            fps: FPS,
+        }
+    }
+}
+impl Profile {
+    pub fn hd(height: u32, fps: u32) -> Self {
+        let height = height.clamp(540, 1080);
+        Self {
+            width: height * 16 / 9,
+            height,
+            fps: fps.clamp(FPS, 60),
+        }
+    }
 }
 
 struct Stream {
@@ -75,7 +103,18 @@ impl Decoder {
             path: path.into(),
             format,
             stream: None,
+            profile: Profile::default(),
         })
+    }
+
+    pub(super) fn with_profile(mut self, profile: Profile) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    /// 拖动时间轴时只需要一帧，不能让解码进程在后台无限等待。
+    pub(super) fn suspend(&mut self) {
+        self.stream = None;
     }
 
     fn start(&self, slot: u32) -> Result<Stream> {
@@ -85,8 +124,15 @@ impl Decoder {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        let profile = self.profile;
+        let Profile { width, height, fps } = profile;
+        let flags = if height > 540 {
+            "bicubic"
+        } else {
+            "fast_bilinear"
+        };
         let filter = format!(
-            "fps={FPS},scale=w='min(960,iw)':h='min(540,ih)':force_original_aspect_ratio=decrease:flags=fast_bilinear"
+            "fps={fps},scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:flags={flags}"
         );
         let mut child = cmd
             .args([
@@ -105,7 +151,7 @@ impl Decoder {
                 "-f",
                 self.format,
                 "-ss",
-                &format!("{:.6}", f64::from(slot) / f64::from(FPS)),
+                &format!("{:.6}", f64::from(slot) / f64::from(fps)),
                 "-i",
             ])
             .arg(&self.path)
@@ -142,7 +188,7 @@ impl Decoder {
             .spawn(move || {
                 let mut reader = BufReader::new(stdout);
                 loop {
-                    let image = read_frame(&mut reader);
+                    let image = read_frame(&mut reader, profile);
                     let done = !matches!(image, Ok(Some(_)));
                     if tx.send(image).is_err() || done {
                         break;
@@ -156,7 +202,7 @@ impl Decoder {
         if self
             .stream
             .as_ref()
-            .is_none_or(|s| slot < s.next || slot - s.next > FPS / 2)
+            .is_none_or(|s| slot < s.next || slot - s.next > self.profile.fps / 2)
         {
             drop(self.stream.take());
             self.stream = Some(self.start(slot)?);
@@ -192,7 +238,7 @@ impl Decoder {
 }
 
 // PPM 逐帧自带尺寸，无需额外启动 ffprobe。解码后直接转成 GPUI 使用的 BGRA。
-fn read_frame(reader: &mut impl BufRead) -> Result<Option<RgbaImage>> {
+fn read_frame(reader: &mut impl BufRead, profile: Profile) -> Result<Option<RgbaImage>> {
     if reader.fill_buf()?.is_empty() {
         return Ok(None);
     }
@@ -210,7 +256,8 @@ fn read_frame(reader: &mut impl BufRead) -> Result<Option<RgbaImage>> {
             && words.next().is_none()
             && w > 0
             && h > 0
-            && u64::from(w) * u64::from(h) <= MAX_PIXELS,
+            && w <= profile.width
+            && h <= profile.height,
         "视频帧尺寸错误"
     );
     let count = (w * h) as usize;
@@ -231,14 +278,30 @@ mod tests {
         let mut bytes =
             b"P6\n2 1\n255\n\x01\x03\x02\x04\x05\x06P6\n1 1\n255\n\x11\x21\x31".as_slice();
         assert_eq!(
-            read_frame(&mut bytes).unwrap().unwrap().as_raw(),
+            read_frame(&mut bytes, Profile::default())
+                .unwrap()
+                .unwrap()
+                .as_raw(),
             &[2, 3, 1, 255, 6, 5, 4, 255]
         );
         assert_eq!(
-            read_frame(&mut bytes).unwrap().unwrap().as_raw(),
+            read_frame(&mut bytes, Profile::default())
+                .unwrap()
+                .unwrap()
+                .as_raw(),
             &[49, 33, 17, 255]
         );
-        assert!(read_frame(&mut bytes).unwrap().is_none());
-        assert!(read_frame(&mut b"P6\n4294967295 4000\n255\n".as_slice()).is_err());
+        assert!(
+            read_frame(&mut bytes, Profile::default())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            read_frame(
+                &mut b"P6\n4294967295 4000\n255\n".as_slice(),
+                Profile::hd(2160, 120)
+            )
+            .is_err()
+        );
     }
 }
