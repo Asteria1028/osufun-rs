@@ -106,6 +106,7 @@ pub(crate) enum ReplayStart {
 
 #[derive(Default)]
 pub(crate) struct Preview {
+    pub(crate) pending_files: Option<gpui_kit::ExternalPaths>,
     pub(crate) keys_open: bool,
     pub(crate) editor: Option<Box<movie::Editor>>,
     pub(crate) allow_input_only: bool,

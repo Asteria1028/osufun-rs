@@ -12,7 +12,9 @@ use crate::{
     studio::Tab,
 };
 use anyhow::{Context as _, Result, ensure};
-use gpui_kit::{Context, ExternalPaths, PathPromptOptions, Window};
+use gpui_kit::{
+    Bounds, Context, DragMoveEvent, ExternalPaths, MouseUpEvent, PathPromptOptions, Window,
+};
 use std::{
     fs::File,
     io::Read,
@@ -275,12 +277,52 @@ impl Studio {
         self.start_recording(request, Load::Skin, cx);
     }
 
+    /// GPUI 0.3 在键盘操作后暂时不做悬停命中测试，系统文件拖入事件本身又不会切回鼠标模式。
+    /// 仅在这种情况下记住拖入内容；正常鼠标路径仍交给 on_drop。
+    pub(crate) fn track_file_drag(
+        &mut self,
+        event: &DragMoveEvent<ExternalPaths>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.last_input_was_keyboard() || !event.bounds.contains(&event.event.position) {
+            self.preview.pending_files = None;
+            return;
+        }
+        let paths = event.drag(cx);
+        if self
+            .preview
+            .pending_files
+            .as_ref()
+            .is_none_or(|p| p.paths() != paths.paths())
+        {
+            self.preview.pending_files = Some(paths.clone());
+        }
+    }
+
+    pub(crate) fn finish_file_drag(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(files) = self.preview.pending_files.take()
+            && window.last_input_was_keyboard()
+            && Bounds::new(Default::default(), window.viewport_size()).contains(&event.position)
+            && cx.stop_active_drag(window)
+        {
+            cx.stop_propagation();
+            self.drop_replay(&files, window, cx);
+        }
+    }
+
     pub fn drop_replay(
         &mut self,
         paths: &ExternalPaths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.preview.pending_files = None;
         if (matches!(self.tab, Tab::Settings | Tab::Welcome) && !self.preview.is_replay())
             || self.cleanup.writing
             || self.hub.confirmed.is_some()
