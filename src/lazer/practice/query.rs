@@ -357,7 +357,16 @@ impl Criteria {
 
 impl Store {
     pub fn accounts(&self) -> Result<Vec<Account>> {
-        let mut stmt=self.db.prepare("SELECT actor,uid,username,count(*),max(time) FROM results GROUP BY actor ORDER BY count(*) DESC,actor")?;
+        self.account_rows("SELECT actor,uid,username,count(*),max(time) FROM results GROUP BY actor ORDER BY count(*) DESC,actor")
+    }
+
+    /// 录像制作仅列出有标准模式录像的账号，避免默认落在只有其他玩法的玩家上。
+    pub(crate) fn recording_accounts(&self) -> Result<Vec<Account>> {
+        self.account_rows("SELECT actor,uid,username,count(*),max(time) FROM results WHERE mode=0 AND replay GROUP BY actor ORDER BY count(*) DESC,actor")
+    }
+
+    fn account_rows(&self, sql: &str) -> Result<Vec<Account>> {
+        let mut stmt = self.db.prepare(sql)?;
         let rows = stmt.query_map([], |r| {
             Ok(Account {
                 actor: r.get(0)?,

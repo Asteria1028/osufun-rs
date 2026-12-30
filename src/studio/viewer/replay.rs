@@ -31,6 +31,7 @@ enum Origin {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Load {
     Start,
+    Edit,
     Resume,
     Skin,
     Inputs,
@@ -145,6 +146,18 @@ impl Request {
 }
 
 impl Studio {
+    pub(crate) fn edit_local_recording(&mut self, local: Local, cx: &mut Context<Self>) {
+        self.start_recording(
+            Request {
+                origin: Origin::Local(local),
+                archive: None,
+                other: None,
+            },
+            Load::Edit,
+            cx,
+        );
+    }
+
     pub fn watch_score(&mut self, cx: &mut Context<Self>) {
         let Some(local) = self
             .dashboard
@@ -439,17 +452,29 @@ impl Studio {
             }
             None => return self.message("请选择或拖入 .osr 回放文件", cx),
         };
+        let load = if attaching {
+            Load::Resume
+        } else if self.tab == Tab::Movies && other.is_none() {
+            Load::Edit
+        } else {
+            Load::Start
+        };
         if let Some(skin) = skin {
-            self.library.settings.replay.skin = skin;
-            self.save(cx);
+            if load == Load::Edit || (attaching && self.preview.direct_edit) {
+                self.movies.skin = Some(skin);
+            } else {
+                self.library.settings.replay.skin = skin;
+                self.save(cx);
+            }
         }
+        self.movies.show = false;
         self.start_recording(
             Request {
                 origin,
                 archive,
                 other,
             },
-            if attaching { Load::Resume } else { Load::Start },
+            load,
             cx,
         );
     }
@@ -480,7 +505,8 @@ impl Studio {
         } else {
             None
         };
-        let resume = if load == Load::Start {
+        let edit = load == Load::Edit || (load == Load::Resume && self.preview.direct_edit);
+        let resume = if matches!(load, Load::Start | Load::Edit) {
             None
         } else {
             self.preview
@@ -496,6 +522,7 @@ impl Studio {
         self.tap.unfocus();
         self.images.end_preview(cx);
         self.preview.begin(cx);
+        self.preview.direct_edit = edit;
         self.preview.ratings.clear();
         self.preview.skin_view = skin_view;
         self.preview.state = PreviewState::Loading(
@@ -517,7 +544,16 @@ impl Studio {
         } else {
             request.other.clone()
         };
-        let options = self.library.settings.replay.clone();
+        let mut options = self.library.settings.replay.clone();
+        if edit
+            && let Some(skin) = self.movies.skin.as_ref().or(self
+                .library
+                .settings
+                .movie_skin
+                .as_ref())
+        {
+            options.skin.clone_from(skin);
+        }
         let task = self.preview.work.start(move || {
             if load == Load::Inputs {
                 Recording::inputs_only(&request.bytes(&cancel)?, &cancel)
@@ -547,7 +583,7 @@ impl Studio {
                             resume.filter(|(hash, _)| *hash == recording.track().data.file_hash);
                         let start = std::mem::take(&mut s.preview.replay_start);
                         let review = start == ReplayStart::FirstMistake;
-                        let pause = review || other.is_some();
+                        let pause = review || other.is_some() || edit;
                         // 先暂停再装载。对比、定位和收藏跳转都不能漏出开头的一小段声音。
                         let hold = pause || start == ReplayStart::SavedClips || s.images.hidden;
                         let mut p =
@@ -563,6 +599,14 @@ impl Studio {
                         let can_compare =
                             !inputs || p.replay.as_ref().is_some_and(|t| t.clip_key.is_some());
                         s.install_player(p, cx);
+                        if edit {
+                            if inputs {
+                                s.preview.direct_edit = false;
+                                s.message("目前仅支持导出 osu! 标准模式，已打开回放", cx);
+                            } else {
+                                s.open_movie(cx);
+                            }
+                        }
                         if let Some(saved) = skin_view
                             && same_replay
                             && !inputs

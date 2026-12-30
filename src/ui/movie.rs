@@ -1,6 +1,7 @@
 //! 导出编辑页。拖动 HUD 和时间轴只更新选区，松开鼠标后再绘制一帧预览。
 mod adjust;
 mod layout;
+mod library;
 mod output;
 mod profile;
 mod queue;

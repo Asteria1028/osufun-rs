@@ -689,6 +689,7 @@ impl Studio {
             Tab::Downloads => &self.queue_search,
             Tab::Cleanup => &self.cleanup.search,
             Tab::Practice => &self.practice.search,
+            Tab::Movies => &self.footage.search,
             Tab::Music
                 if !self.music.immersive
                     && self.music.shelf() == crate::music::library::Shelf::Copies =>

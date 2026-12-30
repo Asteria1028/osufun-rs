@@ -218,7 +218,18 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
-        if (self.tab == Tab::Profile || self.preview.is_replay())
+        if self.tab == Tab::Movies
+            && !self.preview.is_open()
+            && self.footage.choosing
+            && key == "escape"
+        {
+            self.footage.choosing = false;
+            win.focus(&self.focus, cx);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if (matches!(self.tab, Tab::Profile | Tab::Movies) || self.preview.is_replay())
             && mods.control
             && !mods.shift
             && !mods.alt

@@ -360,7 +360,7 @@ impl Drop for Practice {
 
 impl Studio {
     /// 不填写玩家名表示跟随客户端。不要因为同名的离线历史更多就优先切到离线记录。
-    fn practice_identity(&self, detected: String) -> (String, Option<u32>) {
+    pub(super) fn practice_identity(&self, detected: String) -> (String, Option<u32>) {
         let user = &self.library.profile.name;
         let name = if user.is_empty() {
             detected

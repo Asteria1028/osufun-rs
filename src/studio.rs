@@ -9,6 +9,7 @@ mod cleanup;
 mod dashboard;
 mod discovery;
 mod downloads;
+pub(crate) mod footage;
 mod images;
 mod map_search;
 mod music;
@@ -69,6 +70,7 @@ pub enum Tab {
     Cleanup,
     Music,
     Practice,
+    Movies,
 }
 impl Tab {
     pub const PAGES: [Self; 5] = [
@@ -136,6 +138,7 @@ pub struct Studio {
     card_work: Latest<1>,
     pub cleanup: cleanup::Cleanup,
     pub practice: practice::Practice,
+    pub(crate) footage: footage::Library,
     pub music: music::Music,
     pub tap: crate::tapping::Tapping,
     pub speed_scroll: ScrollHandle,
@@ -393,6 +396,7 @@ impl Studio {
             hub: Hub::new(&library.settings.network, window, cx),
             cleanup: cleanup::Cleanup::new(window, cx),
             practice: practice::Practice::new(window, cx),
+            footage: footage::Library::new(window, cx),
             music: music::Music::new(window, &library.settings, library.player.sound, cx),
             search,
             favorite_search,
@@ -507,6 +511,9 @@ impl Studio {
             if self.tab == Tab::Practice {
                 self.practice.leave();
             }
+            if self.tab == Tab::Movies {
+                self.footage.leave();
+            }
             if self.tab == Tab::Profile {
                 self.planner = None;
                 self.close_cards(cx);
@@ -538,6 +545,7 @@ impl Studio {
                 Tab::Favorites => self.update_favorite_selection(cx),
                 Tab::Cleanup => self.scan_library(cx),
                 Tab::Practice => self.refresh_practice(false, cx),
+                Tab::Movies => self.refresh_footage(cx),
                 Tab::Music if self.music.collection.is_none() => self.scan_music(cx),
                 Tab::Music => self.filter_music(cx),
                 Tab::Profile if self.dashboard.stale() => self.load_profile(cx),

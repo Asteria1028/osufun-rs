@@ -1047,7 +1047,10 @@ impl Studio {
                     .await;
                 if !view
                     .update(cx, |s, cx| {
-                        if s.movies.show && !s.images.hidden {
+                        if (s.movies.show
+                            || (s.tab == crate::studio::Tab::Movies && !s.preview.is_open()))
+                            && !s.images.hidden
+                        {
                             cx.notify()
                         }
                         s.movies.jobs.iter().any(|j| j.id == id && j.active())

@@ -103,8 +103,13 @@ impl Studio {
 
     pub(super) fn sidebar(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let compact = width < 100.;
-        let short = height < 590.;
-        let entry_height = if compact { 54. } else { 44. };
+        let short = height < 640.;
+        let entry_height = match (compact, short) {
+            (true, true) => 45.,
+            (true, false) => 54.,
+            (false, true) => 38.,
+            (false, false) => 44.,
+        };
         let active = self.library.jobs.stats().active;
         let mut rail = col()
             .w(px(width))
@@ -114,8 +119,8 @@ impl Studio {
             .border_r_1()
             .border_color(rgb(LINE))
             .px(px(if compact { 7. } else { 12. }))
-            .py(px(if short { 12. } else { 16. }))
-            .gap(px(if short { 4. } else { 5. }));
+            .py(px(if short { 9. } else { 16. }))
+            .gap(px(if short { 3. } else { 5. }));
         let tabs = [
             (Tab::Discover, I::Compass, "发现谱面"),
             (Tab::Favorites, I::Heart, "我的收藏"),
@@ -124,11 +129,12 @@ impl Studio {
             (Tab::Speed, I::Keyboard, "手速测试"),
             (Tab::Cleanup, I::HardDrive, "曲库清理"),
             (Tab::Practice, I::Crosshair, "练习室"),
+            (Tab::Movies, I::Film, "录像制作"),
         ];
         for (index, (tab, i, label)) in tabs.into_iter().enumerate() {
             if index == 0 || index == 3 {
                 if index == 3 {
-                    rail = rail.child(rule().my(px(9.)));
+                    rail = rail.child(rule().my(px(if short { 5. } else { 9. })));
                 }
                 if !compact {
                     rail = rail.child(
@@ -148,30 +154,33 @@ impl Studio {
             }
             let on = self.tab == tab;
             let color = if on { ACCENT } else { MUTED };
+            let pending = match tab {
+                Tab::Downloads => active,
+                Tab::Movies if !on => self.movies.active(),
+                _ => 0,
+            };
             let entry = button(("tab", index))
                 .relative()
                 .w_full()
-                .h(px(if short {
-                    entry_height - 4.
-                } else {
-                    entry_height
-                }))
-                .when(compact, |b| b.flex_col().gap(px(4.)))
+                .h(px(entry_height))
+                .when(compact, |b| {
+                    b.flex_col().gap(px(if short { 1. } else { 4. }))
+                })
                 .when(!compact, |b| b.justify_start().gap(px(10.)).px(px(12.)))
                 .child(motion::selection(on, SOFT))
                 .child(icon(i, if compact { 20. } else { 18. }, color))
                 .child(strong(label, if compact { 11.5 } else { 14. }, color))
-                .when(tab == Tab::Downloads && active > 0, |b| {
-                    let count = if active > 99 {
+                .when(pending > 0, |b| {
+                    let count = if pending > 99 {
                         "99+".to_string()
                     } else {
-                        active.to_string()
+                        pending.to_string()
                     };
                     b.when(!compact, |b| b.child(space())).child(
                         div()
                             .when(compact, |d| d.absolute().top(px(1.)).right(px(2.)))
                             .child(motion::enter(
-                                ("queue-count", active),
+                                ("queue-count", pending),
                                 strong(count, 10.5, BG)
                                     .rounded_full()
                                     .bg(rgb(PINK))
@@ -222,12 +231,29 @@ impl Studio {
     }
 
     fn header_search(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        // 编辑器会拦截页面快捷键。这里显示实际的输出设置，避免搜索框悄悄改变背后的列表。
+        if self.movies.show {
+            return div();
+        }
+        if let Some(e) = self.preview.editor.as_ref() {
+            let o = &e.config;
+            return row()
+                .gap(px(9.))
+                .child(icon(I::Film, 16., MUTED))
+                .child(text(
+                    format!("{}p  ·  {} FPS  ·  {}", o.height, o.fps, o.codec.label()),
+                    13.,
+                    MUTED,
+                ))
+                .when(!o.music && !o.hits, |r| r.child(text("静音", 12., GOLD)));
+        }
         if self.profile_search_visible() {
             return self.profile_search(width, cx);
         }
         let scope = match self.tab {
             Tab::Favorites => Some("收藏"),
             Tab::Downloads => Some("队列"),
+            Tab::Movies => Some("录像"),
             Tab::Music
                 if !self.music.immersive
                     && self.music.shelf() == crate::music::library::Shelf::Copies =>
@@ -413,9 +439,13 @@ impl Studio {
                     .when(player.is_some(), |r| {
                         r.child(self.player_actions(width, cx))
                     })
-                    .when(!self.movies.jobs.is_empty(), |r| {
-                        r.child(self.queue_badge(cx))
-                    }),
+                    .when(
+                        !self.movies.jobs.is_empty()
+                            && self.tab != Tab::Movies
+                            && self.preview.editor.is_none()
+                            && !self.movies.show,
+                        |r| r.child(self.queue_badge(cx)),
+                    ),
             )
             .child(self.header_search(width, cx))
             .child(

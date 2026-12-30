@@ -180,6 +180,8 @@ impl Studio {
         // 等新库实际打开后再决定是否保留当前难度定位。
         if self.tab == Tab::Practice {
             self.refresh_practice(false, cx);
+        } else if self.tab == Tab::Movies {
+            self.refresh_footage(cx);
         }
         self.bulk.import_watch = None;
         self.bulk.epoch += 1;
@@ -235,6 +237,8 @@ impl Studio {
         }
         if moved && self.tab == Tab::Practice {
             self.refresh_practice(false, cx);
+        } else if moved && self.tab == Tab::Movies {
+            self.refresh_footage(cx);
         }
     }
 

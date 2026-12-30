@@ -346,6 +346,7 @@ impl Studio {
                 Tab::Cleanup => self.cleanup_page(pane, width, cx),
                 Tab::Music => self.music_page(width, height, window, cx),
                 Tab::Practice => self.practice_page(width, height, cx),
+                Tab::Movies => self.movie_library(width, height, cx),
             };
             (("page", self.tab as usize).into(), body)
         };
