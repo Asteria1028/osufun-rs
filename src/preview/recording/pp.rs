@@ -97,8 +97,12 @@ impl PpTimeline {
     }
 
     fn snapshot(&self, ms: f32) -> Option<&(f32, f32, f32)> {
+        self.through(ms).last()
+    }
+
+    pub(in crate::preview) fn through(&self, ms: f32) -> &[(f32, f32, f32)] {
         let end = self.points.partition_point(|p| p.0 <= ms);
-        self.points.get(end.checked_sub(1)?)
+        &self.points[..end]
     }
 
     pub fn peak(&self) -> Option<f32> {

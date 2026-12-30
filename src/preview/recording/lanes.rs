@@ -968,6 +968,7 @@ fn assemble(
         score: Default::default(),
         mistakes,
         tempos: Default::default(),
+        breaks: Default::default(),
         skin: None,
         storyboard: None,
         story_warning: None,

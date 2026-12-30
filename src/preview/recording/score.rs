@@ -216,8 +216,12 @@ impl ScoreTimeline {
 
     pub fn at(&self, ms: f32) -> Option<u64> {
         self.multiplier?;
+        Some(self.through(ms).last().map_or(0, |p| u64::from(p.1)))
+    }
+
+    pub(in crate::preview) fn through(&self, ms: f32) -> &[(f32, u32)] {
         let end = self.points.partition_point(|&(t, _)| t <= ms);
-        Some(self.points[..end].last().map_or(0, |p| u64::from(p.1)))
+        &self.points[..end]
     }
 
     pub fn spinner_awards(&self, ms: f32) -> Option<[u32; 2]> {

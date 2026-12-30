@@ -4,6 +4,7 @@ use crate::{preview::Point2 as P, replay::Replay};
 use std::{ops::Deref, sync::Arc};
 
 /// 两局共用主局的谱面与时间轴。对照仅持有原始输入，不再创建播放器、画布或音频设备。
+#[derive(Clone)]
 pub(crate) struct Ghost<T = Arc<Replay>> {
     pub data: T,
     /// 两局玩家视角之间的差异，分别对应水平、垂直翻转。

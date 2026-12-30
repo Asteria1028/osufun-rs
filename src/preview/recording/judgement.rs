@@ -302,6 +302,32 @@ impl Judgements {
         self.lookup(ms)?.1
     }
 
+    /// 最近连击变化的时刻和变化前的数值。拖动进度时不能拿上一帧充当旧连击。
+    pub(in crate::preview) fn combo_changes(
+        &self,
+        ms: f32,
+    ) -> impl Iterator<Item = (f32, u32)> + '_ {
+        let end = self.events.partition_point(|e| e.ms <= ms);
+        (0..end.min(self.snapshots.len()))
+            .rev()
+            .take(128)
+            .filter_map(|i| {
+                let before = i.checked_sub(1).map_or(0, |p| self.snapshots[p].0.combo);
+                (before != self.snapshots[i].0.combo).then_some((self.events[i].ms, before))
+            })
+    }
+
+    pub(in crate::preview) fn accuracies(
+        &self,
+        ms: f32,
+    ) -> impl DoubleEndedIterator<Item = (f32, f64)> + '_ {
+        let end = self.events.partition_point(|e| e.ms <= ms);
+        self.events[..end]
+            .iter()
+            .zip(&self.snapshots)
+            .map(|(event, s)| (event.ms, f64::from(s.0.accuracy)))
+    }
+
     pub fn mistakes(&self) -> &[usize] {
         &self.mistakes
     }

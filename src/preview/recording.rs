@@ -54,6 +54,7 @@ pub struct ReplayTrack {
     pub(super) sounds: Arc<Sounds>,
     pub mistakes: Arc<[f32]>,
     pub(crate) tempos: Arc<[(f32, f32)]>,
+    pub(crate) breaks: Arc<[(f32, f32)]>,
     pub title: String,
     pub artist: String,
     pub version: String,
@@ -392,6 +393,25 @@ impl Recording {
             skin.discard_samples();
         }
         // 先丢弃判定用的原始物件和曲线，再读入音乐和背景，降低加载峰值。
+        // 合并重叠休息段，HUD 可按时刻二分定位，不能让重复区间重复扣减按键。
+        let mut pauses: Vec<_> = map
+            .breaks
+            .iter()
+            .take(32768)
+            .map(|b| (b.start_time as f32, b.end_time as f32))
+            .filter(|(a, b)| a.is_finite() && b.is_finite() && b - a >= 1000.)
+            .collect();
+        pauses.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut breaks = Vec::<(f32, f32)>::new();
+        for (a, b) in pauses {
+            if let Some(last) = breaks.last_mut()
+                && a <= last.1
+            {
+                last.1 = last.1.max(b);
+            } else {
+                breaks.push((a, b));
+            }
+        }
         let tempos = map
             .control_points
             .timing_points
@@ -435,6 +455,7 @@ impl Recording {
                 judgements: Arc::new(judgements),
                 score,
                 tempos,
+                breaks: breaks.into(),
                 mistakes: mistakes.into(),
                 skin: skin.map(Arc::new),
                 storyboard,

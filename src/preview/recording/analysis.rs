@@ -280,7 +280,7 @@ impl Pressure {
     }
 
     // 全局曲线可能每像素覆盖多个 400 ms 区间。绘制时取最高点，悬停时仍按原区间读取。
-    fn range_peak(&self, metric: Metric, from: f32, to: f32) -> Option<f32> {
+    pub(in crate::preview) fn range_peak(&self, metric: Metric, from: f32, to: f32) -> Option<f32> {
         let axis = metric.axis()?;
         self.peak_ms[axis]?;
         let (from, to) = (from.max(self.start), to.min(self.end));
