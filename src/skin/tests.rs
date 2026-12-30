@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn long_hud_animation_reuses_frames_and_keeps_its_period() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("skin.ini"), "[General]\nAnimationFramerate:60").unwrap();
+    std::fs::write(root.join("scorebar-bg.png"), png(32, 8)).unwrap();
+    std::fs::write(root.join("scorebar-bg@2x.png"), png(96, 16)).unwrap();
+    let repeat = png(7, 3);
+    let last = png(6, 3);
+    for i in 0..150 {
+        std::fs::write(
+            root.join(format!("scorebar-colour-{i}.png")),
+            if i == 149 { &last } else { &repeat },
+        )
+        .unwrap();
+    }
+    let skin = Skin::load(root, &AtomicBool::new(false)).unwrap();
+    assert_eq!(skin.frame("scorebar-bg", 0.).unwrap().width, 48.);
+    let at = |ms| skin.frame("scorebar-colour", ms).unwrap();
+    assert!(Arc::ptr_eq(&at(0.).image, &at(2400.).image));
+    assert_eq!(at(2495.).width, 6.);
+    assert_eq!(at(2501.).width, 7.);
+}
+
+#[test]
 fn only_full_screen_layouts_constrain_the_playfield() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

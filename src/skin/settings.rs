@@ -32,7 +32,7 @@ pub(crate) struct Settings {
     pub slider_border: Option<u32>,
     pub slider_track: Option<u32>,
     pub spinner_bg: Option<u32>,
-    pub(super) input_text: Option<u32>,
+    pub(crate) input_text: Option<u32>,
     pub spinner_fade: bool,
     pub legacy: bool,
 }

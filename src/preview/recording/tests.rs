@@ -28,6 +28,7 @@ fn export_loads_only_requested_media_and_keeps_skin_dependencies() -> Result<()>
         Parts {
             images: false,
             samples: true,
+            mod_icons: [None; 6],
         },
         &cancel,
     )?;
@@ -39,6 +40,7 @@ fn export_loads_only_requested_media_and_keeps_skin_dependencies() -> Result<()>
         Parts {
             images: true,
             samples: false,
+            mod_icons: [None; 6],
         },
         &cancel,
     )?;

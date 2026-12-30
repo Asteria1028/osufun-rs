@@ -1,7 +1,9 @@
 //! 回放专用的 osu!standard 皮肤。只从用户提供的目录、.osk 或 lazer 文件索引读取。
 //! 构造发生在后台线程，画布不读文件。切换、隐藏及退出时由播放器调用 release。
 
+mod backup;
 mod files;
+pub(crate) use backup::HudBackup;
 mod hud;
 pub(crate) use hud::HudFrame;
 mod settings;
@@ -24,7 +26,8 @@ const MIB: usize = 1024 * 1024;
 const IMAGE_BYTES: usize = 96 * MIB;
 const SAMPLE_BYTES: usize = 16 * MIB;
 const TRANSFORM_BYTES: usize = 24 * MIB;
-const MAX_FRAMES: usize = 128;
+const MAX_FRAMES: usize = 512;
+const MAX_UNIQUE_FRAMES: usize = 128;
 
 const ELEMENTS: &[&str] = &[
     "hitcircle",
@@ -55,6 +58,9 @@ const ELEMENTS: &[&str] = &[
     "hit300k",
     "hit100k",
     "lighting",
+    "particle300",
+    "particle100",
+    "particle50",
     "spinner-approachcircle",
     "spinner-spin",
     "spinner-clear",
@@ -77,6 +83,7 @@ const ELEMENTS: &[&str] = &[
     "comboburst",
     "inputoverlay-background",
     "inputoverlay-key",
+    "menu-button-background",
 ];
 
 /// 离线导出可以单独使用皮肤贴图或采样，交互回放则两者都需要。
@@ -84,6 +91,28 @@ const ELEMENTS: &[&str] = &[
 pub(crate) struct Parts {
     pub images: bool,
     pub samples: bool,
+    /// 只读取当前录像实际需要的 Mod 图标，不预载整套选择菜单。
+    pub mod_icons: [Option<&'static str>; 6],
+}
+
+pub(crate) fn mod_icon(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "HD" => "selection-mod-hidden",
+        "HR" => "selection-mod-hardrock",
+        "EZ" => "selection-mod-easy",
+        "DT" => "selection-mod-doubletime",
+        "HT" => "selection-mod-halftime",
+        "NC" => "selection-mod-nightcore",
+        "NF" => "selection-mod-nofail",
+        "FL" => "selection-mod-flashlight",
+        "SO" => "selection-mod-spunout",
+        "RX" => "selection-mod-relax",
+        "SD" => "selection-mod-suddendeath",
+        "PF" => "selection-mod-perfect",
+        "LZ" => "selection-mod-lazer",
+        "CL" => "selection-mod-classic",
+        _ => return None,
+    })
 }
 
 pub(crate) struct Skin {
@@ -173,6 +202,7 @@ impl Skin {
             Parts {
                 images: true,
                 samples: true,
+                mod_icons: [None; 6],
             },
             cancel,
         )
@@ -193,6 +223,7 @@ impl Skin {
             Parts {
                 images: true,
                 samples: true,
+                mod_icons: [None; 6],
             },
             cancel,
         )
@@ -282,37 +313,25 @@ impl Skin {
         }
         let mut left = IMAGE_BYTES;
         // 字体和静态素材优先，多个字体共用一个前缀时只解码一次。
-        let mut fonts = <[Digits; 4]>::default();
-        let has_keys = hud.iter().any(|c| c.kind == hud::Kind::Keys);
-        let mut glyphs = HashMap::<String, Sprite>::new();
-        for ((font, cfg), characters) in fonts.iter_mut().zip(&settings.fonts).zip([
-            "0123456789",
-            "0123456789.%",
-            "0123456789x",
-            if has_keys { "0123456789" } else { "" },
-        ]) {
-            font.overlap = cfg.overlap;
-            for c in characters.chars() {
-                files.check()?;
-                let suffix = match c {
-                    '.' => "dot".to_owned(),
-                    '%' => "percent".to_owned(),
-                    _ => c.to_string(),
-                };
-                let name = format!("{}-{suffix}", cfg.prefix);
-                let glyph = if let Some(glyph) = glyphs.get(&name) {
-                    glyph.clone()
-                } else if let Some(glyph) = sprite(&mut files, &name, &mut left, 256 * 256 * 4) {
-                    glyphs.insert(name, glyph.clone());
-                    glyph
-                } else {
-                    continue;
-                };
-                font.glyphs.insert(c, glyph);
-            }
-        }
+        // 传统 .osk 通常没有 lazer 的布局文件，离屏实况 HUD 仍可使用成套按键图片。
+        let has_keys = hud.iter().any(|c| c.kind == hud::Kind::Keys)
+            || (files.has_sprite("inputoverlay-background")
+                && files.has_sprite("inputoverlay-key"));
+        let fonts = read_fonts(
+            &mut files,
+            &settings,
+            &mut left,
+            256 * 256 * 4,
+            &[
+                Typeface::Circle,
+                Typeface::Score,
+                Typeface::Combo,
+                Typeface::Key,
+            ],
+        )?;
         let mut images = HashMap::new();
         let mut animations = Vec::new();
+        let mut animation_cache = FrameCache::default();
         let mut remaining = 0;
         for &name in ELEMENTS {
             files.check()?;
@@ -345,13 +364,14 @@ impl Skin {
                 format!("{name}-")
             };
             // 可能是含分数框、边框与按键槽的整屏底图。给静态首帧保留足够清晰度。
-            let budget = if name == "scorebar-bg" && hud.iter().any(|c| c.kind == hud::Kind::Health)
-            {
+            let budget = if name == "scorebar-bg" {
                 1536 * 864 * 4
             } else {
                 element_budget(name)
             };
-            if let Some(first) = sprite(&mut files, &format!("{prefix}0"), &mut left, budget) {
+            if let Some(first) =
+                animation_cache.read(&mut files, name, &format!("{prefix}0"), &mut left, budget)
+            {
                 let count = (1..MAX_FRAMES)
                     .find(|i| !files.has_sprite(&format!("{prefix}{i}")))
                     .unwrap_or(MAX_FRAMES);
@@ -362,19 +382,38 @@ impl Skin {
                 images.insert(name, vec![single]);
             }
         }
+        for name in parts.mod_icons.into_iter().flatten() {
+            if !images.contains_key(name)
+                && let Some(icon) = sprite(&mut files, name, &mut left, 256 * 256 * 4)
+            {
+                images.insert(name, vec![icon]);
+            }
+        }
         // 按尚未载入的帧数平摊余量。1×1 占位图用不完的预算自动回流给后面的动画。
         for (name, prefix, count) in animations {
             let frames = images.get_mut(name).unwrap();
+            let mut unique = 1;
             for index in 1..count {
                 files.check()?;
                 let budget = element_budget(name).min(left / remaining);
-                let Some(frame) =
-                    sprite(&mut files, &format!("{prefix}{index}"), &mut left, budget)
-                else {
+                let allowance = if unique < MAX_UNIQUE_FRAMES {
+                    budget
+                } else {
+                    0
+                };
+                let before = left;
+                let Some(frame) = animation_cache.read(
+                    &mut files,
+                    name,
+                    &format!("{prefix}{index}"),
+                    &mut left,
+                    allowance,
+                ) else {
                     remaining -= count - index;
                     break;
                 };
                 remaining -= 1;
+                unique += usize::from(before != left);
                 frames.push(frame);
             }
         }
@@ -382,7 +421,7 @@ impl Skin {
         ensure!(
             !images.is_empty()
                 || !hud.is_empty()
-                || !glyphs.is_empty()
+                || fonts.iter().any(|font| !font.glyphs.is_empty())
                 || !samples.is_empty()
                 || !settings.colors.is_empty()
                 || settings.slider_track.is_some()
@@ -468,6 +507,14 @@ impl Skin {
         (!colors.is_empty()).then(|| colors[(combo + 1) % colors.len()])
     }
 
+    pub(crate) fn has_hud_frame(&self) -> bool {
+        self.frame_width.is_some()
+    }
+
+    pub(crate) fn animated(&self, name: &str) -> bool {
+        self.images.get(name).is_some_and(|images| images.len() > 1)
+    }
+
     pub fn frame(&self, name: &str, ms: f32) -> Option<&Sprite> {
         let frames = self.images.get(name)?;
         if frames.len() == 1 {
@@ -480,6 +527,15 @@ impl Skin {
         } else {
             frames.get(index % frames.len())
         }
+    }
+
+    /// 实况判定序列固定按 60 Hz 播放一次，最后一帧保持到淡出结束。
+    /// 单帧图（含只有 -0 的序列）由上层额外做缩放和旋转。
+    pub(crate) fn result_frame(&self, name: &str, age: f32) -> Option<(&Sprite, bool)> {
+        let frames = self.images.get(name)?;
+        let index = (age * 0.06) as usize;
+        let sprite = frames.get(index).or_else(|| frames.last())?;
+        Some((sprite, frames.len() == 1))
     }
 
     pub fn font(&self, face: Typeface) -> &Digits {
@@ -522,18 +578,48 @@ fn element_budget(name: &str) -> usize {
         "cursor" | "cursortrail" | "cursormiddle" | "cursor-ripple" | "followpoint"
         | "scorebar-marker" | "scorebar-ki" | "scorebar-kidanger" | "scorebar-kidanger2"
         | "sliderscorepoint" | "sliderpoint10" | "sliderpoint30" => 256 * 256 * 4,
+        "particle300" | "particle100" | "particle50" => 128 * 128 * 4,
+        "menu-button-background" => 1024 * 160 * 4,
         _ => 512 * 512 * 4,
     }
 }
 
-fn sprite(files: &mut Files<'_>, stem: &str, left: &mut usize, budget: usize) -> Option<Sprite> {
-    let budget = budget.min(*left);
-    if budget < 4 {
-        return None;
+/// 许多长动画用同一张 PNG 停留数十帧。只在读皮肤期间保留最多 4 MiB 的压缩数据，
+/// 相同内容共享 RenderImage 和 GPU 图集位置，保留原始播放周期。
+#[derive(Default)]
+struct FrameCache {
+    entries: HashMap<(&'static str, bool), HashMap<Vec<u8>, Sprite>>,
+    bytes: usize,
+}
+
+impl FrameCache {
+    fn read(
+        &mut self,
+        files: &mut Files<'_>,
+        name: &'static str,
+        stem: &str,
+        left: &mut usize,
+        budget: usize,
+    ) -> Option<Sprite> {
+        read_sprite(files, stem, left, budget, Some((self, name)))
     }
-    // 大型背景和小型 HUD 的 SD 版本足够覆盖目标分辨率，优先取用以节约解码开销。
+}
+
+fn sprite(files: &mut Files<'_>, stem: &str, left: &mut usize, budget: usize) -> Option<Sprite> {
+    read_sprite(files, stem, left, budget, None)
+}
+
+fn read_sprite(
+    files: &mut Files<'_>,
+    stem: &str,
+    left: &mut usize,
+    budget: usize,
+    mut cache: Option<(&mut FrameCache, &'static str)>,
+) -> Option<Sprite> {
+    let budget = budget.min(*left);
+    // 血条背景可能有不同的署名和布局，按皮肤作者提供的高清版优先。动画保持同一套像素预算。
     let mut variants = [("@2x.png", 2.), (".png", 1.)];
-    if stem.starts_with("scorebar-")
+    if (stem.starts_with("scorebar-") && !stem.starts_with("scorebar-bg"))
         || matches!(
             stem,
             "spinner-background" | "spinner-clear" | "spinner-metre"
@@ -545,15 +631,79 @@ fn sprite(files: &mut Files<'_>, stem: &str, left: &mut usize, budget: usize) ->
         let Some(bytes) = files.read(&format!("{stem}{suffix}"), 12 * MIB) else {
             continue;
         };
+        if let Some((cache, name)) = cache.as_ref()
+            && let Some(frame) = cache
+                .entries
+                .get(&(name, factor == 2.))
+                .and_then(|group| group.get(&bytes))
+        {
+            return Some(frame.clone());
+        }
+        if budget < 4 {
+            return None;
+        }
         let Ok((image, width, height)) = sprite::decode_skin(&bytes, budget) else {
             continue;
         };
         *left -= image.as_bytes(0).unwrap().len();
-        return Some(Sprite {
+        let frame = Sprite {
             width: width as f32 / factor,
             height: height as f32 / factor,
             image,
-        });
+        };
+        if let Some((cache, name)) = cache.as_mut()
+            && cache.bytes + bytes.len() <= 4 * MIB
+        {
+            cache.bytes += bytes.len();
+            cache
+                .entries
+                .entry((name, factor == 2.))
+                .or_default()
+                .insert(bytes, frame.clone());
+        }
+        return Some(frame);
     }
     None
+}
+
+fn read_fonts(
+    files: &mut Files<'_>,
+    settings: &Settings,
+    left: &mut usize,
+    cap: usize,
+    faces: &[Typeface],
+) -> Result<[Digits; 4]> {
+    let mut fonts = <[Digits; 4]>::default();
+    let mut glyphs = HashMap::<String, Sprite>::new();
+    for face in faces {
+        let font = &mut fonts[*face as usize];
+        let cfg = &settings.fonts[*face as usize];
+        let characters = match face {
+            Typeface::Circle => "0123456789",
+            Typeface::Score => "0123456789.%",
+            Typeface::Combo => "0123456789x",
+            Typeface::Key => "0123456789,x",
+        };
+        font.overlap = cfg.overlap;
+        for c in characters.chars() {
+            files.check()?;
+            let suffix = match c {
+                '.' => "dot".to_owned(),
+                '%' => "percent".to_owned(),
+                ',' => "comma".to_owned(),
+                _ => c.to_string(),
+            };
+            let name = format!("{}-{suffix}", cfg.prefix);
+            let glyph = if let Some(glyph) = glyphs.get(&name) {
+                glyph.clone()
+            } else if let Some(glyph) = sprite(files, &name, left, cap) {
+                glyphs.insert(name, glyph.clone());
+                glyph
+            } else {
+                continue;
+            };
+            font.glyphs.insert(c, glyph);
+        }
+    }
+    Ok(fonts)
 }

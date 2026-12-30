@@ -61,6 +61,36 @@ pub struct ReplayTrack {
     pub warning: Option<String>,
 }
 
+/// 编辑器只需要贴图，导出时再按任务的音轨选择读取采样，避免反复切换皮肤时解码音频。
+pub(super) fn load_skin(
+    origin: &ReplaySkin,
+    location: &Location,
+    replay: &Replay,
+    images: bool,
+    samples: bool,
+    cancel: &AtomicBool,
+) -> Result<Option<Skin>> {
+    let parts = Parts {
+        mod_icons: std::array::from_fn(|i| {
+            let name = if i == replay.mods.len() && replay.is_lazer {
+                "LZ"
+            } else {
+                replay.mods.get(i)?["acronym"].as_str()?
+            };
+            crate::skin::mod_icon(name)
+        }),
+        images,
+        samples,
+    };
+    match origin {
+        ReplaySkin::Native => Ok(None),
+        ReplaySkin::File(path) => Skin::load_parts(path, parts, cancel).map(Some),
+        ReplaySkin::Lazer => replays::selected_skin(location, cancel)
+            .and_then(|files| Skin::library_parts(&files, parts, cancel))
+            .map(Some),
+    }
+}
+
 fn bpm_at(tempos: &[(f32, f32)], ms: f32, rate: f32) -> Option<f32> {
     let i = tempos.partition_point(|&(t, _)| t <= ms).saturating_sub(1);
     tempos
@@ -313,27 +343,19 @@ impl Recording {
             .map(|spec| Arc::new(super::video::Video::new(spec.clone(), playback.clone())));
         // 仅需视频时到此即可丢弃脚本。关闭物件皮肤时，故事板与打击音仍可能借用皮肤。
         let storyboard = storyboard.filter(|_| interactive || options.storyboard);
-        let parts = Parts {
-            images: export.is_none_or(|job| job.style.skin)
-                || storyboard
-                    .as_ref()
-                    .is_some_and(Storyboard::uses_skin_images),
-            samples: interactive || options.hits,
-        };
-        if !parts.images && !parts.samples {
+        let images = export.is_none_or(|job| job.style.skin)
+            || storyboard
+                .as_ref()
+                .is_some_and(Storyboard::uses_skin_images);
+        let samples = interactive || options.hits;
+        if !images && !samples {
             options.skin = ReplaySkin::Native;
         }
-        let mut skin = match &options.skin {
-            ReplaySkin::Native => Ok(None),
-            ReplaySkin::File(path) => Skin::load_parts(path, parts, cancel).map(Some),
-            ReplaySkin::Lazer => replays::selected_skin(&location, cancel)
-                .and_then(|files| Skin::library_parts(&files, parts, cancel))
-                .map(Some),
-        }
-        .unwrap_or_else(|e| {
-            warnings.push(format!("已使用默认皮肤 · {e}"));
-            None
-        });
+        let mut skin = load_skin(&options.skin, &location, &replay, images, samples, cancel)
+            .unwrap_or_else(|e| {
+                warnings.push(format!("已使用默认皮肤 · {e}"));
+                None
+            });
         let mut story_warning = None;
         let storyboard = if let Some(story) = storyboard {
             let story = if options.storyboard {
@@ -346,7 +368,7 @@ impl Recording {
         } else {
             None
         };
-        let sounds = if parts.samples {
+        let sounds = if samples {
             Sounds::build(
                 super::sounds::Timeline {
                     map: &map,
