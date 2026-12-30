@@ -216,7 +216,7 @@ impl Recording {
             options.hits = job.hits;
             options.storyboard = job.style.story;
             options.video = job.style.video;
-            options.dim = Some(job.style.dim);
+            options.dim = Some(job.style.lightest_dim());
         }
         let replay = read_replay(bytes, cancel)?;
         let hash = &replay.beatmap_md5;

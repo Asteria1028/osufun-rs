@@ -461,12 +461,13 @@ impl Studio {
         e.error = None;
         let input = Arc::downgrade(&e.input);
         let style = e.config.style.clone();
-        let (ms, clip, pp, guest) = (e.playhead, e.clip, e.pp.clone(), e.include_guest);
+        let time = crate::preview::export::FrameTime::new(e.playhead, e.config.fps);
+        let (clip, pp, guest) = (e.clip, e.pp.clone(), e.include_guest);
         let cancel = e.frame_cancel.clone();
         let ticket = cancel.clone();
         let pending = self.movies.preview_work.start(move || -> Result<_> {
             let input = input.upgrade().context("编辑器已关闭")?;
-            let mut pixels = input.preview(&style, clip, ms, pp.as_deref(), guest, &cancel)?;
+            let mut pixels = input.preview(&style, clip, time, pp.as_deref(), guest, &cancel)?;
             drop(input);
             ensure!(!cancel.load(Ordering::Relaxed), "已关闭");
             for pixel in pixels.pixels_mut() {

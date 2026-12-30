@@ -19,6 +19,7 @@ base64 = "0.23"
 bytemuck = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "7"
+etagere = "0.3"
 fastrand = "2"
 gpui-kit = { version = "1.2", default-features = false, features = ["component", "assets", "x11"] }
 html-escape = "0.3"
@@ -40,6 +41,7 @@ semver = "1"
 sha2 = "0.11"
 symphonia-core = "0.5"
 tempfile = "3"
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "dx12"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
@@ -54,7 +56,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.9"
-windows = { version = "0.101", features = ["Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Foundation", "Win32_System_WinRT", "Media", "Foundation"] }
+windows = { version = "0.101", features = ["Win32_Graphics_Dxgi", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Foundation", "Win32_System_WinRT", "Media", "Foundation"] }
 windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp"] }
 raw-window-handle = "0.6"
 winreg = "0.56"

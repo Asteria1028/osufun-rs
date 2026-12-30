@@ -121,6 +121,7 @@ fn offscreen_seek_reuses_slider_tracks_and_draws_the_secondary_cursor() -> anyho
         ghost: None,
         style: &style,
         pp: None,
+        strain: None,
     };
     let mut field = Field::new(640, 480);
     let paint = |field: &mut Field, input: &Scene<'_>, ms| {
@@ -142,6 +143,29 @@ fn offscreen_seek_reuses_slider_tracks_and_draws_the_secondary_cursor() -> anyho
     assert!(spinner.pixel(320, 240).unwrap().alpha() > 0);
     let rewind = paint(&mut field, &input, 1000.);
     assert!(earlier.data() == rewind.data());
+    let moving = super::super::Style {
+        look: super::super::Look {
+            snake_in: true,
+            snake_out: true,
+            slider_light: 16,
+            ..Default::default()
+        },
+        ..style.clone()
+    };
+    input.style = &moving;
+    let out = paint(&mut field, &input, 1570.);
+    for ms in [355., 500., 820., 1300., 1470., 1720., 990.] {
+        paint(&mut field, &input, ms);
+    }
+    assert_eq!(out.data(), paint(&mut field, &input, 1570.).data());
+    assert!(
+        !field
+            .cache
+            .tiles
+            .keys()
+            .any(|key| matches!(key, Key::Moving(..)))
+    );
+    input.style = &style;
     input.ghost = Some(&ghost);
     let compare = paint(&mut field, &input, 1000.);
     assert_ne!(earlier.pixel(376, 208), compare.pixel(376, 208));

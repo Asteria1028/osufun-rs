@@ -18,13 +18,23 @@ fn run(ffmpeg: &Path) -> Command {
 }
 
 fn sample(root: &Path, ffmpeg: &Path, seconds: u32) -> Result<Vec<u8>> {
+    scene_fixture(root, ffmpeg, seconds, false)
+}
+
+pub(in crate::preview::export) fn scene_fixture(
+    root: &Path,
+    ffmpeg: &Path,
+    seconds: u32,
+    hd: bool,
+) -> Result<Vec<u8>> {
+    let size = if hd { "1280x720" } else { "960x540" };
     let source = root.join("clip.mp4");
     let status = run(ffmpeg)
         .args([
             "-f",
             "lavfi",
             "-i",
-            &format!("testsrc2=size=960x540:rate=24:duration={seconds}"),
+            &format!("testsrc2=size={size}:rate=24:duration={seconds}"),
             "-an",
             "-c:v",
             "libx264",
@@ -46,8 +56,27 @@ fn sample(root: &Path, ffmpeg: &Path, seconds: u32) -> Result<Vec<u8>> {
         let x = 256 + ((i as f32 * 0.027).sin() * 175.) as i32;
         let y = 192 + ((i as f32 * 0.036).cos() * 135.) as i32;
         let t = i * 10;
-        let key = if i % 20 < 5 { 1 + i / 20 % 2 } else { 0 };
-        if (60..8950).contains(&i) && i % 20 == 0 {
+        let spinning = hd && (260..350).contains(&i);
+        let (x, y) = if spinning {
+            let (sin, cos) = (i as f32 * 0.225).sin_cos();
+            (256 + (cos * 114.) as i32, 192 + (sin * 114.) as i32)
+        } else {
+            (x, y)
+        };
+        let key = if spinning {
+            1
+        } else if i % 20 < 5 {
+            1 + i / 20 % 2
+        } else {
+            0
+        };
+        if hd && i == 100 {
+            writeln!(raw, "144,170,1000,2,0,B|169:360|270:85|415:250,2,250")?;
+        } else if spinning {
+            if i == 260 {
+                writeln!(raw, "256,192,2600,8,0,3480")?;
+            }
+        } else if (60..8950).contains(&i) && i % 20 == 0 {
             writeln!(raw, "{x},{y},{t},1,0")?;
         }
         write!(frames, "{}|{x}|{y}|{key},", if i == 0 { 0 } else { 10 })?;
@@ -66,6 +95,17 @@ fn sample(root: &Path, ffmpeg: &Path, seconds: u32) -> Result<Vec<u8>> {
     zip.write_all(&pixel.encode_png()?)?;
     zip.start_file("scene.osb", opts)?;
     writeln!(zip, "[Events]")?;
+    if hd {
+        // 越过 4:3 边界的加色粒子和变色前景，检查裁剪、翻转和暗化顺序。
+        writeln!(
+            zip,
+            "Sprite,Background,Centre,\"point.png\",12,230\n S,0,0,90000,18\n C,0,0,4000,230,70,20,25,80,120\n P,0,0,90000,A"
+        )?;
+        writeln!(
+            zip,
+            "Sprite,Overlay,Centre,\"point.png\",512,310\n V,0,0,90000,4,8\n C,0,0,4000,120,250,80,30,80,180\n P,0,0,90000,H"
+        )?;
+    }
     for i in 0..128 {
         writeln!(
             zip,
@@ -86,8 +126,89 @@ fn sample(root: &Path, ffmpeg: &Path, seconds: u32) -> Result<Vec<u8>> {
     let mut skin = zip::ZipWriter::new(File::create(root.join("test.osk"))?);
     skin.start_file("hitcircleoverlay@2x.png", opts)?;
     skin.write_all(&overlay.encode_png()?)?;
+    if hd {
+        skin.start_file("skin.ini", opts)?;
+        skin.write_all(b"[General]\nSpinnerFadePlayfield: 1\n")?;
+        skin.start_file("spinner-circle@2x.png", opts)?;
+        skin.write_all(&overlay.encode_png()?)?;
+        for (name, w, h) in [("spinner-metre", 124, 310), ("spinner-rpm", 206, 36)] {
+            let mut bar = Pixmap::new(w, h).unwrap();
+            bar.fill(resvg::tiny_skia::Color::from_rgba8(67, 192, 222, 167));
+            skin.start_file(format!("{name}.png"), opts)?;
+            skin.write_all(&bar.encode_png()?)?;
+        }
+    }
     drop(skin.finish()?);
     Ok(osr)
+}
+
+#[test]
+#[ignore = "反复创建 GPU 和编码器，检查队列任务结束时是否释放素材"]
+fn local_movie_repeat_releases_each_scene() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let ffmpeg = ffmpeg()?;
+    let osr = scene_fixture(temp.path(), &ffmpeg, 4, true)?;
+    let mut options = Settings {
+        height: 1080,
+        fps: 60,
+        renderer: Renderer::Gpu,
+        music: false,
+        hits: false,
+        hd_video: true,
+        ..Default::default()
+    };
+    options.apply_live();
+    options.style.effects = Effects {
+        samples: 4,
+        glow: Glow::Soft,
+    };
+    options.style.look.particles = true;
+    options.style.look.ripples = true;
+    let start = std::time::Instant::now();
+    for i in 0..12 {
+        let progress = Progress::default();
+        let rec = Recording::read(
+            &osr,
+            Location::default(),
+            Some(&temp.path().join("set.osz")),
+            ReplayOptions {
+                skin: ReplaySkin::File(temp.path().join("test.osk")),
+                ..Default::default()
+            },
+            Some(&options),
+            &progress.cancel,
+        )?;
+        let weak_skin = Arc::downgrade(rec.track.skin.as_ref().context("缺少测试皮肤")?);
+        let weak_data = Arc::downgrade(&rec.track.data);
+        let weak_map = Arc::downgrade(&rec.media.chart);
+        let weak_story = Arc::downgrade(rec.track.storyboard.as_ref().context("缺少测试故事板")?);
+        let target = temp.path().join(format!("stress-{i}.mp4"));
+        let clip = Clip {
+            start: 500.,
+            end: 1500.,
+        };
+        Export {
+            options: &options,
+            clip,
+            target: &target,
+            ffmpeg: &ffmpeg,
+            progress: &progress,
+        }
+        .render(rec, None)?;
+        assert_eq!(progress.current.load(Ordering::Acquire), 60);
+        assert!(target.metadata()?.len() > 2048);
+        assert_eq!(
+            (
+                weak_skin.strong_count(),
+                weak_data.strong_count(),
+                weak_map.strong_count(),
+                weak_story.strong_count()
+            ),
+            (0, 0, 0, 0)
+        );
+        println!("released {i} {}", start.elapsed().as_millis());
+    }
+    Ok(())
 }
 
 #[test]
@@ -101,6 +222,11 @@ fn local_movie_acceleration() -> Result<()> {
         Ok("amf") => Encoder::Amf,
         _ => anyhow::bail!("请明确指定待测 GPU 编码器"),
     };
+    let renderer = match std::env::var("OSUFUN_TEST_RENDERER").as_deref() {
+        Ok("cpu") => Renderer::Cpu,
+        Ok("auto") => Renderer::Auto,
+        _ => Renderer::Gpu,
+    };
     let data = sample(temp.path(), &ffmpeg, 95)?;
     for (codec, height, fps, seconds) in [
         (Codec::H264, 1080, 60, 90),
@@ -113,6 +239,7 @@ fn local_movie_acceleration() -> Result<()> {
             fps,
             codec,
             encoder,
+            renderer,
             music: false,
             hits: false,
             ..Default::default()
@@ -140,7 +267,7 @@ fn local_movie_acceleration() -> Result<()> {
             "缺少合成素材"
         );
         let target = temp.path().join(format!("{height}.mp4"));
-        println!("begin {codec:?} {height}p{fps} {seconds}s");
+        println!("begin {renderer:?} {codec:?} {height}p{fps} {seconds}s");
         Export {
             options: &options,
             clip: Clip::full((seconds * 1000) as f32),
@@ -205,11 +332,12 @@ fn local_movie_raster_stages() -> Result<()> {
         style: &opt.style,
         ghost: None,
         pp: None,
+        strain: None,
     };
     for (w, h, n) in [(1920, 1080, 120), (3840, 2160, 60)] {
         let mut pixels = Pixmap::new(w, h).unwrap();
         let mut canvas = Canvas::new(w, h, &scene, None, clip)?;
-        let layer = canvas.story.as_mut().unwrap();
+        let layer = canvas.layers.story.as_mut().unwrap();
         let story = rec.track.storyboard.as_ref().unwrap();
         let mut movie = crate::preview::video::offline::open(
             rec.track.video.as_deref().unwrap(),
@@ -224,11 +352,11 @@ fn local_movie_raster_stages() -> Result<()> {
             let bg = Instant::now();
             layer.paint(&mut pixels, story, ms, false, opt.style.dim);
             let field = Instant::now();
-            canvas.field.paint(&mut pixels, &scene, ms);
+            canvas.layers.field.paint(&mut pixels, &scene, ms);
             let front = Instant::now();
             layer.paint(&mut pixels, story, ms, true, opt.style.dim);
             let hud = Instant::now();
-            canvas.hud.paint(&mut pixels, &scene, clip, ms);
+            canvas.layers.hud.paint(&mut pixels, &scene, clip, ms);
             let done = Instant::now();
             if i > 0 {
                 for (index, s) in [start, bg, field, front, hud, done].windows(2).enumerate() {

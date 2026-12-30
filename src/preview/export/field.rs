@@ -1,17 +1,16 @@
 //! 离屏游戏层。直接按谱面时间查询已经重演好的判定，不需要窗口、设备时钟或上一帧。
 //! 滑条轨迹和皮肤原图在一次导出内复用，动态位置、旋转与透明度不进入纹理缓存键。
 //!
-//! 从 [`Field::paint`] 进入一次绘制，依次调用 [`objects`]、[`effects`] 和 [`cursor`]。
+//! 从 [`Field::paint`] 进入一次绘制，按通用帧描述依次提交物件、特效和光标。
 //! 离屏画布和 GPUI 窗口共享判定、皮肤与输入数据。这里的 [`raster`] 只向内存位图写像素。
 
 mod cursor;
-mod effects;
 mod objects;
 mod raster;
 #[cfg(test)]
 mod tests;
 
-use super::Scene;
+use super::{Scene, gpu};
 use crate::{
     preview::{Mods, Point2 as P},
     skin::{Skin, Sprite, Typeface},
@@ -22,23 +21,26 @@ use std::collections::HashMap;
 
 const WHITE: u32 = 0xffffff;
 const DARK: u32 = 0x090b16;
-const COLORS: [u32; 5] = [0xff679f, 0x69d8ff, 0xb395ff, 0xffb560, 0x5fe2c0];
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
 const CACHE_COUNT: usize = 256;
 const MAX_TEXTURE_PIXELS: usize = 1024 * 1024;
 
 #[derive(Clone, Copy)]
-struct View {
+pub(super) struct View {
     width: u32,
     height: u32,
-    scale: f32,
+    pub(super) scale: f32,
+    offset: P,
 }
 
 impl View {
-    fn point(self, p: P) -> P {
+    pub(super) fn size(self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+    pub(super) fn point(self, p: P) -> P {
         P(
-            self.width as f32 * 0.5 + (p.0 - 256.) * self.scale,
-            self.height as f32 * 0.5 + (p.1 - 192.) * self.scale,
+            self.width as f32 * 0.5 + (p.0 - 256.) * self.scale + self.offset.0,
+            self.height as f32 * 0.5 + (p.1 - 192.) * self.scale + self.offset.1,
         )
     }
 
@@ -47,10 +49,11 @@ impl View {
     }
 }
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
-enum Key {
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum Key {
     Skin(usize, u32),
     Slider(usize, u32, u32),
+    Moving(usize, [u16; 2]),
     Glyph(u8, u32),
 }
 
@@ -81,13 +84,37 @@ impl Tile {
 }
 
 #[derive(Default)]
-struct Cache {
+pub(super) struct Cache {
     tiles: HashMap<Key, Tile>,
     bytes: usize,
     clock: u64,
 }
 
 impl Cache {
+    pub(super) fn hud(&mut self, frame: &Sprite, tint: u32) -> Option<(Key, &Pixmap)> {
+        let k = Key::Skin(frame.image.id.0, tint);
+        if !self.tiles.contains_key(&k) {
+            let tile = skin_tile(frame, tint)?;
+            let bytes = tile.bytes();
+            self.trim((8 * 1024 * 1024usize).checked_sub(bytes)?);
+            self.insert(k, tile)?;
+        }
+        Some((k, &self.get(k, || None)?.bitmap))
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    fn trim(&mut self, limit: usize) {
+        while self.bytes > limit || self.tiles.len() >= CACHE_COUNT {
+            let Some((&oldest, _)) = self.tiles.iter().min_by_key(|(_, t)| t.used) else {
+                break;
+            };
+            self.bytes -= self.tiles.remove(&oldest).unwrap().bytes();
+        }
+    }
+
     fn get(&mut self, key: Key, build: impl FnOnce() -> Option<Tile>) -> Option<&Tile> {
         if !self.tiles.contains_key(&key) {
             let tile = build()?;
@@ -104,14 +131,28 @@ impl Cache {
         if bytes > CACHE_BYTES {
             return None;
         }
-        while self.bytes + bytes > CACHE_BYTES || self.tiles.len() >= CACHE_COUNT {
-            let oldest = *self.tiles.iter().min_by_key(|(_, t)| t.used)?.0;
-            self.bytes -= self.tiles.remove(&oldest)?.bytes();
-        }
+        self.trim(CACHE_BYTES - bytes);
         self.bytes += bytes;
         self.tiles.insert(key, tile);
         Some(())
     }
+}
+
+pub(super) fn hud_circle(
+    out: &mut Pixmap,
+    center: [f32; 2],
+    r: f32,
+    width: f32,
+    color: u32,
+    alpha: f32,
+) {
+    radial(
+        out,
+        P(center[0], center[1]),
+        r,
+        width,
+        Ink::new(color, alpha),
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -120,6 +161,9 @@ struct Ink {
     opacity: f32,
     radians: f32,
     mirror: bool,
+    additive: bool,
+    /// 转盘仪表自下向上填充，保持原图的纵横比和位置。
+    fill: f32,
 }
 impl Ink {
     fn new(hex: u32, opacity: f32) -> Self {
@@ -128,6 +172,8 @@ impl Ink {
             opacity,
             radians: 0.,
             mirror: false,
+            additive: false,
+            fill: 1.,
         }
     }
     fn rotate(mut self, radians: f32) -> Self {
@@ -139,8 +185,9 @@ impl Ink {
 /// 缓存仅属于这张画布。同一次导出的各帧可以复用，切换谱面或 Mods 后重新填充。
 pub(super) struct Field {
     view: View,
-    source: Option<(usize, Mods, u32)>,
+    source: Option<(usize, Mods, u32, super::Look)>,
     cache: Cache,
+    trail: crate::preview::standard::TrailPath,
 }
 
 impl Field {
@@ -150,9 +197,11 @@ impl Field {
                 width,
                 height,
                 scale: (width as f32 / 640.).min(height as f32 / 480.),
+                offset: P(0., 0.),
             },
             source: None,
             cache: Cache::default(),
+            trail: Default::default(),
         }
     }
 
@@ -161,11 +210,27 @@ impl Field {
         if !ms.is_finite() || pixels.width() != view.width || pixels.height() != view.height {
             return;
         }
+        self.draw(Target::Cpu(pixels), input, ms);
+    }
+
+    pub(super) fn enqueue(&mut self, batch: &mut gpu::Batch, input: &Scene<'_>, ms: f32) {
+        self.draw(Target::Gpu(batch), input, ms);
+    }
+
+    fn draw(&mut self, pixels: Target<'_>, input: &Scene<'_>, ms: f32) {
+        let mut view = self.view;
+        let look = input.style.look;
+        view.offset = P(
+            f32::from(look.shift_x) * view.scale,
+            f32::from(look.shift_y) * view.scale,
+        );
+        view.scale *= f32::from(look.zoom) / 100.;
         let radius = input.mods.radius(input.chart.cs);
         let source = (
             input.chart.notes.as_ptr() as usize,
             input.mods,
             radius.to_bits(),
+            look,
         );
         if self.source != Some(source) {
             self.cache = Cache::default();
@@ -181,31 +246,88 @@ impl Field {
             scene: input,
             skin: input.track.skin.as_deref().filter(|_| input.style.skin),
             ms,
-            radius,
             left: view.area().saturating_mul(9),
             commands: 4096,
         };
         // 三个阶段分别限制绘制次数与像素量，密集物件消耗完预算后仍能画出判定和光标。
-        draw.objects();
+        let scene = crate::preview::standard::Frame {
+            chart: input.chart,
+            skin: draw.skin,
+            judgements: Some(&input.track.judgements),
+            replay: Some(&input.track.data),
+            ms,
+            mods: input.mods,
+            look,
+        };
+        if look.live && (look.skin_particles || look.hit_light) {
+            draw.commands = 2048;
+            draw.left = view.area().saturating_mul(2);
+            scene.underlay(&mut draw);
+            draw.commands = 4096;
+            draw.left = view.area().saturating_mul(9);
+            draw.skin_pixels = 4 * MAX_TEXTURE_PIXELS;
+        }
+        scene.draw(&mut draw, 192);
         draw.skin_pixels = MAX_TEXTURE_PIXELS;
         draw.left = view.area().saturating_mul(2);
         draw.commands = 512;
-        draw.effects();
+        if look.judgments || look.particles {
+            scene.effects(&mut draw);
+        }
         draw.skin_pixels = MAX_TEXTURE_PIXELS;
         draw.left = view.area().saturating_mul(3);
-        draw.commands = 192;
-        draw.cursors();
+        draw.commands = 2048;
+        if look.cursor {
+            draw.cursors(&mut self.trail);
+        }
+    }
+}
+
+// 两个后端只在最后的像素合成处分流，物件选择、判定、皮肤关键帧与坐标换算完全共用。
+enum Target<'a> {
+    Cpu(&'a mut Pixmap),
+    Gpu(&'a mut gpu::Batch),
+}
+
+impl Target<'_> {
+    fn tile(&mut self, key: Key, tile: &Tile, p: P, w: f32, h: f32, ink: Ink) {
+        match self {
+            Target::Cpu(dst) => blit(dst, tile, p, w, h, ink),
+            Target::Gpu(batch) => {
+                if ink.fill < 1. {
+                    let top = (p.1 + h * (0.5 - ink.fill)).round() as u32;
+                    if top >= batch.size[1] {
+                        return;
+                    }
+                    batch.clip = [0, top, batch.size[0], batch.size[1] - top];
+                }
+                batch.image(
+                    gpu::Key::Game(key),
+                    &tile.bitmap,
+                    [p.0, p.1, w, h],
+                    crate::skin::sprite::SpriteStyle {
+                        opacity: ink.opacity,
+                        radians: ink.radians,
+                        flip_x: ink.mirror,
+                        additive: ink.additive,
+                        ..Default::default()
+                    },
+                );
+                if ink.fill < 1. {
+                    batch.reset_clip();
+                }
+            }
+        }
     }
 }
 
 struct Draw<'a> {
     view: View,
-    pixels: &'a mut Pixmap,
+    pixels: Target<'a>,
     cache: &'a mut Cache,
     scene: &'a Scene<'a>,
     skin: Option<&'a Skin>,
     ms: f32,
-    radius: f32,
     left: usize,
     commands: usize,
     first_use: u64,
@@ -233,13 +355,11 @@ impl Draw<'_> {
             4. * radius * radius
         };
         if alpha > 0. && self.spend(cost as usize) {
-            radial(
-                self.pixels,
-                self.view.point(p),
-                radius,
-                width,
-                Ink::new(hex, alpha),
-            );
+            let point = self.view.point(p);
+            match &mut self.pixels {
+                Target::Cpu(dst) => radial(dst, point, radius, width, Ink::new(hex, alpha)),
+                Target::Gpu(batch) => batch.circle([point.0, point.1], radius, width, hex, alpha),
+            }
         }
     }
 
@@ -291,7 +411,7 @@ impl Draw<'_> {
         let Some(tile) = self.cache.get(key, || skin_tile(sprite, ink.hex)) else {
             return false;
         };
-        blit(self.pixels, tile, point, w, h, ink);
+        self.pixels.tile(key, tile, point, w, h, ink);
         true
     }
 
@@ -304,8 +424,8 @@ impl Draw<'_> {
             .cache
             .get(Key::Glyph(code, ink.hex), || glyph_tile(code, ink.hex))
         {
-            blit(
-                self.pixels,
+            self.pixels.tile(
+                Key::Glyph(code, ink.hex),
                 tile,
                 self.view.point(pos),
                 h * (2. / 3.),

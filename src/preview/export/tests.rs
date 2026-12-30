@@ -1,6 +1,7 @@
 use super::*;
 use crate::{lazer::Location, preview::recording::fixture, replay::test_modded_osr};
-mod acceleration;
+pub(super) mod acceleration;
+mod controls;
 mod thumbnail;
 
 #[test]
@@ -12,7 +13,7 @@ fn movie_clock_matches_the_original_rate_at_every_frame() -> Result<()> {
         );
         let mut data = Replay::parse(&bytes)?;
         data.configure_ramp(150., 120000.);
-        for fps in FPS {
+        for fps in [1, 30, 60, 120, 143, 160, 320, 360] {
             let span = Clip {
                 start: 1625.67,
                 end: 68400.75,
@@ -32,7 +33,7 @@ fn movie_clock_matches_the_original_rate_at_every_frame() -> Result<()> {
     Ok(())
 }
 
-fn silent(path: &Path) -> Result<Recording> {
+pub(super) fn silent(path: &Path) -> Result<Recording> {
     let sample = fixture(path);
     let hash = Replay::parse(&sample)?.beatmap_md5;
     let data = test_modded_osr(&hash, r#"{"mods":[{"acronym":"WU"}]}"#);
@@ -63,17 +64,83 @@ fn offscreen_frame_is_opaque_and_seeks_without_prior_state() -> Result<()> {
         style: &style,
         ghost: None,
         pp: None,
+        strain: None,
     };
     let mut canvas = Canvas::new(640, 360, &scene, None, Clip::full(scene.chart.duration))?;
     let mut frame = Pixmap::new(640, 360).unwrap();
     let cancel = AtomicBool::new(false);
-    canvas.paint(&mut frame, &scene, 1620., &cancel)?;
+    canvas.paint(&mut frame, &scene, FrameTime::new(1620., 60), &cancel)?;
     let first = frame.data().to_vec();
     assert!(first.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-    canvas.paint(&mut frame, &scene, 3330., &cancel)?;
+    canvas.paint(&mut frame, &scene, FrameTime::new(3330., 60), &cancel)?;
     assert_ne!(first, frame.data());
-    canvas.paint(&mut frame, &scene, 1620., &cancel)?;
+    canvas.paint(&mut frame, &scene, FrameTime::new(1620., 60), &cancel)?;
     assert_eq!(first, frame.data());
+    Ok(())
+}
+
+#[test]
+fn movie_shutter_uses_playback_time_and_stays_within_trim() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let rec = silent(&temp.path().join("set.osz"))?;
+    let clip = Clip {
+        start: 750.,
+        end: 3450.,
+    };
+    for samples in SAMPLES {
+        let style = Style {
+            effects: Effects {
+                samples,
+                glow: Glow::Off,
+            },
+            ..Default::default()
+        };
+        let scene = Scene {
+            chart: &rec.media.chart,
+            track: &rec.track,
+            mods: rec.mods,
+            style: &style,
+            ghost: None,
+            pp: None,
+            strain: None,
+        };
+        for fps in FPS {
+            for ms in [clip.start, 1770., clip.end] {
+                let actual = FrameTime::new(ms, fps)
+                    .samples(&scene, clip)
+                    .map(|sub| sub.ms)
+                    .collect::<Vec<_>>();
+                assert_eq!(actual.len(), usize::from(samples));
+                assert!(actual.windows(2).all(|w| w[0] <= w[1]));
+                assert!(actual.iter().all(|v| (clip.start..=clip.end).contains(v)));
+                if ms == 1770. {
+                    for (n, x) in actual.iter().enumerate() {
+                        let t = rec.track.data.real_time(f64::from(*x))
+                            - rec.track.data.real_time(f64::from(ms));
+                        let expected =
+                            ((n as f64 + 0.5) / f64::from(samples) - 0.5) * 500. / f64::from(fps);
+                        assert!((t - expected).abs() < 0.02);
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        Effects {
+            samples: 0,
+            glow: Glow::Soft
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Effects {
+            samples: 255,
+            glow: Glow::Bright
+        }
+        .validate()
+        .is_err()
+    );
     Ok(())
 }
 

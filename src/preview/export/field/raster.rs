@@ -1,7 +1,7 @@
 //! 将皮肤、滑条轨迹和内置数字转成可复用的位图，再按本帧的位置和透明度合成。
 //! 跟随球和光标每帧都会移动，位图只保存不随时间变化的部分。
 use super::{Ink, MAX_TEXTURE_PIXELS, Mods, P, Sprite, Tile, View};
-use crate::preview::Note;
+use crate::preview::standard::Body;
 use resvg::tiny_skia::{
     FilterQuality, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
 };
@@ -105,17 +105,18 @@ fn stroke(bitmap: &mut Pixmap, path: &resvg::tiny_skia::Path, width: f32, color:
 
 /// 只栅格化滑条轨迹的可见包围盒。4K 或超长轨迹也限制到约一百万像素，
 /// 滑条球与节点仍使用原始谱面坐标单独绘制。
-pub(super) fn slider_tile(
-    view: View,
-    mods: Mods,
-    note: &Note,
-    r: f32,
-    border: u32,
-    track: u32,
-) -> Option<Tile> {
-    let start = view.point(note.pos.flip(mods));
+pub(super) fn slider_tile(view: View, mods: Mods, body: Body<'_>) -> Option<Tile> {
+    let Body {
+        radius: r,
+        border,
+        track,
+        width,
+        ..
+    } = body;
+    let mut points = body.points();
+    let start = view.point(points.next()?.flip(mods));
     let (mut min, mut max) = (start, start);
-    for &p in &note.path {
+    for p in points {
         let v = view.point(p.flip(mods));
         min = P(min.0.min(v.0), min.1.min(v.1));
         max = P(max.0.max(v.0), max.1.max(v.1));
@@ -140,7 +141,7 @@ pub(super) fn slider_tile(
     let mut bitmap = Pixmap::new((w * fit).ceil() as u32, (h * fit).ceil() as u32)?;
     let mut builder = PathBuilder::new();
     builder.move_to(first.0, first.1);
-    for &p in note.path.iter().skip(1) {
+    for p in body.points().skip(1) {
         let v = view.point(p.flip(mods));
         // 异常谱面可能包含巨大场外控制点，避免把极端坐标送进栅格器。
         let x = (v.0 - left) * fit;
@@ -155,10 +156,29 @@ pub(super) fn slider_tile(
     stroke(
         &mut bitmap,
         &path,
-        (r - 2.8) * 2. * view.scale * fit,
+        (r - width).max(0.1) * 2. * view.scale * fit,
         track,
         255,
     );
+    if body.light > 0 {
+        // 小步描边模拟中心高光。固定路径只烘焙一次，动态路径减少层数以约束 CPU 成本。
+        let steps = if body.moving() { 6 } else { 14 };
+        let inner = (r - width).max(0.1) * 2. * view.scale * fit;
+        for i in 1..steps {
+            let t = i as f32 / steps as f32;
+            let strength = t * f32::from(body.light) / 100.;
+            let [_, red, green, blue] = track.to_be_bytes();
+            let [r, g, b] = [red, green, blue]
+                .map(|c| (f32::from(c) + strength * f32::from(255 - c)).round() as u8);
+            stroke(
+                &mut bitmap,
+                &path,
+                inner * (1. - t),
+                u32::from_be_bytes([0, r, g, b]),
+                255,
+            );
+        }
+    }
     Some(Tile {
         islands: None,
         bitmap,
@@ -230,6 +250,32 @@ pub(super) fn glyph_tile(code: u8, color: u32) -> Option<Tile> {
             path.cubic_to(35., 81., 54., 9., 24., 8.);
             path.cubic_to(0., 7., 4., 54., 39., 34.);
         }
+        b'S' => {
+            path.move_to(38., 13.);
+            path.cubic_to(8., -4., -2., 29., 24., 36.);
+            path.cubic_to(51., 43., 38., 77., 8., 58.);
+        }
+        b'P' => {
+            path.move_to(10., 64.);
+            path.line_to(10., 8.);
+            path.line_to(24., 8.);
+            path.cubic_to(46., 8., 46., 38., 24., 38.);
+            path.line_to(10., 38.);
+        }
+        b'I' => {
+            path.move_to(11., 8.);
+            path.line_to(37., 8.);
+            path.move_to(24., 8.);
+            path.line_to(24., 64.);
+            path.move_to(11., 64.);
+            path.line_to(37., 64.);
+        }
+        b'N' => {
+            path.move_to(9., 64.);
+            path.line_to(9., 8.);
+            path.line_to(39., 64.);
+            path.line_to(39., 8.);
+        }
         b'x' => {
             path.move_to(9., 21.);
             path.line_to(39., 51.);
@@ -263,7 +309,27 @@ pub(super) fn blit(dst: &mut Pixmap, cached: &Tile, pos: P, w: f32, h: f32, ink:
         pos.0 - 0.5 * (dx * cos - h * sin),
         pos.1 - 0.5 * (dx * sin + h * cos),
     );
+    if ink.fill < 1. {
+        use resvg::tiny_skia::{Pattern, Rect, SpreadMode};
+        let top = (pos.1 + h * (0.5 - ink.fill)).round();
+        if let Some(rect) = Rect::from_xywh(pos.0 - w * 0.5, top, w, pos.1 + h * 0.5 - top) {
+            let paint = Paint {
+                shader: Pattern::new(
+                    tile.as_ref(),
+                    SpreadMode::Pad,
+                    FilterQuality::Bilinear,
+                    ink.opacity.clamp(0., 1.),
+                    transform,
+                ),
+                anti_alias: false,
+                ..Default::default()
+            };
+            dst.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+        return;
+    }
     if let Some(path) = &cached.islands
+        && !ink.additive
         && w * h >= 128. * 128.
         && ink.radians == 0.
     {
@@ -284,8 +350,12 @@ pub(super) fn blit(dst: &mut Pixmap, cached: &Tile, pos: P, w: f32, h: f32, ink:
     }
     let paint = PixmapPaint {
         opacity: ink.opacity.clamp(0., 1.),
+        blend_mode: if ink.additive {
+            resvg::tiny_skia::BlendMode::Plus
+        } else {
+            resvg::tiny_skia::BlendMode::SourceOver
+        },
         quality: FilterQuality::Bilinear,
-        ..Default::default()
     };
     dst.draw_pixmap(0, 0, tile.as_ref(), &paint, transform, None);
 }

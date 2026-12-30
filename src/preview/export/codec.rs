@@ -1,5 +1,5 @@
 //! 离屏导出。录像帧以固定帧率喂给 FFmpeg，编码速度与显示器刷新率无关。
-//! 同一时刻只有一张 RGBA 画布在渲染线程和写入线程之间转移所有权。
+//! CPU 路径复用一张 RGBA 画布，GPU 路径交替使用两块 NV12 数据，写入速度决定背压。
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use resvg::tiny_skia::Pixmap;
@@ -22,7 +22,7 @@ const PROBE: Duration = Duration::from_secs(12);
 const WRITE: Duration = Duration::from_secs(30);
 const FINALIZE: Duration = Duration::from_secs(90);
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Codec {
     #[default]
     H264,
@@ -42,7 +42,7 @@ impl Codec {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Encoder {
     #[default]
     Auto,
@@ -72,6 +72,7 @@ impl Encoder {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Spec<'a> {
     pub target: &'a Path,
     pub wav: Option<&'a Path>,
@@ -82,7 +83,24 @@ pub(super) struct Spec<'a> {
     pub frames: u64,
     pub codec: Codec,
     pub encoder: Encoder,
+    pub encoding: super::Encoding,
     pub cancel: &'a AtomicBool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Rgba,
+    Nv12,
+}
+
+impl Format {
+    fn bytes(self, spec: &Spec<'_>) -> usize {
+        let area = spec.width as usize * spec.height as usize;
+        match self {
+            Self::Rgba => area * 4,
+            Self::Nv12 => area * 3 / 2,
+        }
+    }
 }
 
 fn check(cancel: &AtomicBool) -> Result<()> {
@@ -151,6 +169,7 @@ fn ffmpeg_command(path: &Path) -> Command {
 impl Spec<'_> {
     fn validate(&self) -> Result<()> {
         check(self.cancel)?;
+        self.encoding.validate()?;
         ensure!(
             (2..=4096).contains(&self.width)
                 && (2..=4096).contains(&self.height)
@@ -160,7 +179,7 @@ impl Spec<'_> {
             "请选择不超过 4K 的偶数宽高"
         );
         ensure!(
-            (1..=240).contains(&self.fps)
+            (1..=360).contains(&self.fps)
                 && (1..=u64::from(self.fps) * 86400).contains(&self.frames),
             "导出帧率或时长无效"
         );
@@ -214,31 +233,127 @@ impl Spec<'_> {
         })
     }
 
-    fn command(&self, work: &Path, profile: Profile, probe: bool) -> Command {
+    fn compression(&self, cmd: &mut Command, codec: &str) {
+        use super::Speed;
+        let tuning = self.encoding;
+        let speed = match tuning.speed {
+            Speed::Fast => 0,
+            Speed::Balanced => 1,
+            Speed::Quality => 2,
+        };
+        let mbps = u64::from(tuning.mbps) * 1_000_000;
+        let quality = tuning.quality;
+        let rate = |cmd: &mut Command, default: u8| {
+            if mbps > 0 {
+                cmd.arg("-b:v").arg(mbps.to_string());
+            } else {
+                cmd.arg("-crf")
+                    .arg(if quality == 0 { default } else { quality }.to_string());
+            }
+        };
+        match codec {
+            "libx264" | "libx265" => {
+                cmd.args(["-preset", ["ultrafast", "veryfast", "medium"][speed]]);
+                if codec == "libx264" {
+                    // 限制预读，尤其是同时持有多张 4K 参考帧时。
+                    cmd.args(["-x264-params", "rc-lookahead=3:ref=1:bframes=1"]);
+                    rate(cmd, 18);
+                } else {
+                    cmd.args([
+                        "-x265-params",
+                        "pools=2:frame-threads=1:rc-lookahead=8:bframes=3:log-level=error",
+                    ]);
+                    rate(cmd, 22);
+                }
+            }
+            "libsvtav1" => {
+                cmd.args([
+                    "-preset",
+                    ["12", "10", "6"][speed],
+                    "-svtav1-params",
+                    "lp=2",
+                ]);
+                rate(cmd, 29);
+            }
+            "libaom-av1" => {
+                cmd.args([
+                    "-cpu-used",
+                    ["8", "8", "5"][speed],
+                    "-row-mt",
+                    "1",
+                    "-lag-in-frames",
+                    "4",
+                ]);
+                if mbps == 0 {
+                    cmd.args(["-b:v", "0"]);
+                }
+                rate(cmd, 30);
+            }
+            _ => {
+                let nv = codec.ends_with("_nvenc");
+                let intel = codec.ends_with("_qsv");
+                if nv {
+                    cmd.args(["-preset", ["p1", "p4", "p7"][speed]]);
+                } else if intel {
+                    cmd.args(["-preset", ["veryfast", "medium", "veryslow"][speed]]);
+                } else if codec.ends_with("_amf") {
+                    cmd.args(["-quality", ["speed", "balanced", "quality"][speed]]);
+                }
+                if mbps > 0 {
+                    cmd.arg("-b:v").arg(mbps.to_string());
+                } else if quality > 0 && nv {
+                    cmd.args(["-rc", "vbr", "-b:v", "0", "-cq"])
+                        .arg(quality.to_string());
+                } else if quality > 0 && intel {
+                    cmd.arg("-global_quality").arg(quality.to_string());
+                } else if quality > 0 && codec.ends_with("_amf") {
+                    let level = quality.to_string();
+                    cmd.args(["-rc", "cqp", "-qp_i", &level, "-qp_p", &level]);
+                } else {
+                    let pixels =
+                        u64::from(self.width) * u64::from(self.height) * u64::from(self.fps);
+                    let rate = pixels / if self.codec == Codec::H264 { 8 } else { 12 };
+                    cmd.arg("-b:v")
+                        .arg(rate.clamp(800_000, 125_000_000).to_string());
+                }
+            }
+        }
+    }
+
+    fn command(&self, work: &Path, profile: Profile, probe: bool, format: Format) -> Command {
         let codec = profile.codec;
         let mut cmd = ffmpeg_command(self.ffmpeg);
         // 只传入固定格式的原始帧和本次生成的本机 WAV，不允许协议重定向、
         // 播放列表或从命令行解析用户提供的片段。输出名固定且位于私有临时目录。
-        cmd.current_dir(work)
-            .args([
-                "-max_alloc",
-                "268435456",
-                "-filter_threads",
-                "1",
-                "-threads:v",
-                "1",
-                "-protocol_whitelist",
-                "pipe",
-                "-f",
-                "rawvideo",
-                "-pixel_format",
-                "rgba",
-                "-video_size",
-            ])
-            .arg(format!("{}x{}", self.width, self.height))
-            .arg("-framerate")
-            .arg(self.fps.to_string())
-            .args(["-i", "pipe:0"]);
+        cmd.current_dir(work).args([
+            "-max_alloc",
+            "268435456",
+            "-filter_threads",
+            "1",
+            "-threads:v",
+            "1",
+            "-protocol_whitelist",
+            "pipe",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+        ]);
+        match format {
+            Format::Rgba => cmd.arg("rgba"),
+            // 着色器已执行 BT.709 的有限范围变换，不能让 FFmpeg 再压一次黑白电平。
+            Format::Nv12 => cmd.args(["nv12", "-color_range", "tv", "-colorspace", "bt709"]),
+        };
+        cmd.args([
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-video_size",
+        ])
+        .arg(format!("{}x{}", self.width, self.height))
+        .arg("-framerate")
+        .arg(self.fps.to_string())
+        .args(["-i", "pipe:0"]);
         if let Some(wav) = self.wav.filter(|_| !probe) {
             cmd.args([
                 "-protocol_whitelist",
@@ -279,7 +394,12 @@ impl Spec<'_> {
             "-map_chapters",
             "-1",
             "-vf",
-            "scale=out_color_matrix=bt709:out_range=tv,setsar=1",
+            match format {
+                Format::Rgba => "scale=out_color_matrix=bt709:out_range=tv,setsar=1",
+                Format::Nv12 => "setsar=1",
+            },
+            "-color_range",
+            "tv",
             "-colorspace",
             "bt709",
             "-color_trc",
@@ -305,44 +425,7 @@ impl Spec<'_> {
             // NVENC 会按连续 B 帧数提高内部最小缓冲数量，仅设置 surfaces 不足以降内存。
             cmd.args(["-bf", "1", "-surfaces", "8", "-delay", "4"]);
         }
-        match codec {
-            "libx264" => cmd.args([
-                "-preset",
-                "veryfast",
-                "-crf",
-                "18",
-                "-x264-params",
-                // 一张 1080p 图就需要多份引用帧。缩短预读，同时保留一个 B 帧以控制体积。
-                "rc-lookahead=3:ref=1:bframes=1",
-            ]),
-            "libx265" => cmd.args([
-                "-preset",
-                "veryfast",
-                "-crf",
-                "22",
-                "-x265-params",
-                "pools=2:frame-threads=1:rc-lookahead=8:bframes=3:log-level=error",
-            ]),
-            "libsvtav1" => cmd.args(["-preset", "10", "-crf", "29", "-svtav1-params", "lp=2"]),
-            "libaom-av1" => cmd.args([
-                "-cpu-used",
-                "8",
-                "-row-mt",
-                "1",
-                "-crf",
-                "30",
-                "-b:v",
-                "0",
-                "-lag-in-frames",
-                "4",
-            ]),
-            _ => {
-                let pixels = u64::from(self.width) * u64::from(self.height) * u64::from(self.fps);
-                let rate = pixels / if self.codec == Codec::H264 { 8 } else { 12 };
-                cmd.arg("-b:v")
-                    .arg(rate.clamp(800_000, 125_000_000).to_string())
-            }
-        };
+        self.compression(&mut cmd, codec);
         if self.codec == Codec::Hevc {
             cmd.args(["-tag:v", "hvc1"]);
         }
@@ -428,16 +511,16 @@ struct Profile {
     compact: bool,
 }
 
-fn select(spec: &Spec<'_>, work: &Path) -> Result<Profile> {
+fn select(spec: &Spec<'_>, work: &Path, format: Format) -> Result<Profile> {
     // 支持列表只能说明 FFmpeg 编译过某种后端。用相同参数实际编码一张空帧，
     // 才能发现本机缺少驱动、显卡或不支持目标尺寸。探测不消耗用户的渲染帧。
     let mut last = None;
     for profile in spec.profiles() {
         check(spec.cancel)?;
         let mut input = tempfile::tempfile_in(work)?;
-        input.set_len(u64::from(spec.width) * u64::from(spec.height) * 4)?;
+        input.set_len(format.bytes(spec) as u64)?;
         input.rewind()?;
-        let mut cmd = spec.command(work, profile, true);
+        let mut cmd = spec.command(work, profile, true, format);
         let mut process = Process::spawn(cmd.stdin(input), work)?;
         let result = process.wait(spec.cancel, PROBE);
         drop(process);
@@ -457,11 +540,29 @@ fn select(spec: &Spec<'_>, work: &Path) -> Result<Profile> {
 
 fn stream(
     spec: &Spec<'_>,
-    mut sink: impl Write + Send + 'static,
+    sink: impl Write + Send + 'static,
     mut fill: impl FnMut(u64, &mut Pixmap) -> Result<()>,
 ) -> Result<()> {
-    let mut pixels = Pixmap::new(spec.width, spec.height).context("无法创建导出画布")?;
-    let (tx, frames) = sync_channel::<Pixmap>(1);
+    let pixels = Pixmap::new(spec.width, spec.height).context("无法创建导出画布")?;
+    pump(spec, sink, vec![pixels], Pixmap::data, |i, pixels| {
+        fill(i, pixels)?;
+        ensure!(
+            pixels.width() == spec.width && pixels.height() == spec.height,
+            "导出画布尺寸发生变化"
+        );
+        Ok(())
+    })
+}
+
+/// 最多一帧正在写入。第二块缓冲允许渲染线程并行取回下一帧，永远不阻塞在 send 上。
+fn pump<T: Send + 'static>(
+    spec: &Spec<'_>,
+    mut sink: impl Write + Send + 'static,
+    mut free: Vec<T>,
+    bytes: fn(&T) -> &[u8],
+    mut fill: impl FnMut(u64, &mut T) -> Result<()>,
+) -> Result<()> {
+    let (tx, frames) = sync_channel::<T>(1);
     let (done, rx) = sync_channel(1);
     // FFmpeg 不再读取输入时，系统管道上的 write_all 可能永久阻塞。
     // 写线程独占管道，调用方仍可响应取消，退出时由 Process 关闭子进程。
@@ -469,33 +570,46 @@ fn stream(
         .name("video-encode-pipe".into())
         .spawn(move || {
             for frame in frames {
-                let result = sink.write_all(frame.data()).map(|_| frame);
+                let result = sink.write_all(bytes(&frame)).map(|_| frame);
                 let failed = result.is_err();
                 if done.send(result).is_err() || failed {
                     break;
                 }
             }
         })?;
-    for index in 0..spec.frames {
-        check(spec.cancel)?;
-        fill(index, &mut pixels)?;
-        check(spec.cancel)?;
-        ensure!(
-            pixels.width() == spec.width && pixels.height() == spec.height,
-            "导出画布尺寸发生变化"
-        );
-        tx.send(pixels).map_err(|_| anyhow!("编码器输入已经关闭"))?;
+    let receive = || -> Result<T> {
         let start = Instant::now();
-        pixels = loop {
+        loop {
             check(spec.cancel)?;
             match rx.recv_timeout(POLL) {
-                Ok(result) => break result.context("视频帧写入失败")?,
+                Ok(result) => return result.context("视频帧写入失败"),
                 Err(RecvTimeoutError::Disconnected) => bail!("视频编码器已停止接收数据"),
                 Err(RecvTimeoutError::Timeout) => {
                     ensure!(start.elapsed() < WRITE, "视频编码器长时间没有响应")
                 }
             }
+        }
+    };
+    let mut pending = false;
+    for index in 0..spec.frames {
+        check(spec.cancel)?;
+        let mut pixels = match free.pop() {
+            Some(next) => next,
+            None => {
+                pending = false;
+                receive()?
+            }
         };
+        fill(index, &mut pixels)?;
+        if pending {
+            free.push(receive()?);
+        }
+        check(spec.cancel)?;
+        tx.send(pixels).map_err(|_| anyhow!("编码器输入已经关闭"))?;
+        pending = true;
+    }
+    if pending {
+        receive()?;
     }
     drop(tx);
     worker.join().map_err(|_| anyhow!("视频帧写入异常"))?;
@@ -505,6 +619,24 @@ fn stream(
 pub(super) fn encode(
     spec: Spec<'_>,
     fill: impl FnMut(u64, &mut Pixmap) -> Result<()>,
+) -> Result<()> {
+    encode_with(spec, Format::Rgba, |spec, input| stream(spec, input, fill))
+}
+
+pub(super) fn encode_nv12(
+    spec: Spec<'_>,
+    mut fill: impl FnMut(u64, &mut [u8]) -> Result<()>,
+) -> Result<()> {
+    encode_with(spec, Format::Nv12, |spec, input| {
+        let free = vec![vec![0; Format::Nv12.bytes(spec)]; 2];
+        pump(spec, input, free, Vec::as_slice, |i, bytes| fill(i, bytes))
+    })
+}
+
+fn encode_with(
+    spec: Spec<'_>,
+    format: Format,
+    send: impl FnOnce(&Spec<'_>, std::process::ChildStdin) -> Result<()>,
 ) -> Result<()> {
     check(spec.cancel)?;
     let target = local(spec.target)?;
@@ -522,11 +654,11 @@ pub(super) fn encode(
         .prefix(".osufun-export-")
         .tempdir_in(parent)
         .context("无法在导出目录创建临时文件")?;
-    let profile = select(&spec, work.path())?;
-    let mut cmd = spec.command(work.path(), profile, false);
+    let profile = select(&spec, work.path(), format)?;
+    let mut cmd = spec.command(work.path(), profile, false, format);
     let mut process = Process::spawn(cmd.stdin(Stdio::piped()), work.path())?;
     let input = process.child.stdin.take().context("无法连接视频编码器")?;
-    if let Err(err) = stream(&spec, input, fill) {
+    if let Err(err) = send(&spec, input) {
         check(spec.cancel)?;
         if err
             .downcast_ref::<io::Error>()
@@ -578,6 +710,7 @@ mod tests {
             frames: 12,
             codec: Codec::H264,
             encoder: Encoder::Software,
+            encoding: Default::default(),
             cancel,
         }
     }
@@ -629,7 +762,7 @@ mod tests {
             assert_eq!(profiles[0].codec, profiles[1].codec);
             for probe in [true, false] {
                 for profile in &profiles {
-                    let cmd = spec.command(here, *profile, probe);
+                    let cmd = spec.command(here, *profile, probe, Format::Rgba);
                     let args = cmd.get_args().collect::<Vec<_>>();
                     for key in ["-bf", "-surfaces", "-delay"] {
                         assert_eq!(args.iter().any(|a| *a == key), profile.compact);

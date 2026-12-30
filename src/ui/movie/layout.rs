@@ -40,7 +40,12 @@ impl Studio {
                     })),
             );
         }
-        let colors = [0xf5f6ff, 0xff7da8, 0x6cd4ff, 0x70e6c6, 0xffce78, 0xc8a6ff];
+        let neutral = if e.config.style.overlay.game {
+            0xffffff
+        } else {
+            0xf5f6ff
+        };
+        let colors = [neutral, 0xff7da8, 0x6cd4ff, 0x70e6c6, 0xffce78, 0xc8a6ff];
         rows.child(
             row()
                 .gap(px(6.))
@@ -236,10 +241,8 @@ impl Studio {
                                 let item = e.selection;
                                 let [_, _, w, h] = e.slot().rect(item);
                                 e.moving = Some((w * 0.5, h * 0.5));
-                                e.adjust_slot(|slot| {
-                                    slot.enabled = true;
-                                    slot.place(item, x - w * 0.5, y - h * 0.5)
-                                });
+                                e.adjust_slot(|slot| slot.enabled = true);
+                                e.config.style.overlay.place(item, x - w * 0.5, y - h * 0.5);
                             }
                             cx.notify();
                         }),
@@ -255,7 +258,7 @@ impl Studio {
                         }
                         let (x, y) = locate(event.position);
                         let item = e.selection;
-                        e.adjust_slot(|slot| slot.place(item, x - dx, y - dy));
+                        e.config.style.overlay.place(item, x - dx, y - dy);
                         cx.notify();
                     }))
                     .on_mouse_up(MouseButton::Left, end())

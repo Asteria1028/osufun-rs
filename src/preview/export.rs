@@ -6,13 +6,18 @@
 //! [`audio`] 按同一段回放的时间换算音频采样位置，[`codec`] 负责与编码器交互。
 mod audio;
 mod codec;
+mod effects;
 mod field;
+mod gpu;
 pub(crate) mod highlights;
 mod hud;
+mod layers;
 pub(crate) mod layout;
+pub(crate) mod profile;
 #[cfg(test)]
 mod tests;
 mod thumbnail;
+pub(crate) use thumbnail::Motion;
 
 use super::{
     Chart, Mods, Player,
@@ -21,8 +26,12 @@ use super::{
 use crate::replay::Replay;
 use anyhow::{Context, Result, ensure};
 pub(crate) use codec::{Codec, Encoder, preflight_target};
+pub(crate) use effects::{Effects, FrameTime, Glow, SAMPLES};
+use layers::{Layers, Target};
 use layout::Layout;
+pub(crate) use profile::{Encoding, Exposure, Look, Speed, Trail};
 use resvg::tiny_skia::Pixmap;
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -34,46 +43,81 @@ use std::{
 pub(crate) const HEIGHTS: [u32; 4] = [720, 1080, 1440, 2160];
 pub(crate) const FPS: [u32; 3] = [30, 60, 120];
 
-#[derive(Clone, Debug, PartialEq)]
+/// 绘制和压缩是独立的步骤。例如没有硬件编码器时，也可以用显卡绘制、CPU 压缩。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Renderer {
+    #[default]
+    Auto,
+    Gpu,
+    Cpu,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct Style {
+    pub look: Look,
+    pub effects: Effects,
     pub cursor_color: u32,
     pub cursor_scale: f32,
     pub trail: bool,
     pub skin: bool,
     pub dim: u8,
+    pub black_dim: bool,
+    pub intro_dim: Option<u8>,
+    pub break_dim: Option<u8>,
+    pub rolling_score: bool,
+    pub rolling_accuracy: bool,
+    pub rolling_pp: bool,
     pub story: bool,
     pub video: bool,
     pub overlay: Layout,
     pub anonymous: bool,
+    #[serde(skip)]
     pub avatar: Option<PathBuf>,
+    /// 备用素材只能来自本机选择。导出的方案不会携带路径，导入也不会读取外部路径。
+    #[serde(skip)]
+    pub hud_skin: Option<PathBuf>,
     pub intro: bool,
     pub outro: bool,
 }
 impl Default for Style {
     fn default() -> Self {
         Self {
+            effects: Default::default(),
+            look: Default::default(),
             cursor_color: 0xffdf71,
             cursor_scale: 1.,
             trail: true,
             skin: true,
             dim: 68,
+            black_dim: false,
+            intro_dim: None,
+            break_dim: None,
+            rolling_score: false,
+            rolling_accuracy: false,
+            rolling_pp: false,
             story: true,
             video: true,
             overlay: Default::default(),
             anonymous: false,
             avatar: None,
+            hud_skin: None,
             intro: false,
             outro: false,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
     pub height: u32,
     pub fps: u32,
     pub codec: Codec,
     pub encoder: Encoder,
+    pub encoding: Encoding,
+    pub renderer: Renderer,
+    pub hd_video: bool,
     pub music: bool,
     pub hits: bool,
     pub style: Style,
@@ -85,6 +129,9 @@ impl Default for Settings {
             fps: 60,
             codec: Default::default(),
             encoder: Default::default(),
+            encoding: Default::default(),
+            renderer: Default::default(),
+            hd_video: false,
             music: true,
             hits: true,
             style: Default::default(),
@@ -109,7 +156,7 @@ impl Clip {
     }
     pub fn clock(self, replay: &Replay, duration: f32, fps: u32) -> Result<Clock> {
         ensure!(
-            FPS.contains(&fps)
+            (1..=360).contains(&fps)
                 && self.start >= 0.
                 && self.end <= duration
                 && self.end - self.start >= 100.,
@@ -135,7 +182,12 @@ pub(crate) struct Clock {
     fps: f64,
 }
 impl Clock {
-    fn at(&self, data: &Replay, i: u64) -> f32 {
+    pub(crate) fn index(&self, data: &Replay, ms: f32) -> u64 {
+        let frame =
+            ((data.real_time(f64::from(ms)) - self.start) * self.fps / 1000.).round() as u64;
+        frame.min(self.frames.saturating_sub(1))
+    }
+    pub(crate) fn at(&self, data: &Replay, i: u64) -> f32 {
         data.map_time(self.start + 1000. * i as f64 / self.fps) as f32
     }
 }
@@ -147,6 +199,8 @@ pub(crate) struct Scene<'a> {
     pub ghost: Option<&'a Ghost>,
     pub style: &'a Style,
     pub pp: Option<&'a PpTimeline>,
+    /// 设计宽度上的难度采样点。无分段难度时由 HUD 用物件密度绘制替代曲线。
+    strain: Option<&'a [f32]>,
 }
 
 /// 只在打开编辑器时创建一次。它不会进入待处理队列，切换设置只传递 Arc。
@@ -157,14 +211,53 @@ pub(crate) struct Snapshot {
     pub ghost: Option<Ghost>,
     background: Option<Arc<Vec<u8>>>,
     pub source: super::Resources,
+    strain: Arc<std::sync::OnceLock<Vec<f32>>>,
     // 只在单个后台预览任务里加锁。UI 切换匿名、拖动和关闭都不等这把锁。
     thumbnail: std::sync::Mutex<thumbnail::Thumbnail>,
 }
 
 impl Snapshot {
+    /// 只替换与皮肤有关的视图资源。判定、PP、谱面与光标轨迹沿用原来的 Arc。
+    pub(crate) fn with_skin(
+        &self,
+        origin: crate::preferences::ReplaySkin,
+        location: &crate::lazer::Location,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        check_frame(cancel)?;
+        let mut track = self.track.clone();
+        let skin =
+            super::recording::load_skin(&origin, location, &track.data, true, false, cancel)?;
+        if let Some(story) = track
+            .storyboard
+            .as_deref()
+            .filter(|story| story.uses_skin_images())
+        {
+            let story = story.without_images().load_images(
+                &mut self.source.open()?,
+                skin.as_ref(),
+                cancel,
+            )?;
+            track.story_warning = story.warning();
+            track.storyboard = Some(Arc::new(story));
+        }
+        track.options.skin = origin;
+        track.skin = skin.map(Arc::new);
+        check_frame(cancel)?;
+        Ok(Self {
+            track,
+            chart: self.chart.clone(),
+            mods: self.mods,
+            ghost: self.ghost.clone(),
+            background: self.background.clone(),
+            source: self.source.clone(),
+            strain: self.strain.clone(),
+            thumbnail: Default::default(),
+        })
+    }
+
     pub fn from_player(player: &Player, ghost: Option<Ghost>) -> Option<Self> {
-        let mut track = player.replay.clone()?;
-        track.video = None;
+        let track = player.replay.clone()?;
         Some(Self {
             track,
             chart: player.media.chart.clone(),
@@ -172,6 +265,7 @@ impl Snapshot {
             ghost,
             background: player.media.background.as_ref().map(|b| b.data.clone()),
             source: player.media.archive.clone(),
+            strain: Default::default(),
             thumbnail: Default::default(),
         })
     }
@@ -188,23 +282,41 @@ impl Snapshot {
             })
             .ok()
     }
-    pub fn preview(
-        &self,
-        style: &Style,
-        clip: Clip,
-        ms: f32,
-        pp: Option<&PpTimeline>,
+    fn scene<'a>(
+        &'a self,
+        style: &'a Style,
+        pp: Option<&'a PpTimeline>,
         guest: bool,
         cancel: &AtomicBool,
-    ) -> Result<image::RgbaImage> {
-        let scene = Scene {
+    ) -> Result<Scene<'a>> {
+        check_frame(cancel)?;
+        if self.strain.get().is_none()
+            && style.overlay.slots[layout::Item::Density as usize].enabled
+        {
+            let line = hud::strain(&self.source, &self.track, &self.chart, cancel);
+            check_frame(cancel)?;
+            let _ = self.strain.set(line);
+        }
+        Ok(Scene {
             track: &self.track,
             chart: &self.chart,
             mods: self.mods,
             ghost: self.ghost.as_ref().filter(|_| guest),
             style,
             pp,
-        };
+            strain: self.strain.get().map(Vec::as_slice),
+        })
+    }
+    pub fn preview(
+        &self,
+        style: &Style,
+        clip: Clip,
+        time: FrameTime,
+        pp: Option<&PpTimeline>,
+        guest: bool,
+        cancel: &AtomicBool,
+    ) -> Result<image::RgbaImage> {
+        let scene = self.scene(style, pp, guest, cancel)?;
         self.thumbnail
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -212,19 +324,16 @@ impl Snapshot {
                 &scene,
                 self.background.as_deref().map(Vec::as_slice),
                 clip,
-                ms,
+                time,
                 cancel,
             )
     }
 }
 
 struct Canvas {
-    field: field::Field,
-    hud: hud::Hud,
+    layers: Layers,
     back: Pixmap,
-    clip: Clip,
-    story: Option<crate::storyboard::offline::Layer>,
-    video: Option<super::video::offline::Offline>,
+    scratch: effects::Scratch,
 }
 
 fn check_frame(cancel: &AtomicBool) -> Result<()> {
@@ -234,11 +343,7 @@ fn check_frame(cancel: &AtomicBool) -> Result<()> {
 
 impl Scene<'_> {
     fn layers(&self) -> Result<Option<crate::storyboard::offline::Layer>> {
-        self.style.overlay.validate()?;
-        ensure!(
-            (0.5..=2.).contains(&self.style.cursor_scale) && self.style.dim <= 100,
-            "画面参数有误"
-        );
+        self.style.validate()?;
         Ok((self.style.story
             && self
                 .track
@@ -262,15 +367,19 @@ impl Canvas {
             w,
             h,
             background,
-            if story.is_some() { 0 } else { scene.style.dim },
+            scene.backdrop_dim(story.is_some()),
+            scene.style.black_dim,
         )?;
         Ok(Self {
-            field: field::Field::new(w, h),
-            hud: hud::Hud::new(w, h, scene)?,
+            layers: Layers {
+                field: field::Field::new(w, h),
+                hud: hud::Hud::new(w, h, scene)?,
+                clip,
+                story,
+                video: None,
+            },
             back,
-            clip,
-            story,
-            video: None,
+            scratch: Default::default(),
         })
     }
 
@@ -278,35 +387,26 @@ impl Canvas {
         &mut self,
         frame: &mut Pixmap,
         scene: &Scene<'_>,
-        ms: f32,
+        time: FrameTime,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        check_frame(cancel)?;
-        // 视频帧（包括黑边）已覆盖全部像素，4K 时可省掉每帧约 32 MiB 的底图复制。
-        let dim = if self.story.is_some() {
-            0
-        } else {
-            scene.style.dim
-        };
-        let covered = match &mut self.video {
-            Some(video) => video.blit(frame, ms, dim, cancel)?,
-            None => false,
-        };
-        if !covered {
-            frame.data_mut().copy_from_slice(self.back.data());
-        }
-        let story = self.story.as_mut().zip(scene.track.storyboard.as_ref());
-        if let Some((layer, script)) = story {
-            layer.paint(frame, script, ms, false, scene.style.dim);
+        let effects = scene.style.effects;
+        for sub in time.samples(scene, self.layers.clip) {
+            self.layers.world(
+                Target::Cpu(frame, &self.back),
+                scene,
+                sub.ms,
+                time.ms,
+                cancel,
+            )?;
+            self.scratch.add(frame, sub);
         }
         check_frame(cancel)?;
-        self.field.paint(frame, scene, ms);
+        self.scratch.glow(frame, effects.glow);
         check_frame(cancel)?;
-        if let Some((layer, script)) = self.story.as_mut().zip(scene.track.storyboard.as_ref()) {
-            layer.paint(frame, script, ms, true, scene.style.dim);
-        }
-        check_frame(cancel)?;
-        self.hud.paint(frame, scene, self.clip, ms);
+        self.layers
+            .hud
+            .paint(frame, scene, self.layers.clip, time.ms);
         Ok(())
     }
 }
@@ -319,6 +419,15 @@ pub(crate) struct Progress {
     pub stage: std::sync::atomic::AtomicU8,
 }
 impl Progress {
+    fn encoding(&self) {
+        self.stage.store(3, Ordering::Release);
+    }
+    fn complete_frame(&self, index: u64, total: u64) {
+        self.current.store(index + 1, Ordering::Release);
+        if index + 1 == total {
+            self.stage.store(4, Ordering::Release)
+        }
+    }
     pub fn check(&self) -> Result<()> {
         ensure!(!self.cancel.load(Ordering::Acquire), "已取消导出");
         Ok(())
@@ -357,6 +466,7 @@ impl Export<'_> {
         let p = self.progress;
         p.check()?;
         let o = self.options;
+        o.validate()?;
         let Recording {
             mut media,
             mut track,
@@ -391,6 +501,10 @@ impl Export<'_> {
             None
         };
         p.check()?;
+        let strain = o.style.overlay.slots[layout::Item::Density as usize]
+            .enabled
+            .then(|| hud::strain(&media.archive, &track, &media.chart, &p.cancel));
+        p.check()?;
         let scene = Scene {
             chart: &media.chart,
             track: &track,
@@ -398,20 +512,31 @@ impl Export<'_> {
             ghost,
             style: &o.style,
             pp: pp.as_ref(),
+            strain: strain.as_deref(),
         };
-        let mut canvas = Canvas::new(
-            w,
-            h,
-            &scene,
-            media.background.take().as_ref().map(|b| b.data.as_slice()),
-            self.clip,
-        )?;
-        if o.style.video
-            && o.style.dim < 100
-            && let Some(video) = track.video.as_deref()
-        {
-            canvas.video = Some(super::video::offline::open(video, self.ffmpeg, &p.cancel)?);
-        }
+        let prepare = || -> Result<Canvas> {
+            p.check()?;
+            let mut canvas = Canvas::new(
+                w,
+                h,
+                &scene,
+                media.background.as_ref().map(|b| b.data.as_slice()),
+                self.clip,
+            )?;
+            if let Some(video) = track
+                .video
+                .as_deref()
+                .filter(|_| o.style.video && o.style.lightest_dim() < 100)
+            {
+                let stream = super::video::offline::open(video, self.ffmpeg, &p.cancel)?;
+                canvas.layers.video = Some(if o.hd_video {
+                    stream.hd(o.height, o.fps)
+                } else {
+                    stream
+                });
+            }
+            Ok(canvas)
+        };
         p.check()?;
         let input = codec::Spec {
             target: self.target,
@@ -423,19 +548,42 @@ impl Export<'_> {
             frames: clock.frames,
             codec: o.codec,
             encoder: o.encoder,
+            encoding: o.encoding,
             cancel: &p.cancel,
         };
+        let mut fallback = None;
+        if o.renderer != Renderer::Cpu {
+            let result = gpu::encode(input, prepare, &scene, &clock, p);
+            p.check()?;
+            match result {
+                Err(error) if o.renderer == Renderer::Auto && error.is::<gpu::DrawError>() => {
+                    // 仅绘制失败允许重试，取消、磁盘和编码错误直接上报。未完成的临时视频
+                    // 已由 encode_with 清理，音频仍然有效。重新打开视频，避免从错误位置解码。
+                    #[cfg(test)]
+                    eprintln!("movie fallback: {error:#}");
+                    fallback = Some("显卡绘制不可用");
+                    p.stage.store(2, Ordering::Release);
+                    p.current.store(0, Ordering::Release);
+                }
+                other => {
+                    crate::diagnostics::calculation(
+                        "movie",
+                        "wgpu",
+                        other.is_err().then_some("导出失败"),
+                    );
+                    return other;
+                }
+            }
+        }
+        crate::diagnostics::calculation("movie", "cpu", fallback);
+        let mut canvas = prepare()?;
+        drop(media.background.take());
         codec::encode(input, |i, pixels| {
             p.check()?;
-            if i == 0 {
-                p.stage.store(3, Ordering::Release)
-            }
+            p.encoding();
             let ms = clock.at(&track.data, i);
-            canvas.paint(pixels, &scene, ms, &p.cancel)?;
-            p.current.store(i + 1, Ordering::Release);
-            if i + 1 == clock.frames {
-                p.stage.store(4, Ordering::Release)
-            }
+            canvas.paint(pixels, &scene, FrameTime::new(ms, o.fps), &p.cancel)?;
+            p.complete_frame(i, clock.frames);
             Ok(())
         })
     }

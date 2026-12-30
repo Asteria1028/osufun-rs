@@ -1,9 +1,11 @@
 //! 文本、数字和卡片底板在每段视频开始时栅格化一次。播放进度变化只组合已生成的字形。
+mod live;
 use super::{
-    Clip, Scene, Style, check_frame,
+    Clip, Scene, Style, check_frame, gpu,
     layout::{Item, Slot},
 };
 use anyhow::{Context, Result};
+pub(super) use live::graph::strain;
 use resvg::{
     tiny_skia::{Color, FilterQuality, IntSize, Paint, Pixmap, PixmapPaint, Rect, Transform},
     usvg,
@@ -76,27 +78,44 @@ pub(super) fn decoded(bytes: &[u8], w: u32, h: u32) -> Option<image::RgbaImage> 
     Some(result.into_rgba8())
 }
 
-pub(super) fn backdrop(w: u32, h: u32, bytes: Option<&[u8]>, dim: u8) -> Result<Pixmap> {
+pub(super) fn backdrop(
+    w: u32,
+    h: u32,
+    bytes: Option<&[u8]>,
+    dim: u8,
+    black: bool,
+) -> Result<Pixmap> {
     let image = bytes.filter(|_| dim < 100).and_then(|b| decoded(b, w, h));
-    blend(w, h, image, dim)
+    blend(w, h, image, dim, black)
 }
 
-pub(super) fn blend(w: u32, h: u32, image: Option<image::RgbaImage>, dim: u8) -> Result<Pixmap> {
+pub(super) fn blend(
+    w: u32,
+    h: u32,
+    image: Option<image::RgbaImage>,
+    dim: u8,
+    black: bool,
+) -> Result<Pixmap> {
     let size = IntSize::from_wh(w, h).context("无法创建视频背景")?;
     if let Some(map) = image {
+        let base = if black { [0; 3] } else { [10, 11, 20] };
         let brightness = 100 - dim as u32;
         // 原地合成不透明底图后直接交给 tiny-skia，避免另一张等大的 4K 画布。
         let mut pixels = map.into_raw();
         for p in pixels.as_chunks_mut::<4>().0 {
             let k = u32::from(p[3]) * brightness;
             for i in 0..3 {
-                p[i] = ((u32::from(p[i]) * k + [10, 11, 20][i] * (25500 - k)) / 25500) as u8;
+                p[i] = ((u32::from(p[i]) * k + base[i] * (25500 - k)) / 25500) as u8;
             }
             p[3] = 255;
         }
         return Pixmap::from_vec(pixels, size).context("背景图像素尺寸无效");
     }
     let mut result = Pixmap::new(w, h).context("无法创建视频背景")?;
+    if black {
+        result.fill(Color::BLACK);
+        return Ok(result);
+    }
     // 无封面时绘制低亮度渐变，仍然保持不透明，以便直接送入视频编码器。
     for (y, row) in result
         .data_mut()
@@ -193,17 +212,89 @@ fn stamp(dst: &mut Pixmap, src: &Pixmap, x: f32, y: f32, scale: f32, opacity: f3
     );
 }
 
-fn rect(out: &mut Pixmap, pos: [f32; 4], color: u32, opacity: f32) {
-    let [x, y, w, h] = pos;
-    if let Some(rect) = Rect::from_xywh(x, y, w, h) {
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(
-            (color >> 16) as u8,
-            (color >> 8) as u8,
-            color as u8,
-            (opacity * 255.) as u8,
-        );
-        out.fill_rect(rect, &paint, Transform::identity(), None);
+enum Target<'a> {
+    Cpu(&'a mut Pixmap),
+    Gpu(&'a mut gpu::Batch),
+}
+impl Target<'_> {
+    fn width(&self) -> u32 {
+        match self {
+            Self::Cpu(p) => p.width(),
+            Self::Gpu(b) => b.size[0],
+        }
+    }
+    fn stamp(&mut self, src: &Pixmap, x: f32, y: f32, scale: f32, opacity: f32) {
+        self.layer(src, [x, y], scale, opacity, false)
+    }
+    fn layer(&mut self, src: &Pixmap, [x, y]: [f32; 2], scale: f32, opacity: f32, additive: bool) {
+        if opacity <= 0. {
+            return;
+        }
+        match self {
+            Self::Cpu(dst) if additive => dst.draw_pixmap(
+                0,
+                0,
+                src.as_ref(),
+                &PixmapPaint {
+                    opacity: opacity.min(1.),
+                    blend_mode: resvg::tiny_skia::BlendMode::Plus,
+                    quality: FilterQuality::Bilinear,
+                },
+                Transform::from_row(scale, 0., 0., scale, x, y),
+                None,
+            ),
+            Self::Cpu(dst) => stamp(dst, src, x, y, scale, opacity),
+            Self::Gpu(batch) => {
+                // 仅静态字形、卡片和底板进入图集，显存缓存不会引用逐帧改写的 CachedTile。
+                // Hud 的这些像素在本次导出中不可变，且与本次导出的图集同寿命。
+                let key = gpu::Key::Hud(src.data().as_ptr() as usize);
+                let w = src.width() as f32 * scale;
+                let h = src.height() as f32 * scale;
+                batch.image(
+                    key,
+                    src,
+                    [x + w * 0.5, y + h * 0.5, w, h],
+                    crate::skin::sprite::SpriteStyle {
+                        opacity,
+                        additive,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn rect(&mut self, pos: [f32; 4], color: u32, opacity: f32) {
+        self.bar(pos, color, opacity, false)
+    }
+    fn bar(&mut self, pos: [f32; 4], color: u32, opacity: f32, additive: bool) {
+        let [x, y, w, h] = pos;
+        match self {
+            Self::Gpu(batch) => batch.solid(
+                [x + w * 0.5, y + h * 0.5, w, h],
+                crate::skin::sprite::SpriteStyle {
+                    tint: color,
+                    opacity,
+                    additive,
+                    ..Default::default()
+                },
+            ),
+            Self::Cpu(out) => {
+                if let Some(rect) = Rect::from_xywh(x, y, w, h) {
+                    let mut paint = Paint::default();
+                    if additive {
+                        paint.blend_mode = resvg::tiny_skia::BlendMode::Plus;
+                    }
+                    paint.set_color_rgba8(
+                        (color >> 16) as u8,
+                        (color >> 8) as u8,
+                        color as u8,
+                        (opacity * 255.) as u8,
+                    );
+                    out.fill_rect(rect, &paint, Transform::identity(), None);
+                }
+            }
+        }
     }
 }
 
@@ -260,12 +351,16 @@ fn details(scene: &Scene<'_>, item: Item, slot: Slot) -> Result<Pixmap> {
     Ok(image)
 }
 
-const GLYPHS: &str = "0123456789.-%×ASBCDF";
+const GLYPHS: &str = "0123456789.-%×ASBCDFxKMRUp,";
 struct Numbers(Vec<Pixmap>);
 impl Numbers {
     fn new() -> Result<Self> {
-        let sheet=svg(GLYPHS.chars().count() as u32*66,80,&GLYPHS.chars().enumerate().map(|(i,c)|
-            format!(r##"<text x="{}" y="61" font-size="58" text-anchor="middle" fill="#ffffff">{c}</text>"##,i*66+33)).collect::<String>())?;
+        let mut labels = String::new();
+        for (i, c) in GLYPHS.chars().enumerate() {
+            let center = i * 66 + 33;
+            write!(labels, r##"<text x="{center}" y="61" font-size="58" text-anchor="middle" fill="#ffffff">{c}</text>"##).unwrap();
+        }
+        let sheet = svg(GLYPHS.chars().count() as u32 * 66, 80, &labels)?;
         let mut glyphs = vec![];
         for i in 0..GLYPHS.chars().count() {
             let bounds = resvg::tiny_skia::IntRect::from_xywh(i as i32 * 66, 0, 66, 80).unwrap();
@@ -273,9 +368,14 @@ impl Numbers {
         }
         Ok(Self(glyphs))
     }
-    fn paint(&self, out: &mut Pixmap, value: &str, area: [f32; 4], opacity: f32) {
+    fn paint(&self, out: &mut Target<'_>, value: &str, area: [f32; 4], opacity: f32) {
+        self.for_glyph(value, area, |idx, x, y, k| {
+            out.stamp(&self.0[idx], x, y, k, opacity)
+        });
+    }
+    fn for_glyph(&self, value: &str, area: [f32; 4], mut paint: impl FnMut(usize, f32, f32, f32)) {
         let advance = |c: char| match c {
-            '.' => 20.,
+            '.' | ',' => 20.,
             '%' => 61.,
             '×' => 43.,
             _ => 40.,
@@ -288,14 +388,7 @@ impl Numbers {
         for c in value.chars() {
             let step = advance(c);
             if let Some(index) = GLYPHS.chars().position(|g| g == c) {
-                stamp(
-                    out,
-                    &self.0[index],
-                    offset + (step * 0.5 - 33.) * scale,
-                    top,
-                    scale,
-                    opacity,
-                );
+                paint(index, offset + (step * 0.5 - 33.) * scale, top, scale);
             }
             offset += step * scale;
         }
@@ -346,7 +439,7 @@ impl CachedTile {
 impl Tile {
     fn paint(
         &mut self,
-        out: &mut Pixmap,
+        out: &mut Target<'_>,
         digits: &Numbers,
         keys: Option<&[Pixmap; 2]>,
         text: &str,
@@ -354,18 +447,17 @@ impl Tile {
     ) {
         let [x, y, w, h] = self.area;
         let (k, a) = (self.scale, self.opacity);
-        let draw = |out: &mut Pixmap, x: f32, y: f32| {
-            stamp(out, &self.image, x, y, k, a);
+        let draw = |out: &mut Target<'_>, x: f32, y: f32| {
+            out.stamp(&self.image, x, y, k, a);
             if let (Some(pressed), Some(keys)) = (buttons, keys) {
                 for (i, down) in pressed.into_iter().enumerate() {
                     let left = x + (13. + i as f32 * 72.) * k;
-                    rect(
-                        out,
+                    out.rect(
                         [left, y + 6. * k, 64. * k, 42. * k],
                         self.color,
                         if down { a * 0.88 } else { a * 0.10 },
                     );
-                    stamp(out, &keys[i], left, y + 6. * k, k, a);
+                    out.stamp(&keys[i], left, y + 6. * k, k, a);
                 }
             } else if !text.is_empty() {
                 digits.paint(
@@ -376,20 +468,20 @@ impl Tile {
                 );
             }
         };
-        let Some(cache) = &mut self.cache else {
+        let (Some(cache), Target::Cpu(dst)) = (&mut self.cache, &mut *out) else {
             draw(out, x, y);
             return;
         };
         if !cache.ready || cache.buttons != buttons || cache.text != text {
             cache.pixels.fill(Color::TRANSPARENT);
-            draw(&mut cache.pixels, x.fract(), y.fract());
+            draw(&mut Target::Cpu(&mut cache.pixels), x.fract(), y.fract());
             cache.text.clear();
             cache.text.push_str(text);
             cache.buttons = buttons;
             cache.ready = true;
         }
         // 已经是目标像素，按整数位置合成，不重复缩放或应用组件透明度。
-        out.draw_pixmap(
+        dst.draw_pixmap(
             x.floor() as i32,
             y.floor() as i32,
             cache.pixels.as_ref(),
@@ -401,6 +493,7 @@ impl Tile {
 }
 
 pub(super) struct Hud {
+    live: Option<live::Overlay>,
     tiles: Vec<Tile>,
     digits: Numbers,
     opening: Option<Pixmap>,
@@ -434,6 +527,17 @@ fn banner(scene: &Scene<'_>, end: bool) -> Result<Pixmap> {
 }
 
 impl Hud {
+    pub(super) fn trim_preview(&mut self) {
+        if let Some(ui) = &mut self.live {
+            ui.trim_preview();
+        }
+    }
+    pub(super) fn release_cpu_tiles(&mut self) {
+        for tile in &mut self.tiles {
+            tile.cache = None;
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn bitmap_bytes(&self) -> usize {
         self.digits
@@ -449,7 +553,8 @@ impl Hud {
             .chain(self.opening.iter())
             .chain(self.ending.iter())
             .map(|p| p.data().len())
-            .sum()
+            .sum::<usize>()
+            + self.live.as_ref().map_or(0, live::Overlay::bytes)
     }
 
     pub(super) fn new(w: u32, h: u32, scene: &Scene<'_>) -> Result<Self> {
@@ -467,9 +572,19 @@ impl Hud {
     ) -> Result<Self> {
         let style = scene.style;
         let mut player_changed = false;
-        let mut hud = if let Some((old, hud)) = previous {
-            player_changed = old.anonymous != style.anonymous || old.avatar != style.avatar;
-            if !player_changed
+        let mut hud = if let Some((old, mut hud)) = previous {
+            player_changed = old.anonymous != style.anonymous
+                || old.avatar != style.avatar
+                || old.skin != style.skin
+                || old.hud_skin != style.hud_skin;
+            if old.look.aim_normalize != style.look.aim_normalize
+                || old.look.aim_ur_decimals != style.look.aim_ur_decimals
+                || old.look.ur_decimals != style.look.ur_decimals
+            {
+                if let Some(live) = &mut hud.live {
+                    live.reset_strikes();
+                }
+            } else if !player_changed
                 && old.overlay == style.overlay
                 && old.intro == style.intro
                 && old.outro == style.outro
@@ -479,6 +594,7 @@ impl Hud {
             hud
         } else {
             Self {
+                live: None,
                 tiles: Vec::new(),
                 digits: Numbers::new()?,
                 opening: None,
@@ -488,12 +604,25 @@ impl Hud {
             }
         };
         let mut old = std::mem::take(&mut hud.tiles);
+        let layout = &style.overlay;
+        let needs_live = Item::ALL
+            .into_iter()
+            .any(|item| layout.live_layer(item) && layout.slots[item as usize].enabled);
+        if !needs_live {
+            hud.live = None;
+        } else if hud.live.is_none() || player_changed {
+            hud.live = Some(live::Overlay::new(scene, cancel)?);
+        }
+        if let Some(live) = &mut hud.live {
+            live.prepare_strikes(scene, cancel)?;
+            live.prepare_curve(scene)?;
+        }
         let mut tiles = Vec::with_capacity(Item::ALL.len());
         // 编辑器 960×540 直接画，缓存底板即可。超预算的组件也走同一路径。
         let mut budget = if h >= 720 { MAX_CACHE } else { 0 };
         for item in Item::ALL {
             let slot = scene.style.overlay.slots[item as usize];
-            if !slot.enabled {
+            if !slot.enabled || layout.live_layer(item) {
                 continue;
             }
             let [x, y, r, b] = slot.rect(item);
@@ -532,7 +661,7 @@ impl Hud {
             )
         };
         hud.tiles = tiles;
-        if !style.overlay.slots[Item::Keys as usize].enabled {
+        if layout.game || !style.overlay.slots[Item::Keys as usize].enabled {
             hud.keys = None;
         } else if hud.keys.is_none() {
             check_frame(cancel)?;
@@ -553,8 +682,39 @@ impl Hud {
     }
 
     pub(super) fn paint(&mut self, out: &mut Pixmap, s: &Scene<'_>, clip: Clip, ms: f32) {
+        self.draw(&mut Target::Cpu(out), s, clip, ms);
+    }
+
+    pub(super) fn enqueue(&mut self, batch: &mut gpu::Batch, s: &Scene<'_>, clip: Clip, ms: f32) {
+        self.draw(&mut Target::Gpu(batch), s, clip, ms);
+    }
+
+    fn sampled(s: &Scene<'_>) -> bool {
+        s.style.overlay.game && s.style.look.hud_motion && s.style.effects.samples > 1
+    }
+
+    /// 实况皮肤的装饰框和数字必须在同一层合成，否则整屏血条会把分数遮住。
+    /// 片头、片尾与普通信息卡始终在曝光合成后绘制。
+    pub(super) fn sample(&mut self, dst: super::Target<'_>, scene: &Scene<'_>, ms: f32) {
+        if Self::sampled(scene)
+            && let Some(live) = self.live.as_mut()
+        {
+            let mut dest = match dst {
+                super::Target::Cpu(pixels, _) => Target::Cpu(pixels),
+                super::Target::Gpu(batch) => Target::Gpu(batch),
+            };
+            live.paint(&mut dest, scene, ms, scene.track.judgements.at(ms));
+        }
+    }
+
+    fn draw(&mut self, out: &mut Target<'_>, s: &Scene<'_>, clip: Clip, ms: f32) {
         let t = s.track;
         let stats = t.judgements.at(ms);
+        if !Self::sampled(s)
+            && let Some(live) = self.live.as_mut()
+        {
+            live.paint(out, s, ms, stats);
+        }
         let inputs = std::cell::LazyCell::new(|| t.data.sample(ms));
         let text = &mut self.text;
         for tile in &mut self.tiles {
@@ -562,6 +722,13 @@ impl Hud {
             let mut buttons = None;
             match tile.item {
                 Item::Song | Item::Player | Item::Time => {}
+                Item::Health
+                | Item::Mods
+                | Item::Hits
+                | Item::Density
+                | Item::Aim
+                | Item::Timing
+                | Item::Pie => continue,
                 Item::Keys => buttons = Some([inputs.left, inputs.right]),
                 Item::Score => match t.score.at(ms) {
                     Some(v) => write!(text, "{v:07}").unwrap(),
@@ -595,7 +762,7 @@ impl Hud {
             if tile.item == Item::Time {
                 let [x, y, w, h] = tile.area;
                 let ratio = ((ms - clip.start) / (clip.end - clip.start).max(1.)).clamp(0., 1.);
-                rect(out, [x, y, w * ratio, h], tile.color, tile.opacity);
+                out.rect([x, y, w * ratio, h], tile.color, tile.opacity);
             }
         }
         if self.opening.is_none() && self.ending.is_none() {
@@ -615,7 +782,7 @@ impl Hud {
             let alpha = ((duration - time) / 300.).clamp(0., 1.);
             let x = 460. * unit;
             let y = (411. + 30. * (1. - alpha)) * unit;
-            stamp(out, card, x, y, unit, alpha);
+            out.stamp(card, x, y, unit, alpha);
             if end {
                 text.clear();
                 write!(
@@ -655,7 +822,7 @@ mod tests {
         )
         .unwrap()
         .write_to(&mut bytes, image::ImageFormat::Png)?;
-        let backdrop = backdrop(3, 1, Some(bytes.get_ref()), 50)?;
+        let backdrop = backdrop(3, 1, Some(bytes.get_ref()), 50, false)?;
         assert_eq!(
             backdrop.data(),
             &[105, 55, 50, 255, 10, 11, 20, 255, 30, 20, 70, 255]
@@ -666,8 +833,13 @@ mod tests {
     #[test]
     fn scaled_tiles_share_a_fixed_budget() {
         let mut budget = MAX_CACHE;
-        for item in Item::ALL {
-            let mut slot = Layout::preset(2).slots[item as usize];
+        let layout = Layout::preset(2);
+        // 实况组件直接使用皮肤图块和几何图形，不分配整张缩放后的卡片。
+        for item in Item::ALL
+            .into_iter()
+            .filter(|&item| !layout.live_layer(item))
+        {
+            let mut slot = layout.slots[item as usize];
             slot.scale = 1.8;
             let [x, y, w, h] = slot.rect(item);
             let area = [x * 3840., y * 2160., w * 3840., h * 2160.];
@@ -709,6 +881,7 @@ mod tests {
             style: &style,
             ghost: None,
             pp: None,
+            strain: None,
         };
         let clip = Clip::full(scene.chart.duration);
         let mut cached = Hud::new(1280, 720, &scene)?;
