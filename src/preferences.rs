@@ -166,6 +166,13 @@ pub struct Preferences {
     pub playback_display: PlaybackDisplay,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) movie_layout: Option<Box<crate::preview::export::layout::Layout>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) movie: Option<Box<crate::preview::export::Settings>>,
+    /// 皮肤目录只随本机偏好保存，不写进可分享的录像方案。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) movie_skin: Option<ReplaySkin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) movie_hud_skin: Option<std::path::PathBuf>,
     pub network: crate::network::Settings,
     pub tray: bool,
     pub shortcuts: [String; DEFAULT_KEYS.len()],
@@ -208,6 +215,9 @@ impl Default for Preferences {
             replay: Default::default(),
             playback_display: Default::default(),
             movie_layout: None,
+            movie: None,
+            movie_skin: None,
+            movie_hud_skin: None,
             network: Default::default(),
             tray: false,
             shortcuts: DEFAULT_KEYS.map(String::from),
@@ -258,6 +268,9 @@ impl Preferences {
         }
     }
     pub fn validate(&mut self) {
+        if self.movie.as_deref().is_some_and(|v| v.validate().is_err()) {
+            self.movie = None;
+        }
         self.playback_display.limit = PlaybackDisplay::RATES[self.playback_display.index()];
         self.scroll.validate();
         self.network.validate();
