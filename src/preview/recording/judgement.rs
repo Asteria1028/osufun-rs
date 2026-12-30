@@ -77,6 +77,19 @@ pub struct Event {
     pub node: usize,
 }
 
+impl Event {
+    /// 同一毫秒可能录下多次移动或按键。复盘和导出必须使用判定时绑定的那一帧。
+    pub(crate) fn recorded_frame<'a>(
+        &self,
+        replay: &'a Replay,
+    ) -> Option<&'a crate::replay::Frame> {
+        replay
+            .frames()
+            .get(self.frame as usize)
+            .filter(|f| f.ms == self.ms)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Snapshot {
     pub combo: u32,
@@ -102,6 +115,8 @@ pub struct Judgements {
     /// Great / Ok / Meh 的单侧判定窗口，单位为谱面毫秒。
     pub windows: [f32; 3],
     pub events: Vec<Event>,
+    /// (物件、输入帧) 只用于显示圈外按键。先按偏再补中的情况不能从最终判定反推。
+    pub(in crate::preview) off_circle: Vec<(u32, u32)>,
     /// 旧版转盘奖励与普通判定分开。计分结束后即释放，回拖只用分数时间线。
     pub(super) legacy_bonus: Vec<(f32, u32)>,
     pub aligned: bool,

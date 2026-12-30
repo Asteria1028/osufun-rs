@@ -233,6 +233,8 @@ pub(super) fn judge(
     };
     let mut heads = Heads {
         first: 0,
+        outside: Vec::new(),
+        show_misses: !replay.mods.iter().any(|m| m["acronym"] == "RX"),
         notes: &chart.notes,
         actions: vec![None; chart.notes.len()],
         rules,
@@ -255,6 +257,7 @@ pub(super) fn judge(
         heads.expire(frame.ms);
     }
     heads.expire(rules.end);
+    result.off_circle = std::mem::take(&mut heads.outside);
     let mut scratch = slider::Scratch::default();
     for (object, note) in chart.notes.iter().enumerate() {
         budget.spend()?;
@@ -339,6 +342,8 @@ pub(super) fn judge(
 
 struct Heads<'a> {
     first: usize,
+    outside: Vec<(u32, u32)>,
+    show_misses: bool,
     notes: &'a [Note],
     actions: Vec<Option<Action>>,
     rules: &'a Rules,
@@ -561,6 +566,22 @@ impl Heads<'_> {
                     self.rules.radius,
                 )
             {
+                // 仅观察本来就在响应按键的物件。该分支不会消费按键，也不创建计分事件。
+                // 两个按键在同一输入帧落到同一物件时只留一个点，异常连点最多占 256 KiB。
+                if self.show_misses
+                    && !stacked
+                    && self.outside.len() < 32_768
+                    && (note.start - ms).abs() < self.rules.hittable_range.min(self.rules.preempt)
+                {
+                    let mark = (i as u32, index as u32);
+                    if self
+                        .outside
+                        .last()
+                        .is_none_or(|p| p.1 != mark.1 || p.0 < mark.0)
+                    {
+                        self.outside.push(mark);
+                    }
+                }
                 previous = if self.rules.lock {
                     Some(previous.unwrap_or(note.end).min(note.end))
                 } else {

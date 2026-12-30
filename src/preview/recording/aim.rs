@@ -213,9 +213,8 @@ impl AimStats {
                 detail.radius = Some(self.radius);
                 // 同毫秒可以先按再松。命中位置必须读判定绑定的那一帧，不能拿最后一帧替代。
                 let press = if let Some(delta) = event.offset_ms {
-                    frames
-                        .get(event.frame as usize)
-                        .filter(|f| f.ms == event.ms)
+                    event
+                        .recorded_frame(replay)
                         .map(|f| (f, event.ms - delta, true))
                 } else {
                     self.nearby
@@ -236,9 +235,8 @@ impl AimStats {
             }
             Part::Tick | Part::Repeat(_) | Part::Tail => {
                 // 节点检查的是跟随状态，不能把记录到的光标位置解释成一次按键。
-                detail.cursor = frames
-                    .get(event.frame as usize)
-                    .filter(|f| f.ms == event.ms)
+                detail.cursor = event
+                    .recorded_frame(replay)
                     .map(|f| Point2(f.x, f.y))
                     .or_else(|| {
                         (replay.first_ms..=replay.last_ms)
@@ -529,6 +527,25 @@ mod tests {
         assert!(near.distance.unwrap() > near.radius.unwrap());
         assert_eq!(stats.mean_ms, None);
         assert_eq!(stats.histogram.iter().sum::<u32>(), 0);
+    }
+
+    #[test]
+    fn exported_marker_uses_the_press_frame_when_release_has_the_same_time() {
+        let bytes = crate::replay::test_frames_osr(
+            "0123456789abcdef0123456789abcdef",
+            "0|100|50|0,500|103|48|1,0|311|216|0,400|320|225|0,",
+        );
+        let replay = Replay::parse(&bytes).unwrap();
+        let (j, stats) = analyse(&replay, "100,50,500,1,0");
+        let event = &j.events[0];
+        assert_eq!(event.result, Grade::Great);
+        let frame = event.recorded_frame(&replay).unwrap();
+        assert_eq!((frame.x, frame.y), (103., 48.));
+        assert_eq!(
+            stats.detail(0, &replay, &j).unwrap().cursor,
+            Some(Point2(103., 48.))
+        );
+        assert_ne!(replay.cursor(event.ms), (frame.x, frame.y));
     }
 
     #[test]

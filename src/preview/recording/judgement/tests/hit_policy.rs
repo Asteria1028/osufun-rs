@@ -36,6 +36,27 @@ fn event(j: &Judgements, object: usize, part: Part) -> &Event {
 }
 
 #[test]
+fn an_outside_press_survives_a_successful_retry_without_changing_the_judgement() {
+    let j = play(
+        "96,100,1000,1,0",
+        &[
+            (550, 210, 100, 1),
+            (650, 210, 100, 0),
+            (945, 210, 100, 3),
+            (951, 210, 100, 0),
+            (1000, 96, 100, 1),
+        ],
+        false,
+    );
+    assert_eq!(j.off_circle, [(0, 3)]);
+    assert_eq!(j.events.len(), 1);
+    assert_eq!(j.events[0].result, Grade::Great);
+    assert_eq!(j.at(1000.).combo, 1);
+    let expired = play("96,100,1000,1,0", &[(1220, 150, 100, 0)], false);
+    assert!(expired.off_circle.is_empty());
+}
+
+#[test]
 fn early_miss_window_distinguishes_ignored_and_consumed_presses() {
     // TestClickJustBefore/AfterHitWindowStart。窗口外的点击不消耗圆圈，
     // 进入 400 ms 窗口但早于 50 窗时，点击立即产生 Miss，不能再补打。
