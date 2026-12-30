@@ -6,6 +6,8 @@ mod context;
 mod effects;
 mod readback;
 mod slider;
+#[cfg(test)]
+mod tests;
 
 use super::{Canvas, Clock, Effects, FrameTime, Layers, Progress, Scene, Target, codec};
 use anyhow::{Context as _, Result};
