@@ -2,7 +2,7 @@
 
 osu!fun 是一款面向 osu!lazer 玩家的第三方桌面工具。开打前试听、带 Mods 预览谱面，打完后复盘成绩、剪出高光。想听歌时，切到音乐模式就能播放本机曲库里的歌。
 
-**[下载正式版](https://github.com/Asteria1028/osufun-rs/releases/latest)**　·　[v0.14.1 更新内容](https://github.com/Asteria1028/osufun-rs/blob/main/docs/releases/v0.14.1.md)　·　[玩家指南](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
+**[下载正式版](https://github.com/Asteria1028/osufun-rs/releases/latest)**　·　[v0.15.0 更新内容](https://github.com/Asteria1028/osufun-rs/blob/main/docs/releases/v0.15.0.md)　·　[玩家指南](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md)　·　[反馈问题](https://github.com/Asteria1028/osufun-rs/issues)
 
 | 平台 | 下载格式 | 运行环境 |
 | --- | --- | --- |
@@ -17,13 +17,11 @@ Linux 版已在 Ubuntu 22.04 和 Debian 12 上验证，支持将谱面自动导�
 
 ## 主要功能
 
-本页展示 `main` 分支。v0.14.1 已支持从回放导出视频。独立的[录像制作](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md#录像制作)页面和[播放器动态背景](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md#歌曲试听与本机音乐)尚未发布。
-
 - **找图与补图**　试听歌曲，带 Mods 对比星级。按模式和上架日期批量下载，跳过已有谱面，支持断点续扫和自动导入。
-- **音乐播放器**　用本机曲库随机漫游、整理歌单。全屏看双语歌词和随节拍变化的流光、星轨或声波，也可以打开迷你播放器和桌面歌词。
+- **[音乐播放器](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md#歌曲试听与本机音乐)**　用本机曲库随机漫游、整理歌单。全屏看双语歌词和随节拍变化的流光、星轨或声波，也可以打开迷你播放器和桌面歌词。
 - **个人数据**　用本机成绩离线估算 PP、FC 和 SS，查看最佳成绩，生成可匿名分享的成绩卡。
 - **录像回放**　四种模式都能[慢放和对比两局][replay-wide]。标准模式还能逐物件检查落点和按键时机。
-- **录像制作**　从本机标准模式录像或 `.osr` 选取高光，换皮肤、调整 HUD 和拖尾，预览后用 FFmpeg 导出 MP4。
+- **[录像制作](https://github.com/Asteria1028/osufun-rs/blob/main/docs/guide.md#录像制作)**　从本机标准模式录像或 `.osr` 选取高光，换皮肤、调整 HUD 和拖尾，预览后用 FFmpeg 导出 MP4。
 - **练习与手速**　找出差一点 FC 的谱面，整理练习清单，用 KPS 和稳定度曲线观察掉速和乱拍。
 - **曲库清理**　按整套难度、占用空间和游玩记录筛选，默认保护有成绩、在合集里或已收藏的谱面。
 
