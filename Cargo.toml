@@ -2,6 +2,7 @@
 name = "osufun"
 version = "0.14.1"
 edition = "2024"
+license-file = "LICENSE"
 description = "Browse beatmaps, play local music and review scores for osu!lazer"
 repository = "https://github.com/Asteria1028/osufun-rs"
 

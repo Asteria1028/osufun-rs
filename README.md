@@ -50,6 +50,8 @@ osu!fun 使用 Rust 和 GPUI Kit 开发。运行 `cargo run --locked` 可从源�
 
 想试用 GPUI Fast，可运行 `cargo run --release --locked --no-default-features --features gpui-fast`。
 
+[MITNC-1.1](LICENSE)　·　[第三方声明](NOTICE.md)
+
 [discover-linux]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/discover-linux.png
 [best]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/best.png
 [scorecard]: https://raw.githubusercontent.com/Asteria1028/osufun-rs/main/docs/screenshots/scorecard.png

@@ -35,6 +35,7 @@ impl Studio {
         .test_support();
         let links = row()
             .gap(px(8.))
+            .flex_wrap()
             .child(external("repo", "GitHub", env!("CARGO_PKG_REPOSITORY")))
             .child(external(
                 "updates",
@@ -45,7 +46,15 @@ impl Studio {
                 "issues",
                 "反馈问题",
                 concat!(env!("CARGO_PKG_REPOSITORY"), "/issues"),
-            ));
+            ))
+            .child(
+                external(
+                    "project-license",
+                    "MITNC-1.1",
+                    "https://github.com/the-shop/mitnc/blob/v1.1/LICENSE",
+                )
+                .test_support(),
+            );
         let intro = panel()
             .p(px(21.))
             .gap(px(14.))

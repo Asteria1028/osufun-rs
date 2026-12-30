@@ -59,6 +59,11 @@ fn settings_and_onboarding(cx: &mut TestAppContext) {
                 assert!(target.visible() && target.bounds().bottom() <= px(height));
                 window.click(id, cx);
                 assert_eq!(view.read(cx).hub.section, section);
+                if section == Section::About {
+                    window.render_frame(cx);
+                    let license = window.find("project-license");
+                    assert!(license.visible() && license.bounds().right() <= px(width));
+                }
             }
             window.click(("category", Section::Network as usize), cx);
             assert_eq!(
