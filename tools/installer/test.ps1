@@ -38,7 +38,12 @@ function Assert-InstalledFiles {
             throw "Payload mismatch for $name"
         }
     }
-    foreach ($file in $uninstall,"$installed/使用说明.txt","$installed/LICENSE-LUCIDE","$installed/README.md","$installed/LICENSE-NSIS.txt") {
+    foreach ($name in 'LICENSE','NOTICE.md','LICENSE-LUCIDE','README.md') {
+        if ((Get-FileHash -LiteralPath "$installed/$name").Hash -ne (Get-FileHash -LiteralPath "$root/$name").Hash) {
+            throw "Documentation mismatch for $name"
+        }
+    }
+    foreach ($file in $uninstall,"$installed/使用说明.txt","$installed/LICENSE-NSIS.txt") {
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file" }
     }
     $shell = New-Object -ComObject WScript.Shell
@@ -70,11 +75,10 @@ try {
     try { Invoke-SetupTestCase $setup 2 } finally { $lock.Dispose() }
     Write-Output 'PASS downgrade and busy executable refused'
     [IO.File]::WriteAllText("$installed/README.md",'old readme')
+    [IO.File]::WriteAllText("$installed/LICENSE",'old license')
+    Remove-Item -LiteralPath "$installed/NOTICE.md"
     Invoke-SetupTestCase $setup 0
     Assert-InstalledFiles
-    if ((Get-FileHash -LiteralPath "$installed/README.md").Hash -ne (Get-FileHash -LiteralPath "$root/README.md").Hash) {
-        throw 'Upgrade did not replace application files'
-    }
     Invoke-SetupTestCase $setup 0
     Assert-InstalledFiles
     Write-Output 'PASS upgrade and same-version reinstall'

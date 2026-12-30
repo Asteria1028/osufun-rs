@@ -130,6 +130,8 @@ Section "osu!fun 主程序与开始菜单快捷方式" Main
     SetOverwrite on
     File "${PAYLOAD}\osufun.exe"
     File "${ROOT}\README.md"
+    File "${ROOT}\LICENSE"
+    File "${ROOT}\NOTICE.md"
     File /oname=使用说明.txt "${ROOT}\osuFun-${VERSION}-使用说明.txt"
     File "${ROOT}\LICENSE-LUCIDE"
     File "${PAYLOAD}\THIRD-PARTY-NOTICES.txt"
@@ -232,6 +234,8 @@ Section "Uninstall"
     ${EndIf}
     DeleteRegKey HKCU "${APP_KEY}"
     Delete "$INSTDIR\README.md"
+    Delete "$INSTDIR\LICENSE"
+    Delete "$INSTDIR\NOTICE.md"
     Delete "$INSTDIR\使用说明.txt"
     Delete "$INSTDIR\LICENSE-LUCIDE"
     Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"

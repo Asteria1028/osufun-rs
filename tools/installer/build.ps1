@@ -28,7 +28,7 @@ if ((& $compiler /VERSION) -notmatch '^v3\.') { throw 'Expected NSIS 3.x' }
 $art = Join-Path $build 'wizard.bmp'
 & "$PSScriptRoot/artwork.ps1" -OutputFile $art
 $files = @("$Payload/osufun.exe","$Payload/THIRD-PARTY-NOTICES.txt",
-    "$root/README.md","$root/LICENSE-LUCIDE","$root/osuFun-$Version-使用说明.txt")
+    "$root/README.md","$root/LICENSE","$root/NOTICE.md","$root/LICENSE-LUCIDE","$root/osuFun-$Version-使用说明.txt")
 $size = (Get-Item -LiteralPath $files | Measure-Object -Property Length -Sum).Sum
 $kilobytes = [math]::Ceiling($size/1KB) + 512
 $flags = @('/V2','/WX','/NOCONFIG','/INPUTCHARSET','UTF8',"/DVERSION=$Version",

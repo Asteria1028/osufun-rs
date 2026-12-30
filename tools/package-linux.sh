@@ -17,7 +17,7 @@ install -Dm644 tools/linux/osufun.desktop "$app/usr/share/applications/osufun.de
 install -Dm644 assets/osufun.png "$app/usr/share/icons/hicolor/256x256/apps/osufun.png"
 docs="$app/usr/share/doc/osufun"
 install -d "$docs"
-install -m644 README.md LICENSE-LUCIDE docs/guide.md "$docs"
+install -m644 README.md LICENSE NOTICE.md LICENSE-LUCIDE docs/guide.md "$docs"
 python3 tools/linux/notices.py > "$docs/THIRD-PARTY-NOTICES.txt"
 ln -s usr/bin/osufun "$app/AppRun"
 ln -s usr/share/applications/osufun.desktop "$app/osufun.desktop"
@@ -27,8 +27,10 @@ tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 if command -v dpkg-deb >/dev/null && command -v dpkg-shlibdeps >/dev/null; then
     mkdir -p "$work/deb/DEBIAN" "$work/debian"
     cp -a "$app/usr" "$work/deb/"
+    # Debian readers expect a copyright file in the package documentation directory.
+    cat LICENSE NOTICE.md > "$work/deb/usr/share/doc/osufun/copyright"
     printf 'Source: osufun\n' > "$work/debian/control"
-    deps=$(cd "$work" && dpkg-shlibdeps -O -e"$app/usr/bin/osufun")
+    deps=$(cd "$work" && dpkg-shlibdeps -O -e"$work/deb/usr/bin/osufun")
     cat > "$work/deb/DEBIAN/control" <<EOF
 Package: osufun
 Version: $version
@@ -42,6 +44,10 @@ Homepage: https://github.com/Asteria1028/osufun-rs
 Description: Beatmap browser and companion tools for osu!lazer
 EOF
     dpkg-deb --root-owner-group --build "$work/deb" "$out/osufun_${version}_amd64.deb"
+    dpkg-deb -x "$out/osufun_${version}_amd64.deb" "$work/check-deb"
+    for file in LICENSE NOTICE.md LICENSE-LUCIDE THIRD-PARTY-NOTICES.txt; do
+        cmp "$docs/$file" "$work/check-deb/usr/share/doc/osufun/$file"
+    done
 fi
 if command -v appimagetool >/dev/null; then
     options=()
@@ -49,5 +55,12 @@ if command -v appimagetool >/dev/null; then
         options+=(--runtime-file "$APPIMAGE_RUNTIME_FILE")
     fi
     ARCH=x86_64 VERSION="$version" appimagetool "${options[@]}" "$app" "$out/$name.AppImage"
+    (
+        cd "$work"
+        env -u APPIMAGE_EXTRACT_AND_RUN "$out/$name.AppImage" --appimage-extract 'usr/share/doc/osufun/*' >/dev/null
+        for file in LICENSE NOTICE.md LICENSE-LUCIDE THIRD-PARTY-NOTICES.txt; do
+            cmp "$docs/$file" "squashfs-root/usr/share/doc/osufun/$file"
+        done
+    )
 fi
 echo "Packages written to $out"

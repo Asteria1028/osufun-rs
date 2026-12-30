@@ -32,7 +32,10 @@ try {
     $packages = @{}
     foreach ($pkg in $meta.packages) {
         $packages["$($pkg.name) v$($pkg.version)"] = $pkg
-        if ($pkg.id -eq $meta.resolve.root) { $version = $pkg.version }
+        if ($pkg.id -eq $meta.resolve.root) {
+            if ($pkg.license_file -ne 'LICENSE' -or $pkg.license) { throw 'Expected license-file = "LICENSE"' }
+            $version = $pkg.version
+        }
     }
     $common = @{}
     foreach ($pkg in $meta.packages) { $common[$pkg.name] = Split-Path -LiteralPath $pkg.manifest_path }
@@ -42,7 +45,7 @@ try {
     $text = [Text.StringBuilder]::new()
     $licenses = [Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
     [void]$text.AppendLine("osu!fun $version — Windows x64")
-    [void]$text.AppendLine('Third-party Rust packages and upstream license files. See LICENSE-LUCIDE for icons.')
+    [void]$text.AppendLine('Project terms: LICENSE. Third-party components retain their own terms. See NOTICE.md and LICENSE-LUCIDE.')
     [void]$text.AppendLine('For each package, including MPL-2.0 components, the versioned link provides its corresponding source archive.')
     [void]$text.AppendLine('Numbers reference shared notices at the end. Package metadata and source archives provide additional notices.')
     $count = 0
@@ -56,22 +59,22 @@ try {
         } | Sort-Object)
         $contents = foreach ($file in $files) { [IO.File]::ReadAllText($file).Trim() }
         if (!$contents) {
-            # Some crates ship just a license expression in Cargo.toml.
-            if ($pkg.license -match 'Apache-2.0') {
+            # The pinned crate may lack the upstream workspace's license file.
+            $extra = Join-Path $PSScriptRoot "ci/licenses/$($pkg.name)-$($pkg.version).txt"
+            if (Test-Path -LiteralPath $extra -PathType Leaf) {
+                $contents = [IO.File]::ReadAllText($extra).Trim()
+            } elseif ($pkg.license -in 'Apache-2.0','MIT OR Apache-2.0','MIT/Apache-2.0') {
                 $dir = $common['anyhow']
                 $contents = [IO.File]::ReadAllText((Join-Path $dir 'LICENSE-APACHE')).Trim()
             } elseif ($pkg.license -eq 'MPL-2.0') {
                 $dir = $common['option-ext']
                 $contents = [IO.File]::ReadAllText((Join-Path $dir 'LICENSE.txt')).Trim()
-            } elseif ($pkg.name -eq 'rust-i18n-support') {
+            } elseif ($pkg.name -in 'rust-i18n-support','rust-i18n-macro') {
                 $dir = $common['rust-i18n']
                 $contents = [IO.File]::ReadAllText((Join-Path $dir 'LICENSE')).Trim()
-            } elseif ($pkg.license -eq 'MIT') {
-                $dir = $common['rosu-map']
-                $mit = [IO.File]::ReadAllText((Join-Path $dir 'LICENSE'))
-                $contents = 'MIT License' + [Environment]::NewLine + $mit.Substring($mit.IndexOf('Permission is hereby granted')).Trim()
             } else { throw "Check license for $line" }
         }
+        if (!$contents) { throw "No license contents for $line" }
         $numbers = foreach ($body in $contents) {
             if (!$licenses.ContainsKey($body)) { $licenses[$body] = $licenses.Count + 1 }
             $licenses[$body]
@@ -90,6 +93,10 @@ try {
         [void]$text.AppendLine("============== [$($entry.Value)] ==============")
         [void]$text.AppendLine($entry.Key)
     }
+    foreach ($font in @('Quicksand-OFL.txt', 'Ubuntu-UFL.txt')) {
+        [void]$text.AppendLine()
+        [void]$text.AppendLine([IO.File]::ReadAllText((Join-Path $PWD "assets/fonts/$font")))
+    }
     $release = (Resolve-Path -LiteralPath $buildDir).Path
     $notices = Join-Path $release 'THIRD-PARTY-NOTICES.txt'
     [IO.File]::WriteAllText($notices,$text.ToString(),[Text.UTF8Encoding]::new($true))
@@ -101,7 +108,7 @@ try {
         # CI ships the same static-CRT executable in both Windows packages.
         $bundle = Join-Path $PWD.Path "target/release/osufun-$version-windows-x64.zip"
     }
-    $include = @($exe, 'README.md', "osuFun-$version-使用说明.txt", 'LICENSE-LUCIDE', $notices)
+    $include = @($exe, 'README.md', "osuFun-$version-使用说明.txt", 'LICENSE', 'NOTICE.md', 'LICENSE-LUCIDE', $notices)
     Compress-Archive -LiteralPath $include -DestinationPath $bundle -CompressionLevel Optimal -Force
     $zip = [IO.Compression.ZipFile]::OpenRead($bundle)
     try {

@@ -13,6 +13,12 @@ on:
       - tools/linux/**
       - tools/package.ps1
       - tools/package-linux.sh
+      - LICENSE
+      - LICENSE-LUCIDE
+      - NOTICE.md
+      - assets/fonts/**
+      - Cargo.toml
+      - Cargo.lock
 
 concurrency:
   group: packages-${{ github.ref }}
