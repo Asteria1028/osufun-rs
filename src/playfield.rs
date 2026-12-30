@@ -13,7 +13,7 @@ use crate::skin::{Skin, Typeface, sprite::SpriteStyle};
 use gpui_kit::*;
 use std::sync::Arc;
 
-const COLORS: [u32; 5] = [0xff679f, 0x69d8ff, 0xb395ff, 0xffb560, 0x5fe2c0];
+use crate::preview::standard::COLORS;
 const WHITE: u32 = 0xffffff;
 // 只限制极端重叠时的绘制工作量，判定和计分仍包含全部物件。
 const MAX_VISIBLE: usize = 512;

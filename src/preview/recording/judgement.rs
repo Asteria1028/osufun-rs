@@ -348,6 +348,16 @@ impl Judgements {
             .get(i)
             .is_some_and(|&(o, start, _)| o == object && start <= ms)
     }
+
+    /// 最近一次开始跟随的区间。动画在失去跟随后仍可能短暂可见，
+    /// 但音效和判定依然使用严格的 tracking 边界。
+    pub(crate) fn last_tracking(&self, object: usize, ms: f32) -> Option<(f32, f32)> {
+        let end = self
+            .tracking
+            .partition_point(|&(o, start, _)| o < object || o == object && start <= ms);
+        let &(o, start, stop) = self.tracking[..end].last()?;
+        (o == object).then_some((start, stop))
+    }
 }
 
 /// 在线方差只保留三个量，不为每一帧重复遍历所有历史按键。

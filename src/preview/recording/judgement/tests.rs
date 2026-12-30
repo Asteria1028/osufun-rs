@@ -146,6 +146,11 @@ fn slider_ticks_repeat_tail_and_classic_summary_are_separate() {
     assert!(j.tracking(0, 550.));
     assert!(!j.tracking(0, 700.));
     assert!(!j.tracking(1, 550.));
+    let interval = j.last_tracking(0, 550.).unwrap();
+    assert!(interval.0 <= 550. && interval.1 > 550.);
+    assert_eq!(j.last_tracking(0, 700.), Some(interval));
+    assert!(j.last_tracking(0, interval.0.next_down()).is_none());
+    assert!(j.last_tracking(1, 550.).is_none());
     assert_eq!(j.first_event(0).unwrap().result, Grade::Great);
     assert_eq!(j.events.last().unwrap().node, 2);
     assert_eq!(j.events.last().unwrap().result, Grade::Drop);

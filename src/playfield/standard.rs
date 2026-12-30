@@ -1,104 +1,26 @@
 //! 标准模式的帧内绘制顺序。先画物件，再叠加判定和皮肤布局，最后绘制光标。
 mod cursor;
-mod effects;
 mod objects;
 use super::*;
-use crate::skin::CirclePart;
+use crate::preview::standard::{Body, Frame, Look, Pointer, Surface};
 
 impl Painter<'_> {
     pub(super) fn standard(&mut self, chart: &Chart, dance: bool) {
         if let Some(skin) = self.skin {
             skin.begin_objects();
         }
-        let approach = self.mods.approach(chart.ar).trunc();
-        let r = self.mods.radius(chart.cs);
-        if let Some(rec) = self.recording
-            && let Some(skin) = self.skin
-            && skin.burst(0, 0).is_some()
-        {
-            self.combo_milestone(skin, &rec.judgement);
-        }
-        // 延迟命中的圆圈可能超过预览原有的 180 ms 可见区间。
-        // 保持查找上界不变，包含同一时间出现的叠打。
-        let extra = if self.recording.is_some() { 400. } else { 0. };
-        let start = self.ms - extra;
-        let window = approach + extra;
-        for (index, n) in chart.visible(start, window).rev().take(MAX_VISIBLE) {
-            let hit = self
-                .recording
-                .and_then(|rec| rec.judgement.first_event(index));
-            let hit_ms = hit.map_or(n.start, |event| event.ms);
-            let visible = n.visibility(self.mods, approach, self.ms, hit_ms);
-            if visible.fade <= 0. {
-                continue;
-            }
-            let hex = self
-                .skin
-                .and_then(|s| s.color(n.combo))
-                .unwrap_or(COLORS[n.combo % COLORS.len()]);
-            let pos = n.pos.flip(self.mods);
-            if n.spinner {
-                self.spinner(n, hit, hex, visible.fade);
-                continue;
-            }
-            if self.skin.is_some()
-                && !self.mods.hidden
-                && let Some(prev) = index.checked_sub(1).map(|i| &chart.notes[i])
-            {
-                self.follow_points(prev, n, r, visible.fade);
-            }
-            if !n.path.is_empty() {
-                self.slider(n, index, r, hex, visible);
-            }
-            let a = visible.head;
-            if a <= 0. {
-                continue;
-            }
-            let age = visible.age;
-            if visible.ring > 0. {
-                let size = r * visible.scale;
-                if !self.sprite(
-                    "approachcircle",
-                    pos,
-                    age,
-                    size / 64.,
-                    tint(hex, visible.ring),
-                ) {
-                    self.ring(pos, size, 2., hex, visible.ring);
-                }
-            }
-            let radius = r * (1. + visible.after / 300.);
-            let scale = radius / 64.;
-            let piece = if n.path.is_empty() {
-                CirclePart::Hit
-            } else {
-                CirclePart::Head
-            };
-            let (base, overlay) = piece.layers(self.skin);
-            if !self.sprite(base, pos, age, scale, tint(hex, a)) {
-                self.dot(pos, radius + 3., 0x080b17, 0.4 * a);
-                self.circle(pos, radius, color(hex, 0.88 * a), 3., color(WHITE, a));
-                self.ring(pos, radius * 0.80, 1., WHITE, a * 0.28);
-            }
-            let above = self.skin.is_none_or(|s| s.settings.overlay_above);
-            if !above {
-                self.sprite(overlay, pos, age, scale, tint(WHITE, a));
-            }
-            let digit_radius = if self.skin.is_some_and(|s| s.settings.legacy) {
-                radius
-            } else {
-                r
-            };
-            let text = n.number.to_string();
-            if !self.digits(Typeface::Circle, &text, pos, digit_radius / 80., a) {
-                self.label(pos, text, r * 0.91, a);
-            }
-            if above {
-                self.sprite(overlay, pos, age, scale, tint(WHITE, a));
-            }
-        }
+        let scene = Frame {
+            chart,
+            skin: self.skin,
+            judgements: self.recording.map(|r| r.judgement.as_ref()),
+            replay: self.recording.map(|r| r.replay.as_ref()),
+            ms: self.ms,
+            mods: self.mods,
+            look: Look::default(),
+        };
+        scene.draw(self, MAX_VISIBLE);
         if let Some(rec) = self.recording {
-            self.effects(chart, &rec.judgement, r);
+            scene.effects(self);
             if let Some(skin) = self.skin.filter(|_| rec.hud) {
                 skin.begin_hud();
                 skin.paint_hud(
@@ -116,6 +38,79 @@ impl Painter<'_> {
             self.replay_cursors(rec);
         } else {
             self.preview_cursor(chart, dance);
+        }
+    }
+}
+
+impl Surface for Painter<'_> {
+    fn skin_sprite(
+        &mut self,
+        skin: &Skin,
+        image: &crate::skin::Sprite,
+        p: P,
+        scale: f32,
+        style: SpriteStyle,
+    ) {
+        skin.paint(
+            self.win,
+            image,
+            self.field.point(p),
+            scale * self.field.scale,
+            style,
+        );
+    }
+    fn hit_label(&mut self, p: P, code: &str, height: f32, a: f32, hex: u32, _turn: f32) {
+        self.label_color(p, code.into(), height, a, hex);
+    }
+    fn sprite(&mut self, name: &str, pos: P, age: f32, scale: f32, style: SpriteStyle) -> bool {
+        Painter::sprite(self, name, pos, age, scale, style)
+    }
+    fn disc(&mut self, p: P, r: f32, line: f32, hex: u32, a: f32) {
+        if line > 0. {
+            self.ring(p, r, line, hex, a);
+        } else {
+            self.dot(p, r, hex, a);
+        }
+    }
+    fn digits(&mut self, value: u32, p: P, r: f32, alpha: f32) {
+        let text = value.to_string();
+        if !self.digits(Typeface::Circle, &text, p, r / 80., alpha) {
+            self.label(p, text, r * 0.92, alpha);
+        }
+    }
+    fn arrow(&mut self, p: P, r: f32, _angle: f32, a: f32) {
+        self.label(p, "↩".into(), r, a);
+    }
+    fn slider_body(&mut self, body: Body<'_>) {
+        self.path_body(body);
+    }
+    fn shade(&mut self, alpha: f32) {
+        self.rect(P(-64., -48.), 640., 480., 0., color(0, alpha));
+    }
+    fn meter(&mut self, meter: &crate::skin::Sprite, pos: P, fill: f32, alpha: f32) {
+        let Some(skin) = self.skin else { return };
+        let h = meter.height * 0.625;
+        let w = meter.width * 0.625;
+        let center = self.field.point(pos);
+        let bounds = Bounds::new(
+            self.field
+                .point(P(pos.0 - w * 0.5, pos.1 + h * (0.5 - fill))),
+            size(px(w * self.field.scale), px(h * fill * self.field.scale)),
+        );
+        self.win
+            .with_content_mask(Some(ContentMask { bounds }), |win| {
+                skin.paint(
+                    win,
+                    meter,
+                    center,
+                    0.625 * self.field.scale,
+                    tint(WHITE, alpha),
+                );
+            });
+    }
+    fn end_trail(&mut self) {
+        if let Some(skin) = self.skin {
+            skin.begin_cursor();
         }
     }
 }

@@ -111,96 +111,19 @@ impl Painter<'_> {
             (false, true) => 0x68cdff,
             _ => 0xffdb65,
         };
-        let cfg = self.skin.map(|s| &s.settings);
-        let angle = self.ms * std::f32::consts::TAU / 10000.;
-        let count = if self
-            .skin
-            .is_some_and(|s| s.frame("cursormiddle", self.ms).is_some())
-        {
-            30
-        } else {
-            18
-        };
-        let rate = replay.rate_at(self.ms);
-        for i in (1..=count).rev() {
-            let at = self.ms - 3. * i as f32 * rate;
-            if at < replay.first_ms {
-                continue;
-            }
-            let (x, y) = replay.cursor(at);
-            let t = 1. - i as f32 / (count + 1) as f32;
-            let style = SpriteStyle {
-                radians: if cfg.is_some_and(|c| c.trail_rotate) {
-                    angle
-                } else {
-                    0.
-                },
-                ..tint(WHITE, t)
-            };
-            if !self.sprite("cursortrail", P(x, y), at, 0.625, style) {
-                self.dot(P(x, y), 1.6 + 6. * t, hex, 0.46 * t);
-            }
-        }
-        let cursor = P(state.x, state.y);
-        let pressed = state.left || state.right;
-        if self.skin.is_some()
-            && let Some(index) = state.press_count().checked_sub(1)
-            && let Some(press) = replay.presses().get(index)
-        {
-            let age = (self.ms - press.ms) / rate;
-            if (0.0..220.).contains(&age) {
-                let (x, y) = replay.cursor(press.ms);
-                self.sprite(
-                    "cursor-ripple",
-                    P(x, y),
-                    age,
-                    0.18 + age / 320.,
-                    tint(WHITE, 1. - age / 220.),
-                );
-            }
-        }
-        if let Some(skin) = self.skin
-            && let Some(frame) = skin.frame("cursor", self.ms)
-        {
-            skin.begin_cursor();
-            let cfg = &skin.settings;
-            let scale = if pressed && cfg.cursor_expand {
-                0.75
-            } else {
-                0.625
-            };
-            let center = if cfg.cursor_center {
-                cursor
-            } else {
-                P(
-                    cursor.0 + frame.width * scale * 0.5,
-                    cursor.1 + frame.height * scale * 0.5,
-                )
-            };
-            let style = SpriteStyle {
-                radians: if cfg.cursor_rotate { angle } else { 0. },
+        Pointer {
+            replay,
+            sample: state,
+            skin: self.skin,
+            look: Look {
+                ripples: self.skin.is_some(),
                 ..Default::default()
-            };
-            self.sprite("cursor", center, self.ms, scale, style);
-        } else {
-            self.dot(cursor, if pressed { 19. } else { 15. }, hex, 0.23);
-            if pressed {
-                self.ring(cursor, 15., 1.6, hex, 0.9);
-            }
-            self.circle(cursor, 9., color(hex, 1.), 2., color(WHITE, 1.));
-            self.dot(cursor, 3., 0x271e36, 0.9);
+            },
+            size: 1.,
+            color: hex,
+            primary,
+            trail: true,
         }
-        self.sprite(
-            "cursormiddle",
-            cursor,
-            self.ms,
-            0.625,
-            SpriteStyle::default(),
-        );
-        if let Some(hex) = primary {
-            let r = if pressed { 20. } else { 17. };
-            self.ring(cursor, r + 1.4, 5., 0x090b16, 0.7);
-            self.ring(cursor, r, 2.2, hex, 0.96);
-        }
+        .paint(self, None);
     }
 }

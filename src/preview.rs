@@ -8,6 +8,7 @@ pub(crate) mod export;
 pub mod ratings;
 pub mod recording;
 mod sounds;
+pub(crate) mod standard;
 pub mod video;
 pub(crate) mod visibility;
 use crate::api::Difficulty;
