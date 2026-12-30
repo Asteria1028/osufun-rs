@@ -92,6 +92,60 @@ impl Studio {
             }))
     }
 
+    /// 试听时只在正在播放的封面上合成一条音量轮廓。沿用解码器的采样和进度，
+    /// 不为列表里的每张卡片创建定时器。没有可靠时长时不画进度。
+    pub(super) fn sample_wave(&self, sid: u32, detail: bool) -> Option<impl IntoElement + use<>> {
+        let m = &self.music;
+        if m.clip != Some(sid) || !m.ready || !m.animated || self.images.hidden {
+            return None;
+        }
+        let levels = m.levels();
+        let elapsed = m
+            .duration
+            .filter(|d| !d.is_zero())
+            .map(|d| (m.position.as_secs_f32() / d.as_secs_f32()).clamp(0., 1.));
+        let height = if detail { 12. } else { 9. };
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |b, _, window, _| {
+                    let mut path = PathBuilder::fill();
+                    let width = f32::from(b.size.width);
+                    let bottom = b.bottom() - px(2.);
+                    path.move_to(point(b.left(), bottom));
+                    let mut previous = point(b.left(), bottom);
+                    for (i, s) in levels.windows(3).enumerate() {
+                        let value = (s[0] + 2. * s[1] + s[2]).clamp(0., 1.);
+                        let current = point(
+                            b.left() + px(width * i as f32 / 29.),
+                            bottom - px(value * (height - 2.)),
+                        );
+                        let mid = previous + (current - previous) * 0.5;
+                        path.curve_to(mid, previous);
+                        previous = current;
+                    }
+                    path.line_to(previous);
+                    path.line_to(point(b.right(), bottom));
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, rgb(MINT).opacity(0.34));
+                    }
+                    if let Some(time) = elapsed {
+                        window.paint_quad(fill(
+                            Bounds::new(point(b.left(), bottom), size(px(width * time), px(2.))),
+                            rgb(MINT),
+                        ));
+                    }
+                },
+            )
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(height)),
+        )
+    }
+
     pub(super) fn sample_button(
         &self,
         target: library::MapTarget,

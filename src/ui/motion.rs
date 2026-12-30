@@ -58,6 +58,92 @@ pub(super) fn fill_bar(id: impl Into<ElementId>, value: f32, color: u32) -> AnyE
     )
 }
 
+/// 已知总量时只跟随实际进度。尚未收到文件大小或导出总帧数时，
+/// 使用来回移动的短高光，避免把正在工作显示成一直停在 0%。
+pub(super) fn task_bar(
+    id: impl Into<ElementId>,
+    value: Option<f32>,
+    color: u32,
+    visible: bool,
+) -> Div {
+    let mut base = div()
+        .h(px(4.))
+        .w_full()
+        .flex_shrink_0()
+        .relative()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(rgb(RAISED));
+    if let Some(value) = value {
+        let value = value.clamp(0., 1.);
+        if !visible || !enabled() {
+            return base.child(
+                div()
+                    .h_full()
+                    .w(relative(value))
+                    .bg(rgb(color))
+                    .rounded_full(),
+            );
+        }
+        let ink = rgb(color);
+        base = base.child(spring(
+            id,
+            div().h_full().rounded_full().bg(linear_gradient(
+                90.,
+                linear_color_stop(ink.opacity(0.58), 0.),
+                linear_color_stop(ink, 1.),
+            )),
+            value,
+            Some(0.),
+            |el, v| el.w(relative(v.clamp(0., 1.))),
+        ));
+    } else if visible && enabled() {
+        base = base.child(
+            div()
+                .absolute()
+                .top_0()
+                .h_full()
+                .w(relative(0.32))
+                .rounded_full()
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(rgb(color).opacity(0.18), 0.),
+                    linear_color_stop(rgb(color), 1.),
+                ))
+                .with_animation(
+                    id,
+                    Animation::new(Duration::from_millis(1630))
+                        .repeat_synced()
+                        .with_max_fps(24.),
+                    |el, t| el.left(relative(0.34 * (1. - (t * std::f32::consts::TAU).cos()))),
+                ),
+        );
+    } else {
+        base = base.bg(rgb(color).opacity(0.23));
+    }
+    base
+}
+
+/// 按键反馈只改变外圈，不影响命中区域、排版和按键计时。
+pub(super) fn strike(index: u32, color: u32) -> AnyElement {
+    div()
+        .absolute()
+        .rounded(px(11.))
+        .border(px(2.))
+        .border_color(rgb(color))
+        .with_animation(
+            ("key-strike", index as usize),
+            Animation::new(Duration::from_millis(170)),
+            |el, t| {
+                let amount = 1. - (1. - t).powi(2);
+                el.inset(px(-8. * amount))
+                    .rounded(px(11. + 5. * amount))
+                    .opacity(0.68 * (1. - amount))
+            },
+        )
+        .into_any_element()
+}
+
 /// 父按钮提供稳定 ID 和完整点击范围，只有滑块和底色参与动画。
 pub(super) fn toggle(on: bool) -> AnyElement {
     spring(

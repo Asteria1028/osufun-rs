@@ -71,6 +71,7 @@ impl Studio {
                 linear_color_stop(rgba(0x08091700), 0.37),
                 linear_color_stop(rgba(0x0b0c19d9), 1.),
             )))
+            .when_some(self.sample_wave(sid, false), |el, wave| el.child(wave))
             .child(
                 row()
                     .absolute()

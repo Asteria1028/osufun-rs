@@ -95,6 +95,7 @@ impl Studio {
                 linear_color_stop(rgba(0x18192118), 0.),
                 linear_color_stop(rgb(PANEL), 0.97),
             )))
+            .when_some(self.sample_wave(sid, true), |el, wave| el.child(wave))
             .child(
                 row()
                     .absolute()
@@ -130,7 +131,8 @@ impl Studio {
             .child(
                 col()
                     .absolute()
-                    .bottom(px(3.))
+                    // 为封面下沿的试听进度留出固定空间，开始试听时谱师和标题不跳动。
+                    .bottom(px(13.))
                     .left(px(20.))
                     .right(px(20.))
                     .gap(px(2.))

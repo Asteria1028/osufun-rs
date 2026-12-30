@@ -113,6 +113,7 @@ impl Studio {
         let side = if small { 43. } else { 54. };
         let has_taps = tap.total() != 0;
         let cap = row()
+            .relative()
             .min_w(px(side))
             .h(px(side))
             .px(px(7.))
@@ -121,6 +122,10 @@ impl Studio {
             .rounded(px(11.))
             .border_1()
             .border_color(rgb(color).opacity(0.53))
+            .when(
+                motion::enabled() && tap.running() && tap.counts[i] > 0 && !self.images.hidden,
+                |el| el.child(motion::strike(tap.counts[i], color)),
+            )
             .bg(if on {
                 rgb(color)
             } else {
@@ -267,6 +272,7 @@ impl Studio {
                     remaining / prefs.seconds as f32
                 },
                 accent,
+                f32::from(tap.running() && motion::enabled()),
             )))
             .when(tap.finished, |v| {
                 v.child(motion::enter(

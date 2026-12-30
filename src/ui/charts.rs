@@ -2,7 +2,7 @@
 use super::*;
 
 /// 画圆时拆成两段弧，避免 100% 的首尾同点导致整条弧消失。
-pub(super) fn arc(value: f32, color: u32) -> impl IntoElement {
+pub(super) fn arc(value: f32, color: u32, light: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
@@ -31,6 +31,25 @@ pub(super) fn arc(value: f32, color: u32) -> impl IntoElement {
             path.arc_to(radii, px(0.), false, true, end);
             if let Ok(path) = path.build() {
                 w.paint_path(path, rgb(color));
+                // 亮点沿同一条弧移动，复用倒计时和准确率的已有刷新节奏。
+                if light > 0. && fraction < 1. {
+                    for (r, alpha) in [(7., 0.13), (4.5, 0.36), (2.4, 1.)] {
+                        let radius = px(r);
+                        let bounds = Bounds::new(
+                            end - point(radius, radius),
+                            size(radius * 2., radius * 2.),
+                        );
+                        let tint = if r < 3. { 0xffffff } else { color };
+                        w.paint_quad(quad(
+                            bounds,
+                            radius,
+                            rgb(tint).opacity(alpha * light),
+                            px(0.),
+                            transparent_black(),
+                            BorderStyle::default(),
+                        ));
+                    }
+                }
             }
         },
     )

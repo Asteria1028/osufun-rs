@@ -35,7 +35,7 @@ fn score_grade(p: &Play, small: bool) -> Div {
         div().absolute().inset_0(),
         accuracy,
         Some(0.),
-        move |el, t| el.child(charts::arc(t, color)),
+        move |el, t| el.child(charts::arc(t, color, ((accuracy - t).abs() * 18.).min(1.))),
     );
     col()
         .flex_shrink_0()

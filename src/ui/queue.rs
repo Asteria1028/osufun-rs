@@ -101,14 +101,17 @@ impl Studio {
                 )
                 .child(info)
                 .when(job.active(), |el| {
-                    el.child(
-                        div()
-                            .bg(rgb(HOVER))
-                            .w_full()
-                            .h(px(4.))
-                            .rounded_full()
-                            .child(motion::fill_bar(("transfer", index), frac, PINK)),
-                    )
+                    let ready = job.status == Status::Running;
+                    el.child(motion::task_bar(
+                        ("transfer", index),
+                        if !ready {
+                            Some(0.)
+                        } else {
+                            (job.total > 0).then_some(frac)
+                        },
+                        PINK,
+                        !self.images.hidden,
+                    ))
                 }),
         );
         if job.has_package() {
