@@ -9,6 +9,14 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use rosu_map::section::timing_points::{ControlPoints, TimingPoint};
 use serde::{Deserialize, Serialize};
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Page {
+    #[default]
+    Playback,
+    Sound,
+    Atmosphere,
+}
 use std::{
     path::Path,
     sync::{
@@ -20,6 +28,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Visuals {
+    pub ambience: super::ambience::Settings,
     pub rhythm: bool,
     pub video: bool,
     pub storyboard: bool,
@@ -29,6 +38,7 @@ pub(crate) struct Visuals {
 impl Default for Visuals {
     fn default() -> Self {
         Self {
+            ambience: Default::default(),
             rhythm: true,
             video: false,
             storyboard: false,

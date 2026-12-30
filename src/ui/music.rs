@@ -1,5 +1,6 @@
 //! 音乐模式、底栏和迷你播放器。曲库列表、唱片和歌词在子模块中组合。
 use super::*;
+mod ambience;
 mod browser;
 mod companion;
 mod effects;
@@ -24,7 +25,7 @@ impl Studio {
         if visible
             && self.tab == Tab::Music
             && self.music.effects.panel
-            && self.music.effects.audio_page
+            && self.music.effects.page == crate::music::effects::Page::Sound
         {
             for (band, db) in self.music.bands.iter().zip(self.library.player.sound.bands) {
                 let value = f32::from(db);
@@ -41,12 +42,20 @@ impl Studio {
                 && !self.movies.show,
             cx,
         );
+        let visuals = self.library.player.visuals;
         self.music.animate(
             (self.tab == Tab::Music || self.music.clip.is_some())
                 && !self.preview.is_open()
+                && self.preview.editor.is_none()
+                && !self.movies.show
+                && !self.images.hidden
                 && visible
                 && animate,
+            visuals.rhythm
+                && visuals.ambience.scene != crate::music::ambience::Scene::Classic
+                && (visuals.ambience.rim || !self.music_has_backdrop()),
         );
+        self.sync_ambience(visible && animate, window, cx);
         // 拖动时滑块由用户控制，松开后才恢复用音频进度更新滑块，避免两个来源互相拉扯。
         if visible && !self.music.scrubbing && (self.tab == Tab::Music || self.music.clip.is_some())
         {

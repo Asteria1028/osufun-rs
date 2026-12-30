@@ -24,6 +24,7 @@ mod cache;
 mod diagnostics;
 mod display;
 mod download;
+mod graphics;
 mod lazer;
 mod lyrics;
 mod music;

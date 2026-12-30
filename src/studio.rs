@@ -25,7 +25,7 @@ pub(crate) use downloads::QueueAction;
 pub(crate) use downloads::QueueScope;
 pub(crate) use images::{Images, SizeClass};
 pub(crate) use music::{
-    AfterScan, Companion, Music, MusicDialog, MusicPanel, MusicWindow, Order, Sleep,
+    AfterScan, Backdrop, Companion, Music, MusicDialog, MusicPanel, MusicWindow, Order, Sleep,
 };
 pub(crate) use viewer::movie;
 pub(crate) use viewer::{EventTarget, Playback, PlaybackCommand, PreviewState, ReplayStart};
@@ -349,7 +349,8 @@ impl Studio {
                 });
             }
             if s.images.hidden {
-                s.music.animate(false);
+                s.music.backdrop.update(cx, |b, cx| b.clear(cx));
+                s.music.animate(false, false);
                 s.music.effects.clear(cx);
             }
             if s.images.hidden && s.library.settings.trim_hidden {

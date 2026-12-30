@@ -1,6 +1,9 @@
 //! 播放效果和谱面画面共用底栏入口。视频及故事板在歌词下方合成，统一暗化。
 use super::*;
-use crate::music::{Tuning, effects::Visuals};
+use crate::music::{
+    Tuning,
+    effects::{Page, Visuals},
+};
 
 impl Studio {
     pub(super) fn music_backdrop(
@@ -13,7 +16,7 @@ impl Studio {
     ) -> Div {
         let m = &self.music;
         let Some(data) = m.effects.data.as_ref() else {
-            return self.ambient(art, width, height);
+            return self.ambient_surface(art, width, height, cx);
         };
         let ms = m.position.as_secs_f32() * 1000.;
         let story = data.story.as_ref().filter(|s| s.has_visuals());
@@ -27,7 +30,7 @@ impl Studio {
         } else if story.is_some() {
             self.ambient(art, width, height)
         } else {
-            return self.ambient(art, width, height);
+            return self.ambient_surface(art, width, height, cx);
         };
         let dim = f32::from(self.library.player.visuals.dim.clamp(35, 90)) / 100.;
         background
@@ -100,7 +103,7 @@ impl Studio {
                 b.child(icon(I::Timer, 14., GOLD))
                     .when(width >= 1240., |b| b.child(strong(description, 11., GOLD)))
             })
-            .tooltip(|w, cx| Tooltip::new("播放效果 · 变速、音效和定时停止").build(w, cx))
+            .tooltip(|w, cx| Tooltip::new("播放效果 · 速度、氛围、音效和定时停止").build(w, cx))
             .on_click(cx.listener(|s, _, w, cx| {
                 w.focus(&s.focus, cx);
                 s.music.effects.panel = !s.music.effects.panel;
@@ -363,25 +366,26 @@ impl Studio {
     }
 
     pub(super) fn effects_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let audio = self.music.effects.audio_page;
+        let page = self.music.effects.page;
         let mut header = row().gap(px(4.)).h(px(28.)).flex_shrink_0();
         for (id, label, selected) in [
-            ("speed-page", "速度与画面", false),
-            ("audio-page", "音效与定时", true),
+            ("speed-page", "速度与画面", Page::Playback),
+            ("atmosphere-page", "氛围", Page::Atmosphere),
+            ("audio-page", "音效与定时", Page::Sound),
         ] {
             header = header.child(
                 button(id)
                     .h(px(28.))
-                    .px(px(10.))
-                    .when(selected == audio, |b| b.bg(rgb(SOFT)))
+                    .px(px(7.))
+                    .when(selected == page, |b| b.bg(rgb(SOFT)))
                     .child(strong(
                         label,
                         13.,
-                        if selected == audio { ACCENT } else { MUTED },
+                        if selected == page { ACCENT } else { MUTED },
                     ))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.focus, cx);
-                        s.music.effects.audio_page = selected;
+                        s.music.effects.page = selected;
                         cx.notify();
                     }))
                     .test_support(),
@@ -391,21 +395,23 @@ impl Studio {
             .child(space())
             .child(
                 tool(
-                    if audio { "sound-reset" } else { "tuning-reset" },
+                    match page {
+                        Page::Sound => "sound-reset",
+                        Page::Playback => "tuning-reset",
+                        Page::Atmosphere => "atmosphere-reset",
+                    },
                     I::RotateCcw,
-                    if audio {
-                        "重置音量均衡、淡入淡出和均衡器"
-                    } else {
-                        "重置速度和音调"
+                    match page {
+                        Page::Sound => "重置音量均衡、淡入淡出和均衡器",
+                        Page::Playback => "重置速度和音调",
+                        Page::Atmosphere => "重置播放氛围",
                     },
                 )
                 .size(px(28.))
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    if audio {
-                        s.change_sound(Default::default(), cx)
-                    } else {
-                        s.tune_music(Tuning::default(), cx)
-                    }
+                .on_click(cx.listener(move |s, _, _, cx| match page {
+                    Page::Sound => s.change_sound(Default::default(), cx),
+                    Page::Playback => s.tune_music(Tuning::default(), cx),
+                    Page::Atmosphere => s.set_ambience(Default::default(), cx),
                 }))
                 .test_support(),
             )
@@ -418,15 +424,15 @@ impl Studio {
                     }))
                     .test_support(),
             );
-        let body = if audio {
-            self.sound_controls(cx)
-        } else {
-            self.speed_controls(cx)
+        let body = match page {
+            Page::Sound => self.sound_controls(cx),
+            Page::Playback => self.speed_controls(cx),
+            Page::Atmosphere => self.ambience_controls(cx),
         };
         let contents = col()
             .gap(px(8.))
             .child(header)
-            .child(fade(("effects-in", usize::from(audio)), body));
+            .child(fade(("effects-in", page as usize), body));
         div()
             .absolute()
             .inset_0()

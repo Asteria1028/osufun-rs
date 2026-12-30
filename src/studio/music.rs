@@ -8,7 +8,9 @@ use crate::{
 };
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use std::time::Instant;
+mod ambience;
 mod controls;
+pub(crate) use ambience::Backdrop;
 mod effects;
 mod explore;
 pub(crate) use controls::Sleep;
@@ -78,6 +80,7 @@ impl VisualClock {
 }
 
 pub struct Music {
+    pub backdrop: Entity<Backdrop>,
     pub palette: std::cell::Cell<Option<(ImageId, Hsla, Hsla)>>,
     pub game_tab: Tab,
     pub panel: MusicPanel,
@@ -232,6 +235,7 @@ impl Music {
             sleep: Default::default(),
             media: controls::Media::new(w),
             effects: Default::default(),
+            backdrop: cx.new(Backdrop::new),
             explore: Default::default(),
             windows: Default::default(),
             organizer: Organizer::new(w, cx),
@@ -287,11 +291,14 @@ impl Music {
     pub fn tracks(&self) -> &[Track] {
         self.collection.as_ref().map_or(&[], |s| &s.tracks)
     }
-    pub(crate) fn animate(&mut self, active: bool) {
+    pub(crate) fn animate(&mut self, active: bool, spectrum: bool) {
         self.animated = active && self.ready && !self.paused;
         if let Some(handle) = &self.handle {
-            handle.animate(self.animated && self.current.is_some());
+            handle.animate(self.animated && self.current.is_some(), spectrum);
         }
+    }
+    pub(crate) fn bands(&self) -> Option<[f32; 32]> {
+        self.handle.as_ref().and_then(|h| h.bands())
     }
     pub(crate) fn levels(&self) -> [f32; 32] {
         // 33 个采样能组成两个相邻的 32 项窗口。按采样间隔插值，

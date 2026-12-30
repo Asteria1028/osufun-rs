@@ -9,7 +9,7 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct Effects {
     pub panel: bool,
-    pub audio_page: bool,
+    pub page: crate::music::effects::Page,
     pub data: Option<Presentation>,
     pub marks: Arc<Vec<(f32, f32)>>,
     pub error: Option<String>,

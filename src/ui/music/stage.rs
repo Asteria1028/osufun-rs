@@ -79,7 +79,7 @@ fn rotating_layer(
     .into_any_element()
 }
 
-fn record(diameter: f32, music: &crate::studio::Music) -> Div {
+pub(super) fn record(diameter: f32, music: &crate::studio::Music, rim: Option<[Hsla; 2]>) -> Div {
     const SIZE: f32 = 384.;
     let scale = diameter / SIZE;
     let pose = Transformation::scale(size(scale, scale));
@@ -114,6 +114,52 @@ fn record(diameter: f32, music: &crate::studio::Music) -> Div {
                     music,
                 )),
         )
+        .when_some(rim, |disc, tone| {
+            disc.child(rim_meter(music.bands().unwrap_or_default(), tone))
+        })
+}
+
+/// 只画露在封面右侧的弧段。把频谱合入同一条路径，
+/// 角度固定，相邻的频带共同决定长度，不额外触发窗口刷新。
+fn rim_meter(levels: [f32; 32], tones: [Hsla; 2]) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            let center = bounds.center();
+            let r = f32::from(bounds.size.width) * 0.5;
+            let mut path = PathBuilder::fill();
+            for (i, samples) in levels.windows(3).enumerate() {
+                let portion = i as f32 / 29.;
+                let angle = portion * 1.86 - 0.93;
+                let (sn, cs) = angle.sin_cos();
+                let energy = ((samples[0] + 2. * samples[1] + samples[2]) * 0.25).clamp(0., 1.);
+                let envelope = 1. - (portion * 2. - 1.).abs().powi(4);
+                let height = 1.5 + r * 0.163 * energy * energy * envelope;
+                let width = (0.006 * r).clamp(0.8, 2.);
+                let at = |rad: f32, offset: f32| {
+                    center + point(px(cs * rad - sn * offset), px(sn * rad + cs * offset))
+                };
+                let outer = r * 0.943;
+                path.move_to(at(outer, -width));
+                path.line_to(at(outer, width));
+                path.line_to(at(outer - height, width));
+                path.line_to(at(outer - height, -width));
+                path.close();
+            }
+            if let Ok(path) = path.build() {
+                w.paint_path(
+                    path,
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(tones[0].opacity(0.90), 0.),
+                        linear_color_stop(tones[1].opacity(0.86), 1.),
+                    ),
+                );
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 impl Studio {
@@ -126,7 +172,7 @@ impl Studio {
         self.images.local_background(path)
     }
 
-    fn colors(&self, art: Option<&RenderImage>) -> (Hsla, Hsla) {
+    pub(super) fn colors(&self, art: Option<&RenderImage>) -> (Hsla, Hsla) {
         let Some(art) = art else { return palette(None) };
         if let Some((id, a, b)) = self.music.palette.get()
             && id == art.id
@@ -259,7 +305,21 @@ impl Studio {
         }
         let record_size = side * 0.94;
         let vinyl = div().absolute().top(px(side * 0.03)).size(px(record_size));
-        let spinning = vinyl.child(record(record_size, m));
+        let visuals = self.library.player.visuals;
+        let rim = (visuals.ambience.rim
+            && visuals.ambience.scene != crate::music::ambience::Scene::Classic
+            && visuals.rhythm
+            && m.animated)
+            .then(|| {
+                let (a, b) = self.colors(art.as_deref());
+                let low = if beat.as_ref().is_some_and(|b| b.kiai) {
+                    rgb(GOLD).into()
+                } else {
+                    hsla(a.h, 0.8, 0.78, 1.)
+                };
+                [low, hsla(b.h, 0.85, 0.74, 1.)]
+            });
+        let spinning = vinyl.child(record(record_size, m, rim));
         let cover = div()
             .size_full()
             .rounded(px(17.))

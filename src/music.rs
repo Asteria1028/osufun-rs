@@ -1,10 +1,12 @@
 //! 试听和本地歌曲的音频引擎。工作线程持有输出设备，界面通过 [`Handle`] 发送 [`Control`]，
 //! 通过 [`Signal`] 接收进度和播放结果。谱面预览有独立的播放器，见 [`crate::preview::Player`]。
+pub(crate) mod ambience;
 pub(crate) mod decoder;
 pub(crate) mod effects;
 pub(crate) mod explore;
 pub(crate) mod library;
 pub(crate) mod sound;
+mod spectrum;
 pub(crate) mod stretch;
 mod tuning;
 pub(crate) use tuning::Tuning;
@@ -225,6 +227,7 @@ pub struct Handle {
     tx: mpsc::Sender<Control>,
     cancel: Arc<AtomicBool>,
     animate: Arc<AtomicBool>,
+    spectrum: Arc<spectrum::Display>,
 }
 
 impl Handle {
@@ -235,13 +238,18 @@ impl Handle {
             bus: Arc::default(),
             cancel: Arc::default(),
             animate: Arc::default(),
+            spectrum: Arc::default(),
         }
     }
     pub(crate) fn switching(&self) {
         self.bus.switching.store(true, Ordering::Release);
     }
-    pub fn animate(&self, active: bool) {
+    pub fn animate(&self, active: bool, spectrum: bool) {
         self.animate.store(active, Ordering::Relaxed);
+        self.spectrum.enable(active && spectrum);
+    }
+    pub(crate) fn bands(&self) -> Option<[f32; 32]> {
+        self.spectrum.read()
     }
     pub fn send(&self, event: Control) {
         let _ = self.tx.send(event);
@@ -265,6 +273,7 @@ struct Job {
     volume: u8,
     cancel: Arc<AtomicBool>,
     animate: Arc<AtomicBool>,
+    spectrum: Arc<spectrum::Display>,
     rx: mpsc::Receiver<Control>,
 }
 
@@ -323,6 +332,7 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let animate = Arc::new(AtomicBool::new(false));
+        let spectrum = Arc::<spectrum::Display>::default();
         let bus = Arc::<sound::Bus>::default();
         bus.change(sound);
         let queue = match request {
@@ -339,6 +349,7 @@ impl Engine {
             volume,
             cancel: cancel.clone(),
             animate: animate.clone(),
+            spectrum: spectrum.clone(),
             rx,
         });
         Handle {
@@ -346,6 +357,7 @@ impl Engine {
             tx,
             cancel,
             animate,
+            spectrum,
         }
     }
 }
@@ -375,6 +387,7 @@ struct Playback {
     sink: AudioPlayer,
     origin: Duration,
     tuning: Tuning,
+    spectrum: spectrum::Reader,
 }
 
 impl Playback {
@@ -388,14 +401,18 @@ impl Playback {
     ) -> Self {
         let sink = AudioPlayer::connect_new(output.mixer());
         sink.pause();
+        let (capture, spectrum) =
+            spectrum::channel(source.sample_rate().get(), source.channels().get());
         let player = Self {
             sink,
             origin,
             tuning,
+            spectrum,
         };
         player.volume(volume);
         player.sink.append(Meter {
             source,
+            capture,
             level: level.clone(),
             squares: 0.,
             count: 0,
@@ -608,12 +625,14 @@ impl Job {
                             playing.origin = Duration::ZERO;
                         }
                         level.store(0, Ordering::Relaxed);
+                        self.spectrum.reset();
                         emit(Signal::Progress(playing.position(), 0.));
                         last = Instant::now();
                     }
                     playing.volume(volume);
                     if paused {
                         playing.sink.pause();
+                        playing.spectrum.update(&self.spectrum, false);
                     } else {
                         playing.sink.play();
                     }
@@ -622,6 +641,7 @@ impl Job {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if !paused && last.elapsed() >= interval {
+                playing.spectrum.update(&self.spectrum, true);
                 let rms = f32::from_bits(level.load(Ordering::Relaxed));
                 if !emit(Signal::Progress(playing.position(), rms)) {
                     break;
@@ -637,10 +657,11 @@ impl Job {
     }
 }
 
-// 在应用播放音量之前，按小块计算采样值的均方根。回调只更新一个原子数值，
-// 避免逐个采样分配内存或争用 UI 锁。进度和跳转仍由 rodio 管理。
+// 在应用播放音量之前，按小块更新均方根。启用频谱时同步写入单声道采样。
+// 回调不分配内存、不计算 FFT、不争用 UI 锁。进度和跳转仍由 rodio 管理。
 struct Meter {
     source: Audio,
+    capture: spectrum::Capture,
     level: Arc<AtomicU32>,
     squares: f32,
     count: usize,
@@ -649,6 +670,7 @@ impl Iterator for Meter {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
         let value = self.source.next()?;
+        self.capture.push(value, self.count == 0);
         self.squares += value * value;
         self.count += 1;
         if self.count == 1024 {
@@ -788,6 +810,7 @@ mod tests {
         };
         ensure!(library.tracks.len() >= 3, "needs three tracks");
         let mut handle = play(0, Duration::ZERO);
+        handle.animate(true, true);
         let wait = |token: u64, accept: fn(&Signal) -> bool| -> Result<Signal> {
             let start = Instant::now();
             loop {
@@ -849,6 +872,12 @@ mod tests {
             }
             ensure!(p >= pos, "unexpected backwards jump");
         }
+        ensure!(
+            handle.bands().is_some_and(|b| b.iter().any(|v| *v > 0.)),
+            "频谱未响应"
+        );
+        handle.animate(true, false);
+        ensure!(handle.bands().is_none(), "频谱未停用");
         handle.send(Control::Tune(Tuning::default()));
         handle.send(Control::Sound(sound::Sound::default()));
         wait(0, |e| matches!(e,Signal::Progress(_,level) if *level > 0.))?;

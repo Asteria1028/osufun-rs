@@ -930,6 +930,83 @@ fn delayed_lyrics_cannot_replace_a_missing_binding_on_the_next_song(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn ambience_panel_is_persistent_and_does_not_start_rendering_with_motion_off(
+    cx: &mut TestAppContext,
+) {
+    use crate::music::ambience::{Rate, Scene, Strength};
+    cx.update(gpui_kit::init);
+    for (width, height, immersive) in [(888., 558., false), (1440., 930., true)] {
+        let mut app = None;
+        let handle = cx.open_window(size(px(width), px(height)), |window, cx| {
+            let view = cx.new(|cx| {
+                let mut s = crate::ui_tests::offline_page(Tab::Music, false, window, cx);
+                s.music.collection = Some(music_library(1..=4));
+                s.filter_music(cx);
+                s.music.restore(music::Resume {
+                    index: 1,
+                    position: Duration::from_secs(15),
+                    duration: Some(Duration::from_secs(90)),
+                    art: None,
+                });
+                s.music.immersive = immersive;
+                s
+            });
+            app = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.click("music-effects", cx);
+            w.render_frame(cx);
+            let panel = w.find("effects-panel").bounds();
+            w.click("atmosphere-page", cx);
+            w.render_frame(cx);
+            assert!(w.find(("ambience-scene", 3usize)).bounds().right() < panel.right());
+            assert!(w.find("ambience-dust").bounds().bottom() < panel.bottom());
+            for i in 0usize..4 {
+                w.click(("ambience-scene", i), cx);
+                w.render_frame(cx);
+                assert_eq!(w.try_find("ambience-rim").is_some(), i != 0);
+                assert_eq!(w.try_find(("ambience-rate", 0usize)).is_some(), i != 0);
+            }
+            w.click(("ambience-strength", 2usize), cx);
+            w.render_frame(cx);
+            w.click(("ambience-rate", 0usize), cx);
+            w.render_frame(cx);
+            w.click("ambience-rim", cx);
+            w.render_frame(cx);
+            w.click("ambience-dust", cx);
+            w.render_frame(cx);
+            let s = app.read(cx);
+            assert!(s.music.paused && s.music.position == Duration::from_secs(15));
+            assert!(
+                !s.music.backdrop.read(cx).active() && s.music.backdrop.read(cx).frame.is_none()
+            );
+            let saved: Library =
+                serde_json::from_slice(&serde_json::to_vec(&s.library).unwrap()).unwrap();
+            let settings = saved.player.visuals.ambience;
+            assert_eq!(
+                (settings.scene, settings.strength, settings.rate),
+                (Scene::Waves, Strength::Rich, Rate::Low)
+            );
+            assert!(!settings.dust && !settings.rim);
+            w.click("atmosphere-reset", cx);
+            w.render_frame(cx);
+            assert_eq!(
+                app.read(cx).library.player.visuals.ambience,
+                Default::default()
+            );
+            w.click("audio-page", cx);
+            w.render_frame(cx);
+            assert!(w.find("sound-reset").visible());
+            w.remove_window();
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn effects_work_in_both_layouts_without_moving_lyrics_or_song_position(cx: &mut TestAppContext) {
     use crate::music::{
         Tuning,
@@ -997,7 +1074,8 @@ fn effects_work_in_both_layouts_without_moving_lyrics_or_song_position(cx: &mut 
                     rhythm: false,
                     video: true,
                     storyboard: true,
-                    dim: 65
+                    dim: 65,
+                    ..Default::default()
                 }
             );
             let prefs: Library =
