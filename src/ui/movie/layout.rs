@@ -12,10 +12,18 @@ impl Studio {
                         option(
                             ("movie-preset", i),
                             *name,
-                            e.config.style.overlay == Layout::preset(i),
+                            e.config.style.overlay == e.layout_preset(i),
                         )
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            s.edit_movie(|e| e.config.style.overlay = Layout::preset(i), cx)
+                            s.edit_movie(
+                                |e| {
+                                    e.config.style.overlay = e.layout_preset(i);
+                                    if !e.slot().enabled {
+                                        e.selection = Item::Score;
+                                    }
+                                },
+                                cx,
+                            )
                         }))
                         .test_support()
                     })),
@@ -155,9 +163,9 @@ impl Studio {
             }
         };
         let a = locate.clone();
-        let editing = e.page == Page::Hud && !e.loading;
+        let editing = e.page == Page::Hud && !e.loading && !e.playing;
         let slot = e.slot();
-        let [left, top, width, height] = slot.rect(e.selection);
+        let [left, top, width, height] = e.config.style.overlay.rect(e.selection);
         let end = || {
             cx.listener(|s, _: &MouseUpEvent, _, cx| {
                 if s.preview
@@ -226,7 +234,7 @@ impl Studio {
                             let (x, y) = a(event.position);
                             let chosen = Item::ALL.into_iter().rev().find(|&item| {
                                 let slot = e.config.style.overlay.slots[item as usize];
-                                let [left, top, w, h] = slot.rect(item);
+                                let [left, top, w, h] = e.config.style.overlay.rect(item);
                                 slot.enabled
                                     && x >= left
                                     && x <= left + w
@@ -235,11 +243,11 @@ impl Studio {
                             });
                             if let Some(item) = chosen {
                                 e.selection = item;
-                                let [left, top, _, _] = e.slot().rect(item);
+                                let [left, top, _, _] = e.config.style.overlay.rect(item);
                                 e.moving = Some((x - left, y - top));
                             } else {
                                 let item = e.selection;
-                                let [_, _, w, h] = e.slot().rect(item);
+                                let [_, _, w, h] = e.config.style.overlay.rect(item);
                                 e.moving = Some((w * 0.5, h * 0.5));
                                 e.adjust_slot(|slot| slot.enabled = true);
                                 e.config.style.overlay.place(item, x - w * 0.5, y - h * 0.5);

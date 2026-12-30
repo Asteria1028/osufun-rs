@@ -108,6 +108,8 @@ pub(crate) enum ReplayStart {
 pub(crate) struct Preview {
     pub(crate) pending_files: Option<gpui_kit::ExternalPaths>,
     pub(crate) keys_open: bool,
+    /// 从录像制作直接进入编辑器时，返回应回到素材列表，而非启动回放。
+    pub(crate) direct_edit: bool,
     pub(crate) editor: Option<Box<movie::Editor>>,
     pub(crate) allow_input_only: bool,
     // 补谱失败时只保留书签和文件标识，重试不必持有上一局的帧或图片。
@@ -197,6 +199,7 @@ impl Preview {
     }
     fn stop(&mut self, cx: &mut App) {
         self.keys_open = false;
+        self.direct_edit = false;
         self.close_editor(cx);
         self.release_replay_images(cx);
         self.cancel();

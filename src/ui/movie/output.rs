@@ -31,6 +31,9 @@ impl Studio {
             .on_click(cx.listener(move |s, _, _, cx| {
                 if let Some(e) = &mut s.preview.editor {
                     e.config.fps = fps;
+                    if e.config.style.effects.samples > 1 {
+                        s.refresh_movie(cx);
+                    }
                     cx.notify()
                 }
             }))
@@ -45,6 +48,31 @@ impl Studio {
                     }
                 },
             ))
+        });
+        let renderers = [
+            (Renderer::Auto, "自动"),
+            (Renderer::Gpu, "显卡"),
+            (Renderer::Cpu, "CPU"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (mode, label))| {
+            option(("movie-renderer", i), label, o.renderer == mode)
+                .tooltip(move |w, cx| {
+                    Tooltip::new(match mode {
+                        Renderer::Auto => "优先用显卡绘制，显卡不可用时自动改用 CPU",
+                        Renderer::Gpu => "仅用显卡绘制，显卡不可用时停止导出",
+                        Renderer::Cpu => "使用 CPU 绘制，适合显卡兼容性较差的设备",
+                    })
+                    .build(w, cx)
+                })
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if let Some(e) = &mut s.preview.editor {
+                        e.config.renderer = mode;
+                        cx.notify();
+                    }
+                }))
+                .test_support()
         });
         let sound = |music: bool| {
             let checked = if music { o.music } else { o.hits };
@@ -73,7 +101,11 @@ impl Studio {
             .gap(px(15.))
             .flex_shrink_0()
             .child(group("分辨率").child(row().gap(px(5.)).children(sizes)))
-            .child(group("帧率").child(row().gap(px(5.)).children(rates)))
+            .child(
+                group("帧率")
+                    .child(row().gap(px(5.)).children(rates))
+                    .child(super::profile::Parameter::Fps.control(e, cx)),
+            )
             .child(
                 group("视频编码")
                     .child(row().gap(px(5.)).children(codecs))
@@ -102,6 +134,8 @@ impl Studio {
                     ),
             )
             .child(group("音轨").child(row().gap(px(6.)).child(sound(true)).child(sound(false))))
+            .child(group("画面渲染").child(row().gap(px(5.)).children(renderers)))
+            .child(self.movie_encoding(e, cx))
             .child(text(
                 if o.music || o.hits {
                     "按原局速度导出，分享前请确认音轨授权。"
@@ -120,8 +154,77 @@ impl Studio {
             })
     }
 
-    pub(super) fn movie_visuals(&self, e: &Editor, cx: &Context<Self>) -> Div {
+    pub(super) fn movie_samples(&self, e: &Editor, cx: &Context<Self>) -> Div {
         let style = &e.config.style;
+        let samples = SAMPLES.into_iter().map(|n| {
+            let label = if n == 1 {
+                "关".into()
+            } else {
+                format!("{n}×")
+            };
+            option(
+                ("movie-samples", usize::from(n)),
+                label,
+                style.effects.samples == n,
+            )
+            .tooltip(move |w, cx| {
+                Tooltip::new(if n == 1 {
+                    "保留每一帧的清晰画面".to_owned()
+                } else {
+                    format!("每帧采样 {n} 次，动作更连贯，导出更慢")
+                })
+                .build(w, cx)
+            })
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.edit_movie(|e| e.config.style.effects.samples = n, cx)
+            }))
+            .test_support()
+        });
+        row().gap(px(4.)).children(samples)
+    }
+
+    pub(super) fn movie_visuals(&self, e: &Editor, cx: &Context<Self>) -> Div {
+        use crate::preferences::ReplaySkin;
+        let style = &e.config.style;
+        let track = &e.input.track;
+        let current = track.skin.as_ref().map_or_else(
+            || {
+                if track.options.skin == ReplaySkin::Native {
+                    "内置皮肤".to_owned()
+                } else {
+                    "皮肤不可用，已用内置外观".to_owned()
+                }
+            },
+            |skin| skin.name.clone(),
+        );
+        let skin_menu = ["内置", "跟随 lazer", ".osk", "目录"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let chosen = match &track.options.skin {
+                    ReplaySkin::Native => 0,
+                    ReplaySkin::Lazer => 1,
+                    ReplaySkin::File(path)
+                        if path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("osk")) =>
+                    {
+                        2
+                    }
+                    ReplaySkin::File(_) => 3,
+                };
+                option(("movie-skin", i), label, chosen == i)
+                    .when(i == 1, |b| b.min_w(px(78.)))
+                    .when(e.loading, |b| b.opacity(0.5).cursor_default())
+                    .when(!e.loading, |b| {
+                        b.on_click(cx.listener(move |s, _, _, cx| match i {
+                            0 => s.apply_skin(ReplaySkin::Native, cx),
+                            1 => s.apply_skin(ReplaySkin::Lazer, cx),
+                            _ => s.pick_skin(i == 3, cx),
+                        }))
+                    })
+                    .test_support()
+            });
         let toggles = [
             ("回放皮肤", style.skin, e.has_skin, "默认外观"),
             ("光标拖尾", style.trail, true, ""),
@@ -187,67 +290,160 @@ impl Studio {
                     .test_support()
             });
         let colors = [0xffdf71, 0xff729e, 0x72dcff, 0x69e9bd, 0xd2acff, 0xf9fafa];
-        group("画面与光标")
+        let glow = [
+            (Glow::Off, "关"),
+            (Glow::Soft, "轻柔"),
+            (Glow::Bright, "明亮"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (mode, label))| {
+            option(("movie-glow", i), label, style.effects.glow == mode)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.edit_movie(|e| e.config.style.effects.glow = mode, cx)
+                }))
+                .test_support()
+        });
+        col()
+            .flex_shrink_0()
+            .gap(px(14.))
             .child(
-                button("movie-dim")
-                    .px(px(10.))
-                    .bg(rgb(CARD))
-                    .child(text("背景暗化", 12., INK))
-                    .child(space())
-                    .child(text(format!("{}%", style.dim), 12., MINT))
-                    .child(icon(I::ChevronRight, 14., FAINT))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.edit_movie(
-                            |e| {
-                                let style = &mut e.config.style;
-                                style.dim = cycle(&[0, 35, 50, 68, 80, 90, 100], style.dim);
-                            },
-                            cx,
+                group("录像皮肤")
+                    .child(row().gap(px(4.)).children(skin_menu))
+                    .child(text(current, 12., MUTED).truncate())
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(px(4.))
+                            .child(strong("备用 HUD", 12., INK))
+                            .child(space())
+                            .children([(false, ".osk"), (true, "目录")].into_iter().map(
+                                |(folder, label)| {
+                                    button(("movie-hud-skin", usize::from(folder)))
+                                        .px(px(10.))
+                                        .bg(rgb(CARD))
+                                        .child(text(label, 12., INK))
+                                        .when(!e.loading, |b| {
+                                            b.on_click(cx.listener(move |s, _, _, cx| {
+                                                s.pick_skin_asset(folder, true, cx)
+                                            }))
+                                        })
+                                        .test_support()
+                                },
+                            ))
+                            .when(style.hud_skin.is_some(), |r| {
+                                r.child(
+                                    button("movie-hud-skin-clear")
+                                        .px(px(6.))
+                                        .child(text("清除", 12., ACCENT))
+                                        .when(!e.loading, |b| {
+                                            b.on_click(cx.listener(|s, _, _, cx| {
+                                                s.edit_movie(|e| e.config.style.hud_skin = None, cx)
+                                            }))
+                                        })
+                                        .test_support(),
+                                )
+                            }),
+                    )
+                    .child(
+                        text(
+                            style
+                                .hud_skin
+                                .as_deref()
+                                .and_then(|p| p.file_stem())
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "补充缺少的数字和底图".into()),
+                            11.5,
+                            MUTED,
                         )
-                    }))
-                    .test_support(),
+                        .truncate(),
+                    ),
             )
+            .child(group("运动模糊").child(self.movie_samples(e, cx)))
+            .child(group("柔光").child(row().gap(px(4.)).children(glow)))
             .child(
-                button("movie-scale")
-                    .px(px(10.))
-                    .bg(rgb(CARD))
-                    .child(text("光标大小", 12., INK))
-                    .child(space())
-                    .child(text(format!("{:.2}×", style.cursor_scale), 12., MINT))
-                    .child(icon(I::ChevronRight, 14., FAINT))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.edit_movie(
-                            |e| {
-                                let v = &mut e.config.style.cursor_scale;
-                                *v = if *v >= 2. { 0.5 } else { *v + 0.25 };
-                            },
-                            cx,
-                        )
-                    })),
+                group("画面与光标")
+                    .child(
+                        button("movie-dim")
+                            .px(px(10.))
+                            .bg(rgb(CARD))
+                            .child(text("背景暗化", 12., INK))
+                            .child(space())
+                            .child(text(format!("{}%", style.dim), 12., MINT))
+                            .child(icon(I::ChevronRight, 14., FAINT))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.edit_movie(
+                                    |e| {
+                                        let style = &mut e.config.style;
+                                        style.dim = cycle(&[0, 35, 50, 68, 80, 90, 100], style.dim);
+                                    },
+                                    cx,
+                                )
+                            }))
+                            .test_support(),
+                    )
+                    .child(
+                        button("movie-scale")
+                            .px(px(10.))
+                            .bg(rgb(CARD))
+                            .child(text("光标大小", 12., INK))
+                            .child(space())
+                            .child(text(format!("{:.2}×", style.cursor_scale), 12., MINT))
+                            .child(icon(I::ChevronRight, 14., FAINT))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.edit_movie(
+                                    |e| {
+                                        let v = &mut e.config.style.cursor_scale;
+                                        *v = if *v >= 2. { 0.5 } else { *v + 0.25 };
+                                    },
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(row().py(px(4.)).justify_between().children(
+                        colors.into_iter().enumerate().map(|(i, color)| {
+                            circle_button(("movie-cursor", i), 24.)
+                                .bg(rgb(color))
+                                .when(color == style.cursor_color, |b| {
+                                    b.child(icon(I::Check, 14., BG))
+                                })
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.edit_movie(|e| e.config.style.cursor_color = color, cx)
+                                }))
+                        }),
+                    ))
+                    .children(choices)
+                    .when(style.skin, |c| {
+                        c.child(text("皮肤光标沿用原色。", 11.5, MUTED))
+                    }),
             )
-            .child(
-                row()
-                    .py(px(4.))
-                    .justify_between()
-                    .children(colors.into_iter().enumerate().map(|(i, color)| {
-                        circle_button(("movie-cursor", i), 24.)
-                            .bg(rgb(color))
-                            .when(color == style.cursor_color, |b| {
-                                b.child(icon(I::Check, 14., BG))
+            .when(style.video && e.has_video, |c| {
+                c.child(
+                    group("背景视频画质").child(row().gap(px(5.)).children(
+                        [(false, "标准"), (true, "高清")].map(|(hd, label)| {
+                            option(
+                                ("movie-video-quality", usize::from(hd)),
+                                label,
+                                e.config.hd_video == hd,
+                            )
+                            .tooltip(move |w, cx| {
+                                Tooltip::new(if hd {
+                                    "导出时最高 1080p 60 FPS，取决于源视频和输出设置"
+                                } else {
+                                    "最高 540p 24 FPS，导出更快"
+                                })
+                                .build(w, cx)
                             })
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.edit_movie(|e| e.config.style.cursor_color = color, cx)
+                                if let Some(e) = &mut s.preview.editor {
+                                    e.config.hd_video = hd;
+                                    cx.notify()
+                                }
                             }))
-                    })),
-            )
-            .children(choices)
-            .when(style.skin || style.video, |r| {
-                let hint = match (style.skin, style.video) {
-                    (true, true) => "皮肤光标沿用原色。背景视频仅在导出时显示。",
-                    (true, false) => "皮肤光标沿用原色。",
-                    _ => "背景视频仅在导出时显示。",
-                };
-                r.child(text(hint, 11.5, MUTED))
+                            .test_support()
+                        }),
+                    )),
+                )
             })
     }
 }

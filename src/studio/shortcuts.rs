@@ -99,11 +99,25 @@ impl Studio {
             return;
         }
         if self.movies.show || self.preview.editor.is_some() {
+            if !self.movies.show && !mods.control && !mods.alt && !mods.platform && !mods.shift {
+                match key {
+                    "space" if !ev.is_held => self.toggle_movie_preview(cx),
+                    "left" | "right" => self.movie_step(key == "right", cx),
+                    _ => {}
+                }
+            }
             if key == "escape" && !ev.is_held {
                 if self.movies.show {
                     self.movies.show = false;
+                } else if self
+                    .preview
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| matches!(e.page, movie::Page::Adjust(_)))
+                {
+                    self.movie_page(movie::Page::Profile, cx);
                 } else {
-                    self.preview.close_editor(cx);
+                    self.exit_movie(cx);
                 }
                 win.focus(&self.focus, cx);
                 cx.notify();

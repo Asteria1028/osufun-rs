@@ -350,6 +350,9 @@ impl Studio {
             }
             if s.images.hidden {
                 s.music.backdrop.update(cx, |b, cx| b.clear(cx));
+                if let Some(e) = s.preview.editor.as_mut() {
+                    e.pause();
+                }
                 s.music.animate(false, false);
                 s.music.effects.clear(cx);
             }

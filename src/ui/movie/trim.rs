@@ -233,14 +233,68 @@ impl Studio {
                 )
                 .child(step(1000.))
         };
+        let stepping = w >= 486.;
+        let step = |forward: bool| {
+            button(if forward {
+                "movie-next-frame"
+            } else {
+                "movie-prev-frame"
+            })
+            .size(px(24.))
+            .flex_shrink_0()
+            .child(icon(
+                if forward {
+                    I::ChevronRight
+                } else {
+                    I::ChevronLeft
+                },
+                15.,
+                MUTED,
+            ))
+            .tooltip(move |w, cx| {
+                Tooltip::new(if forward {
+                    "下一帧  →"
+                } else {
+                    "上一帧  ←"
+                })
+                .build(w, cx)
+            })
+            .on_click(cx.listener(move |s, _, _, cx| s.movie_step(forward, cx)))
+            .test_support()
+        };
+        let playing = e.playing;
         col()
             .w(px(w))
             .flex_shrink_0()
             .gap(px(8.))
             .child(
                 row()
-                    .gap(px(7.))
-                    .when(!full && !ab, |r| {
+                    .gap(px(if stepping { 7. } else { 4. }))
+                    .when(stepping, |r| r.child(step(false)))
+                    .child(
+                        circle_button("movie-play", 27.)
+                            .flex_shrink_0()
+                            .bg(rgb(ACCENT))
+                            .child(icon(if playing { I::Pause } else { I::Play }, 14., BG))
+                            .tooltip(move |w, cx| {
+                                Tooltip::new(if playing {
+                                    "暂停预览  空格"
+                                } else {
+                                    "静音播放当前片段  空格"
+                                })
+                                .build(w, cx)
+                            })
+                            .when(!e.ready(), |b| b.opacity(0.45).cursor_default())
+                            .when(e.ready(), |b| {
+                                b.on_click(cx.listener(|s, _, w, cx| {
+                                    w.focus(&s.focus, cx);
+                                    s.toggle_movie_preview(cx)
+                                }))
+                            })
+                            .test_support(),
+                    )
+                    .when(stepping, |r| r.child(step(true)))
+                    .when(!full && !ab && (w >= 410. || e.ab.is_none()), |r| {
                         r.child(strong(label, 12., ACCENT).min_w_0().truncate())
                     })
                     .child(

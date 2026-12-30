@@ -1,16 +1,18 @@
 //! 导出编辑页。拖动 HUD 和时间轴只更新选区，松开鼠标后再绘制一帧预览。
+mod adjust;
 mod layout;
 mod output;
+mod profile;
 mod queue;
 mod trim;
 
 use super::*;
 use crate::{
     preview::export::{
-        Codec, Encoder, FPS, HEIGHTS,
+        Codec, Encoder, FPS, Glow, HEIGHTS, Renderer, SAMPLES,
         layout::{Item, Layout},
     },
-    studio::movie::{Editor, Job, Page, Status},
+    studio::movie::{Editor, Job, Page, Section, Status},
 };
 use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
@@ -50,17 +52,31 @@ impl Studio {
             .max(318.);
         let h = w * 9. / 16.;
         let ready = e.ready();
+        let back = if self.preview.direct_edit {
+            "返回录像库"
+        } else {
+            "返回回放"
+        };
         let top = row()
             .gap(px(9.))
             .flex_shrink_0()
             .child(
-                action("exit-movie", I::ArrowLeft, "返回回放", false)
-                    .tooltip(|w, cx| Tooltip::new("返回回放  Esc").build(w, cx))
+                action("exit-movie", I::ArrowLeft, back, false)
+                    .tooltip({
+                        let detail = matches!(e.page, Page::Adjust(_));
+                        move |w, cx| {
+                            Tooltip::new(if detail {
+                                back.to_string()
+                            } else {
+                                format!("{back}  Esc")
+                            })
+                            .build(w, cx)
+                        }
+                    })
                     .bg(rgb(CARD))
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus, cx);
-                        s.preview.close_editor(cx);
-                        cx.notify()
+                        s.exit_movie(cx)
                     }))
                     .test_support(),
             )
@@ -80,8 +96,18 @@ impl Studio {
                     button("show-movies")
                         .px(px(9.))
                         .bg(rgb(CARD))
-                        .child(text(format!("队列  {}", self.movies.active()), 12., MUTED))
+                        .child(text(
+                            match self.movies.active() {
+                                0 => "导出队列".to_owned(),
+                                n => format!("队列  {n}"),
+                            },
+                            12.,
+                            MUTED,
+                        ))
                         .on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(e) = s.preview.editor.as_mut() {
+                                e.pause();
+                            }
                             s.movies.show = true;
                             cx.notify()
                         }))
@@ -124,20 +150,27 @@ impl Studio {
                 (Page::Highlights, "片段"),
                 (Page::Visuals, "画面"),
                 (Page::Hud, "HUD"),
+                (Page::Profile, "方案"),
             ]
             .into_iter()
             .enumerate()
             .map(|(i, (page, title))| {
-                option(("movie-tab", i), title, page == e.page)
-                    .on_click(cx.listener(move |s, _, _, cx| s.movie_page(page, cx)))
-                    .test_support()
+                option(
+                    ("movie-tab", i),
+                    title,
+                    page == e.page || (page == Page::Profile && matches!(e.page, Page::Adjust(_))),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| s.movie_page(page, cx)))
+                .test_support()
             }),
         );
-        let fields = match e.page {
-            Page::Output => self.movie_output(e, cx),
-            Page::Highlights => self.movie_suggestions(e, cx),
-            Page::Visuals => self.movie_visuals(e, cx),
-            Page::Hud => self.movie_hud(e, cx),
+        let (index, fields) = match e.page {
+            Page::Output => (0, self.movie_output(e, cx)),
+            Page::Highlights => (1, self.movie_suggestions(e, cx)),
+            Page::Visuals => (2, self.movie_visuals(e, cx)),
+            Page::Hud => (3, self.movie_hud(e, cx)),
+            Page::Profile => (4, self.movie_profiles(cx)),
+            Page::Adjust(section) => (5 + section as usize, self.movie_section(section, e, cx)),
         };
         let settings = panel()
             .w(px(menu))
@@ -146,6 +179,10 @@ impl Studio {
             .py(px(12.))
             .gap(px(13.))
             .child(tabs)
+            .map(|panel| match e.page {
+                Page::Adjust(section) => panel.child(self.movie_section_bar(section, cx)),
+                _ => panel,
+            })
             .child(
                 self.scroll_frame(
                     "movie-scrollbar",
@@ -158,12 +195,7 @@ impl Studio {
                         .track_scroll(&e.scroll)
                         .pl(px(13.))
                         .pr(px(17.))
-                        .child(motion::enter(
-                            ("movie-fields", e.page as usize),
-                            fields,
-                            6.,
-                            0,
-                        )),
+                        .child(motion::enter(("movie-fields", index), fields, 6., 0)),
                 ),
             );
         col()

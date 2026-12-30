@@ -24,7 +24,15 @@ impl Studio {
                 if j.progress.cancel.load(Ordering::Acquire) {
                     ("正在取消".to_owned(), GOLD, pct)
                 } else {
-                    (format!("{stage}  {:.1}%", pct * 100.), BLUE, pct)
+                    (
+                        if pct > 0. {
+                            format!("{stage}  {:.1}%", pct * 100.)
+                        } else {
+                            stage.to_owned()
+                        },
+                        BLUE,
+                        pct,
+                    )
                 }
             }
             Status::Waiting => ("等待导出".to_owned(), MUTED, 0.),
@@ -66,7 +74,12 @@ impl Studio {
             )
             .child(text(format!("{}   ·   {filename}", j.detail), 12., MUTED).truncate())
             .when(matches!(j.status, Status::Running), |r| {
-                r.child(bar_track(("movie-progress", id), pct, tint, 4.))
+                r.child(motion::task_bar(
+                    ("movie-progress", id),
+                    (pct > 0.).then_some(pct),
+                    tint,
+                    !self.images.hidden && !j.progress.cancel.load(Ordering::Acquire),
+                ))
             })
             .when_some(
                 match &j.status {
@@ -79,6 +92,23 @@ impl Studio {
 
     pub(in crate::ui) fn movie_queue(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let tasks = &self.movies.jobs;
+        if tasks.is_empty() {
+            return empty(
+                I::Film,
+                "暂时没有导出任务",
+                "选择一局录像，在编辑器中点击「导出 MP4」。",
+            )
+            .flex_1()
+            .child(
+                action("leave-movies", I::ArrowLeft, "返回", false)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.movies.show = false;
+                        w.focus(&s.focus, cx);
+                        cx.notify();
+                    }))
+                    .test_support(),
+            );
+        }
         let bar = row()
             .gap(px(10.))
             .flex_shrink_0()

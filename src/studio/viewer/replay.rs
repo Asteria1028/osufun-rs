@@ -222,13 +222,29 @@ impl Studio {
     }
 
     pub fn pick_skin(&mut self, folder: bool, cx: &mut Context<Self>) {
+        self.pick_skin_asset(folder, false, cx);
+    }
+
+    pub(crate) fn pick_skin_asset(&mut self, folder: bool, backup: bool, cx: &mut Context<Self>) {
+        if backup && self.preview.editor.is_none() {
+            return;
+        }
         let epoch = self.preview.token;
+        let editor = self
+            .preview
+            .editor
+            .as_ref()
+            .map(|e| std::sync::Arc::downgrade(&e.input));
         let dialog = cx.prompt_for_paths(PathPromptOptions {
             files: !folder,
             directories: folder,
             multiple: false,
             prompt: Some(
-                if folder {
+                if backup && folder {
+                    "选择备用 HUD 皮肤目录"
+                } else if backup {
+                    "选择备用 HUD 皮肤包"
+                } else if folder {
                     "选择皮肤目录"
                 } else {
                     "打开 .osk 皮肤包"
@@ -242,13 +258,24 @@ impl Studio {
                 if epoch != s.preview.token || !s.preview.is_replay() {
                     return;
                 }
+                // 切回实时回放后，迟到的选择结果不能改写回放皮肤。
+                match (&editor, &s.preview.editor) {
+                    (None, None) => {}
+                    (Some(before), Some(now))
+                        if before.ptr_eq(&std::sync::Arc::downgrade(&now.input)) => {}
+                    _ => return,
+                }
                 match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
                             if !folder && !extension(&path, "osk") {
                                 return s.message("请选择 .osk 皮肤包", cx);
                             }
-                            s.apply_skin(ReplaySkin::File(path), cx);
+                            if backup {
+                                s.movie_hud_skin(path, cx);
+                            } else {
+                                s.apply_skin(ReplaySkin::File(path), cx);
+                            }
                         }
                     }
                     Ok(Ok(None)) => {}
@@ -260,6 +287,9 @@ impl Studio {
     }
 
     pub fn apply_skin(&mut self, skin: ReplaySkin, cx: &mut Context<Self>) {
+        if self.preview.editor.is_some() {
+            return self.movie_skin(skin, cx);
+        }
         if self.preview.playback().is_some_and(|v| {
             v.read(cx)
                 .player

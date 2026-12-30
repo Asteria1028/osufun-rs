@@ -1,5 +1,7 @@
 //! 导出编辑器仅在打开时持有一份只读镜头。排队的是输入路径、校验值与参数，
 //! 每次只读一局完整素材。关闭编辑器不影响已确认的导出，退出应用会取消工作。
+mod play;
+mod skin;
 mod trim;
 
 use super::{Preview, Studio, comparison::Input, replay::Request};
@@ -71,6 +73,21 @@ pub(crate) enum Page {
     Highlights,
     Visuals,
     Hud,
+    Profile,
+    Adjust(Section),
+}
+
+/// 细调只切换右侧工具，既不触发重新绘制预览，也不改变裁剪和播放位置。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Section {
+    Field,
+    Cursor,
+    Objects,
+    Sliders,
+    Hits,
+    Counters,
+    Timing,
+    Blur,
 }
 
 pub(crate) struct Editor {
@@ -89,6 +106,7 @@ pub(crate) struct Editor {
     pub scroll: ScrollHandle,
     pub preparing: bool,
     pub rendering: bool,
+    pub playing: bool,
     pub include_guest: bool,
     pub ffmpeg_available: bool,
     pub has_video: bool,
@@ -109,6 +127,43 @@ impl Drop for Editor {
 }
 
 impl Editor {
+    fn framed(&self) -> bool {
+        self.config.style.skin
+            && self.config.style.overlay.slots[Item::Health as usize].enabled
+            && self
+                .input
+                .track
+                .skin
+                .as_ref()
+                .is_some_and(|s| s.has_hud_frame())
+    }
+
+    pub fn layout_preset(&self, i: usize) -> Layout {
+        let mut layout = Layout::preset(i);
+        layout.fit_frame(
+            self.config.style.skin
+                && self
+                    .input
+                    .track
+                    .skin
+                    .as_ref()
+                    .is_some_and(|s| s.has_hud_frame()),
+        );
+        layout
+    }
+
+    fn apply_profile(&mut self, mut value: Settings) {
+        // 头像来自本局玩家。方案文件不得指定磁盘路径，也不能覆盖当前玩家。
+        value.style.avatar = self.config.style.avatar.clone();
+        value.style.hud_skin.clone_from(&self.config.style.hud_skin);
+        value.style.skin &= self.has_skin;
+        value.style.story &= self.has_story;
+        value.style.video &= self.has_video;
+        self.config = value;
+        if !self.slot().enabled {
+            self.selection = Item::Score;
+        }
+    }
     pub fn full(&self) -> Clip {
         Clip::full(self.input.chart.duration)
     }
@@ -242,6 +297,7 @@ pub(crate) struct Queue {
     preview_work: super::Latest<1>,
     worker: super::Latest<1>,
     settings: Option<Settings>,
+    pub(super) skin: Option<crate::preferences::ReplaySkin>,
 }
 impl Drop for Queue {
     fn drop(&mut self) {
@@ -281,6 +337,15 @@ impl Preview {
 }
 
 impl Studio {
+    pub(crate) fn exit_movie(&mut self, cx: &mut Context<Self>) {
+        if self.preview.direct_edit {
+            self.close_preview(cx);
+        } else {
+            self.preview.close_editor(cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_movie(&mut self, cx: &mut Context<Self>) {
         if self.preview.editor.is_some() {
             return;
@@ -316,15 +381,29 @@ impl Studio {
             return;
         };
         let input = Arc::new(snapshot);
-        let mut config = self.movies.settings.clone().unwrap_or_default();
+        let previous = self
+            .movies
+            .settings
+            .as_ref()
+            .or(self.library.settings.movie.as_deref());
+        let mut config = previous.cloned().unwrap_or_default();
         if self.movies.settings.is_none() {
+            config
+                .style
+                .hud_skin
+                .clone_from(&self.library.settings.movie_hud_skin);
+        }
+        if previous.is_none() {
             config.style.dim = track.options.dim.unwrap_or(68).min(100);
-            config.music = !player.muted;
-            config.hits = track.options.hits && !player.muted;
+            config.music = self.preview.direct_edit || !player.muted;
+            config.hits = track.options.hits && config.music;
             if let Some(layout) = &self.library.settings.movie_layout
                 && layout.validate().is_ok()
             {
                 config.style.overlay = layout.as_ref().clone();
+            } else if self.preview.direct_edit {
+                config.apply_live();
+                config.style.dim = track.options.dim.unwrap_or(95).min(100);
             }
         }
         let portrait = self
@@ -339,10 +418,22 @@ impl Studio {
         let has_skin = track.skin.is_some();
         let has_story = track.storyboard.as_ref().is_some_and(|s| s.has_visuals());
         config.style.skin &= has_skin;
+        if config.style.overlay.slots[Item::Health as usize].enabled {
+            config.style.overlay.fit_frame(
+                config.style.skin && track.skin.as_ref().is_some_and(|s| s.has_hud_frame()),
+            );
+        } else {
+            config.style.overlay.fit_frame(false);
+        }
         config.style.video &= has_video && track.options.video;
         config.style.story &= has_story && track.options.storyboard;
         let cancel = Arc::new(AtomicBool::new(false));
         let playhead = player.position().clamp(clip.start, clip.end);
+        let selection = if config.style.overlay.game {
+            Item::Score
+        } else {
+            Item::Song
+        };
         self.preview.editor = Some(Box::new(Editor {
             input: input.clone(),
             config,
@@ -350,7 +441,7 @@ impl Studio {
             clip,
             playhead,
             page: Page::Output,
-            selection: Item::Song,
+            selection,
             pp: None,
             suggestions: vec![],
             thumbnail: None,
@@ -363,6 +454,7 @@ impl Studio {
             preparing: true,
             ffmpeg_available: false,
             rendering: true,
+            playing: false,
             loading: false,
             include_guest,
             has_skin,
@@ -438,7 +530,11 @@ impl Studio {
             return;
         };
         let anonymous = e.config.style.anonymous;
+        let framed = e.framed();
         edit(e);
+        if framed != e.framed() {
+            e.config.style.overlay.fit_frame(!framed);
+        }
         if anonymous != e.config.style.anonymous {
             e.clear(cx);
         }
@@ -453,6 +549,7 @@ impl Studio {
         if e.preparing || e.dragging() {
             return;
         }
+        e.pause();
         e.rev += 1;
         // 等待队列会合并请求，已开始绘制的旧预览也应尽早退出。
         e.frame_cancel.store(true, Ordering::Release);
@@ -467,13 +564,10 @@ impl Studio {
         let ticket = cancel.clone();
         let pending = self.movies.preview_work.start(move || -> Result<_> {
             let input = input.upgrade().context("编辑器已关闭")?;
-            let mut pixels = input.preview(&style, clip, time, pp.as_deref(), guest, &cancel)?;
+            let pixels = input.preview(&style, clip, time, pp.as_deref(), guest, &cancel)?;
             drop(input);
             ensure!(!cancel.load(Ordering::Relaxed), "已关闭");
-            for pixel in pixels.pixels_mut() {
-                pixel.0.swap(0, 2)
-            }
-            Ok(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+            Ok(play::image(pixels))
         });
         cx.spawn(async move |view, cx| {
             let Ok(result) = pending.recv().await else {
@@ -508,26 +602,104 @@ impl Studio {
         if let Some(settings) = &mut self.movies.settings {
             settings.style.overlay.clone_from(&layout);
         }
+        if let Some(default) = self.library.settings.movie.as_deref_mut() {
+            default.style.overlay.clone_from(&layout);
+        }
         self.library.settings.movie_layout = Some(Box::new(layout));
         self.save(cx);
         self.message("已保存为默认 HUD 布局", cx);
     }
 
     pub(crate) fn pick_movie_layout(&mut self, save: bool, cx: &mut Context<Self>) {
+        self.movie_file(save, false, cx)
+    }
+    pub(crate) fn pick_movie_profile(&mut self, save: bool, cx: &mut Context<Self>) {
+        self.movie_file(save, true, cx)
+    }
+
+    pub(crate) fn save_movie_profile(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = &self.preview.editor else {
+            return;
+        };
+        if let Err(err) = e.config.validate() {
+            return self.message(err.to_string(), cx);
+        }
+        self.movies
+            .remember(e.config.clone(), e.has_skin, e.has_story, e.has_video);
+        self.library.settings.movie = self.movies.settings.clone().map(Box::new);
+        self.library.settings.movie_skin = Some(e.input.track.options.skin.clone());
+        self.library
+            .settings
+            .movie_hud_skin
+            .clone_from(&e.config.style.hud_skin);
+        self.movies
+            .skin
+            .clone_from(&self.library.settings.movie_skin);
+        self.library.settings.movie_layout = Some(Box::new(e.config.style.overlay.clone()));
+        self.save(cx);
+        self.message("已设为默认录像方案", cx);
+    }
+
+    pub(crate) fn movie_preset(&mut self, n: usize, cx: &mut Context<Self>) {
+        self.edit_movie(
+            |e| {
+                let mut settings = e.config.clone();
+                settings.style = Default::default();
+                settings.style.anonymous = e.config.style.anonymous;
+                match n {
+                    0 => settings.apply_live(),
+                    1 => {}
+                    2 => {
+                        settings.apply_live();
+                        settings.style.effects.samples = 4;
+                        settings.style.effects.glow = export::Glow::Soft;
+                        settings.style.look.particles = true;
+                        settings.style.look.ripples = true;
+                        settings.style.look.trail = export::Trail::Long;
+                        settings.style.dim = 80;
+                    }
+                    _ => settings.style.overlay = Layout::preset(1),
+                }
+                e.apply_profile(settings);
+                let framed = e.framed();
+                e.config.style.overlay.fit_frame(framed);
+            },
+            cx,
+        )
+    }
+
+    fn movie_file(&mut self, save: bool, profile: bool, cx: &mut Context<Self>) {
         let Some(e) = self.preview.editor.as_mut().filter(|e| !e.loading) else {
             return;
         };
+        e.pause();
         e.loading = true;
-        let layout = e.config.style.overlay.clone();
+        let settings = e.config.clone();
         let cancel = e.cancel.clone();
         let download = dirs::download_dir().unwrap_or_default();
-        let dst = save.then(|| cx.prompt_for_new_path(&download, Some("osufun-hud.json")));
+        let dst = save.then(|| {
+            cx.prompt_for_new_path(
+                &download,
+                Some(if profile {
+                    "osufun-movie.json"
+                } else {
+                    "osufun-hud.json"
+                }),
+            )
+        });
         let src = (!save).then(|| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("选择 HUD 布局".into()),
+                prompt: Some(
+                    if profile {
+                        "选择录像方案或 danser 配置"
+                    } else {
+                        "选择 HUD 布局"
+                    }
+                    .into(),
+                ),
             })
         });
         cx.spawn(async move |view, cx| {
@@ -547,10 +719,20 @@ impl Studio {
                 Ok(Ok(Some(path))) => Some(
                     cx.background_executor()
                         .spawn(async move {
-                            if save {
-                                layout.save(&path).map(|_| None)
+                            if profile {
+                                if save {
+                                    settings.save_profile(&path).map(|_| None)
+                                } else {
+                                    Settings::read_profile(&path).map(Some)
+                                }
+                            } else if save {
+                                settings.style.overlay.save(&path).map(|_| None)
                             } else {
-                                Layout::read(&path).map(Some)
+                                Layout::read(&path).map(|v| {
+                                    let mut s = settings;
+                                    s.style.overlay = v;
+                                    Some((s, false))
+                                })
                             }
                         })
                         .await,
@@ -569,12 +751,39 @@ impl Studio {
                 };
                 e.loading = false;
                 match result {
-                    Some(Ok(Some(v))) => {
-                        e.config.style.overlay = v;
+                    Some(Ok(Some((mut v, converted)))) => {
+                        if profile {
+                            // 外部方案只调整画面与输出，不擅自恢复已静音的音轨或显示玩家名。
+                            if converted {
+                                v.music = e.config.music;
+                                v.hits = e.config.hits;
+                            }
+                            v.style.anonymous |= e.config.style.anonymous;
+                            if v.style.anonymous != e.config.style.anonymous {
+                                e.clear(cx);
+                            }
+                            e.apply_profile(v);
+                            if converted {
+                                let framed = e.framed();
+                                e.config.style.overlay.fit_frame(framed);
+                            }
+                        } else {
+                            e.config.style.overlay = v.style.overlay;
+                        }
                         s.refresh_movie(cx);
+                        if converted {
+                            s.message("已读取支持的 danser 画面和编码选项，沿用当前回放皮肤", cx);
+                        }
                     }
-                    Some(Ok(None)) => s.message("已导出 HUD 布局", cx),
-                    Some(Err(err)) => s.message(format!("布局文件不可用 · {err}"), cx),
+                    Some(Ok(None)) => s.message(
+                        if profile {
+                            "已导出录像方案"
+                        } else {
+                            "已导出 HUD 布局"
+                        },
+                        cx,
+                    ),
+                    Some(Err(err)) => s.message(format!("无法读写配置 · {err}"), cx),
                     None => cx.notify(),
                 }
             });
@@ -592,6 +801,7 @@ impl Studio {
         else {
             return;
         };
+        e.pause();
         e.loading = true;
         let cancel = e.cancel.clone();
         cx.notify();
@@ -640,6 +850,7 @@ impl Studio {
         {
             return self.message(err.to_string(), cx);
         }
+        e.pause();
         e.loading = true;
         let cancel = e.cancel.clone();
         let rev = e.rev;

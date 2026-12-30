@@ -55,6 +55,7 @@ impl Editor {
         if self.loading {
             return;
         }
+        self.pause();
         self.trim = Some(Drag::new(self.clip, ms, tolerance));
         self.drag_trim(ms);
     }
